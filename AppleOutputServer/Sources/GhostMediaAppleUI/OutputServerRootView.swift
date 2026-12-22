@@ -47,10 +47,11 @@ public struct OutputServerRootView: View {
                 Divider()
                 PairingView(model: model)
             }
-            Spacer(minLength: 0)
         }
         .padding(28)
-        .frame(minWidth: 520, minHeight: 260, alignment: .topLeading)
+        // The window follows this height as sections come and go.
+        .frame(width: 580, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func row(_ label: String, _ value: String) -> some View {

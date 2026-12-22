@@ -14,7 +14,7 @@ struct GhostMediaMacApp: App {
         Window("GhostMedia", id: "main") {
             OutputServerRootView(configuration: configuration, model: delegate.model)
         }
-        .defaultSize(width: 560, height: 460)
+        .windowResizability(.contentSize)
 
         MenuBarExtra {
             OutputServerMenu(model: delegate.model) { NSApplication.shared.terminate(nil) }
