@@ -48,6 +48,7 @@ public final class ReceiverServer: @unchecked Sendable {
     private let microphone: (any MicrophoneSource)?
     private let onEvent: @Sendable (ReceiverEvent) -> Void
     private let listener: TCPSocket
+    private let acceptor: ConnectionAcceptor
     private let udp: UDPSocket
     private let bootID = UUID().uuidString.lowercased()
     private let lock = NSLock()
@@ -57,11 +58,24 @@ public final class ReceiverServer: @unchecked Sendable {
 
     /// Binds both sockets. A nil `microphone` means that this host does not support one.
     /// `onEvent` runs on the thread that calls `serveOne`.
-    public init(
+    public convenience init(
         configuration: ReceiverConfiguration,
         sink: any PlayoutSink,
         microphone: (any MicrophoneSource)? = nil,
         onEvent: @escaping @Sendable (ReceiverEvent) -> Void = { _ in }
+    ) throws {
+        try self.init(
+            configuration: configuration, sink: sink, microphone: microphone, onEvent: onEvent,
+            onVideo: { _ in }
+        )
+    }
+
+    init(
+        configuration: ReceiverConfiguration,
+        sink: any PlayoutSink,
+        microphone: (any MicrophoneSource)?,
+        onEvent: @escaping @Sendable (ReceiverEvent) -> Void,
+        onVideo: @escaping @Sendable (SecureConnection) -> Void
     ) throws {
         self.configuration = configuration
         self.sink = sink
@@ -74,7 +88,14 @@ public final class ReceiverServer: @unchecked Sendable {
         udp = try UDPSocket(
             port: configuration.udpPort, timeoutMilliseconds: MediaWorker.pollMilliseconds
         )
+        acceptor = ConnectionAcceptor(
+            listener: listener, identity: configuration.identity,
+            clientSPKIDigest: configuration.clientSPKIDigest,
+            timeoutMilliseconds: Self.controlTimeoutMilliseconds, onVideo: onVideo
+        )
     }
+
+    deinit { acceptor.cancel() }
 
     public func tcpPort() throws -> UInt16 { try listener.localPort() }
 
@@ -92,41 +113,23 @@ public final class ReceiverServer: @unchecked Sendable {
             cancelled = true
             worker?.requestExit()
         }
+        acceptor.cancel()
         microphone?.stop()
     }
 
     /// Waits for one connection and blocks until it closes. Returns normally only if
     /// the client closed the session properly.
     public func serveOne(waitingUpTo wait: Duration) throws {
-        let deadline = ContinuousClock.now + wait
-        var accepted: TCPSocket?
-        while accepted == nil {
-            guard !isCancelled else { throw ReceiverError.cancelled }
-            guard ContinuousClock.now < deadline else { throw ReceiverError.noConnection }
-            let began = ContinuousClock.now
-            accepted = listener.accept(timeoutMilliseconds: Self.controlTimeoutMilliseconds)
-            if accepted == nil, ContinuousClock.now - began < .seconds(1) {
-                Thread.sleep(forTimeInterval: 0.1)  // An error rather than the timeout.
-            }
+        guard let connection = acceptor.nextSession(waitingUpTo: wait) else {
+            throw isCancelled ? ReceiverError.cancelled : ReceiverError.noConnection
         }
-        guard let connection = accepted else { throw ReceiverError.noConnection }
-        // The TLS session borrows the socket, so the socket must outlive it.
+        onEvent(.connected(host: connection.host))
         try withExtendedLifetime(connection) { try serve(connection) }
     }
 
-    private func serve(_ connection: TCPSocket) throws {
-        let host = try connection.peerHost()
-        let tls = try AppleRuntimeTLSSession.accept(
-            connection: connection.pointer,
-            identity: configuration.identity,
-            expectedClientSPKIDigest: configuration.clientSPKIDigest
-        )
-        try tls.handshake()
-        onEvent(.connected(host: host))
-        try serve(tls: tls, host: host)
-    }
-
-    private func serve(tls: AppleRuntimeTLSSession, host: String) throws {
+    private func serve(_ connection: SecureConnection) throws {
+        let tls = connection.tls
+        let host = connection.host
         let sessionID = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
         let sessionText = sessionID.map { String(format: "%02x", $0) }.joined()
         let udpPort = try udp.localPort()
@@ -136,6 +139,7 @@ public final class ReceiverServer: @unchecked Sendable {
             appleUDPPort: UInt32(udpPort), microphoneSupported: microphone != nil
         ))
         var decoder = ControlFrameDecoder()
+        decoder.append(connection.received)
         var pathEpoch: UInt32?
         var rekeyedEpoch: UInt32?
         var streamID: UInt32 = 0  // Zero while no stream is open.
