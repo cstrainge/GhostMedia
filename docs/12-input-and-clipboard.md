@@ -101,6 +101,14 @@ moved. This must work in both directions, as if the mouse were attached to the t
 
 - The target delivers every `move` as real relative movement, even when the pointer is
   hidden, held in place or already against an edge. It never only sets a new position.
+- On Windows the target injects relative movement only, never absolute positions. Some
+  games use absolute raw input as if it were movement, which throws the view around.
+- On macOS the target fills in the event's delta fields on every move. They carry the
+  counts unchanged, and the curve is applied only to the position.
+- A pointer that an app moves by itself, as games do when they centre it, is not movement
+  by the user and never counts as reaching an edge.
+- Crossing should not take the keyboard focus from the app in front on either computer,
+  because games let go of the pointer and ignore the mouse when they lose it.
 - Apps that read the raw mouse get the counts unchanged. The curve affects only the
   visible pointer.
 - macOS has no supported way to ask whether another app holds the pointer. Where it can
@@ -200,3 +208,7 @@ app stops. It must never be a way for other programs to type with raised privile
 4. macOS as the source and Windows as the target.
 
 Each step is used on the real computers before the next one starts.
+
+The real-world test for section 6 is a game that locks the pointer and turns the view by
+relative movement. Compare the totals sent with the totals the game received, not the
+number of events, because the system may merge them.
