@@ -236,7 +236,8 @@ Core Audio output.
 - [ ] Windows-initiated path expiry and retry.
 - [x] Sender-initiated rekey.
 - [ ] Service restart and receiver loss tests.
-- [x] 30-minute epoch rollover, run live at the normal 28-minute interval.
+- [x] 30-minute epoch rollover, run live at the normal 28-minute interval. The
+  connection held; the Mac's concealment count was not read.
 - [ ] Local stop, revoke, and headless-mode checks.
 
 ## Phase 4 - Apple platform-audio output server
@@ -461,3 +462,29 @@ Goal: produce signed, observable, maintainable platform releases.
 - [x] AES-GCM media key/vector lock completed before UDP media is sent.
 - [x] Secure UDP path challenge/response implemented for the Phase 3 fixture.
 - [x] Synthetic PCM packets sent and received over protected UDP by the Phase 3 fixture.
+
+## Microphone - Mac to Windows
+
+Goal: let Windows apps record from the paired Mac's microphone, with the owner's
+permission. This was started at the owner's request before the Phase 6 exit checks, which
+`10-implementation-plan.md` would otherwise put first.
+
+### Exit checks
+
+- [x] Mac refuses the microphone until the owner allows it, and the speakers keep playing.
+- [x] Permission is remembered across an app restart.
+- [x] Voice recorded in a Windows app. The owner reported that it "seemed perfect". Over
+  114 s, 22,744 packets arrived and 6 late ones (30 ms) were concealed. The peak level
+  matched on both machines (-5.9 dBFS).
+- [x] The microphone closes when the recording stops on Windows.
+- [ ] Mute and unmute during a recording.
+- [ ] Permission withdrawn during a recording.
+- [ ] Echo removal with music playing. Only 3 s has been observed.
+- [ ] Input-device change, sleep, and Wi-Fi loss during a recording.
+
+Known limits:
+
+- Opening the microphone takes 0.8 to 0.9 s, nearly all of it in macOS voice processing,
+  so speech in that time is lost.
+- macOS turns other audio down by 4 dB while the microphone is open, the least that Apple's
+  setting allows.
