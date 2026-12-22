@@ -1,4 +1,5 @@
-add_executable(GhostMediaApp WIN32 main.cpp streamer.cpp app.rc)
+add_executable(GhostMediaApp WIN32 main.cpp streamer.cpp)
+gm_add_program_info(GhostMediaApp GhostMedia.exe "GhostMedia")
 set_target_properties(GhostMediaApp PROPERTIES OUTPUT_NAME GhostMedia)
 target_link_libraries(GhostMediaApp PRIVATE GhostMediaWinCamera GhostMediaWinPairing shell32 advapi32)
 target_compile_features(GhostMediaApp PRIVATE cxx_std_20)

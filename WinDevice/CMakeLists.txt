@@ -1,3 +1,4 @@
+add_subdirectory(program_info)
 add_subdirectory(driver)
 add_subdirectory(streaming)
 add_subdirectory(pairing)

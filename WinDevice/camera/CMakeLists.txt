@@ -1,5 +1,6 @@
 # The Windows camera service loads this DLL, so it carries its own C++ runtime.
 add_library(GhostMediaCamera MODULE camera_source.cpp picture_reader.cpp camera.def)
+gm_add_program_info(GhostMediaCamera GhostMediaCamera.dll "GhostMedia camera")
 set_target_properties(GhostMediaCamera PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_link_libraries(GhostMediaCamera PRIVATE mfplat mfuuid mf ole32 runtimeobject)
 target_compile_features(GhostMediaCamera PRIVATE cxx_std_20)
