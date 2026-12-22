@@ -1,0 +1,16 @@
+# The Windows camera service loads this DLL, so it carries its own C++ runtime.
+add_library(GhostMediaCamera MODULE camera_source.cpp test_pattern.cpp camera.def)
+set_target_properties(GhostMediaCamera PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_link_libraries(GhostMediaCamera PRIVATE mfplat mfuuid mf ole32 runtimeobject)
+target_compile_features(GhostMediaCamera PRIVATE cxx_std_20)
+target_compile_options(GhostMediaCamera PRIVATE /W4 /permissive-)
+
+add_executable(GhostMediaWinCameraTests tests/camera_tests.cpp)
+target_include_directories(GhostMediaWinCameraTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(GhostMediaWinCameraTests PRIVATE mfplat mfuuid mf mfreadwrite mfsensorgroup ole32)
+target_compile_features(GhostMediaWinCameraTests PRIVATE cxx_std_20)
+target_compile_options(GhostMediaWinCameraTests PRIVATE /W4 /permissive-)
+add_dependencies(GhostMediaWinCameraTests GhostMediaCamera)
+if(BUILD_TESTING)
+    add_test(NAME ghostmedia_win_camera_source COMMAND GhostMediaWinCameraTests source $<TARGET_FILE:GhostMediaCamera>)
+endif()
