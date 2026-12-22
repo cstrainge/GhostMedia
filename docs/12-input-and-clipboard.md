@@ -170,8 +170,18 @@ even if its network or user-interface thread is blocked.
 
 ## 10. Platform limits to settle by testing
 
-- **Windows source:** whether mouse movement is still reported while an administrator's
-  window is in front. If not, say so in the app rather than leave the edge silently dead.
+- **Windows source:** tested on 2026-12-22, on one PC with one 3840 x 2160 screen.
+  - With ordinary windows in front, raw input kept reporting outward movement on all four
+    edges while the pointer was pinned there, in two runs of 60 to 80 seconds.
+  - With an administrator's window in front, an ordinary process received almost nothing:
+    in 12 seconds the pointer was seen moving 148 times, but raw input and a low-level
+    mouse hook each reported 2 events. The pointer did not reach an edge in that sample.
+  - The source therefore needs a part that Windows lets see input over such windows. The
+    first candidate is a signed helper with `uiAccess`; the other is an elevated helper.
+    Neither has been tried. Until then the app must say why the edge is not working.
+  - A background process got about a quarter as many raw events as the hook. Windows may
+    be merging them for background programs. Check that the totals still agree before
+    relying on raw input for movement during control.
 - **Windows target:** an ordinary app cannot type into administrators' windows, the lock
   screen or permission prompts. This stays a documented limit.
 - **macOS:** both roles need permission from the user in System Settings. Secure input,
