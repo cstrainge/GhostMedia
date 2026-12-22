@@ -121,13 +121,14 @@ Refusals: 1 no permission, 2 locked, 3 busy, 4 unavailable. Reasons for leaving:
 
 ## 5. Crossing an edge
 
-Each computer stores which of its edges leads to which paired identity.
+The arrangement (below) says which edge leads where. The first test build has none yet: the
+right edge of the PC leads to the left edge of the Mac.
 
 - The source watches the mouse's own movement, not only the pointer's position. The
   system stops the pointer at the edge, but the mouse still reports movement.
 - Crossing needs a push outward of 40 counts within 150 ms (tune), with no button held.
-- The whole edge maps to the whole edge of the other screen, whatever the resolutions, so
-  no part of it is dead. Only an edge with no other monitor beyond it can be chosen.
+- No part of an edge that leads somewhere is dead, whatever the resolutions. An edge with
+  another monitor of the same computer beyond it never crosses there.
 - The pointer arrives well inside the target's screen, not on its edge. It can cross
   back once it is clear of the edge or 0.5 s has passed since it arrived (tune), and always
   needs a new push of 40 counts with no button held, as going out does. The time limit is
@@ -147,6 +148,43 @@ The pointer looked stuck because it kept going back and forth. Test for bounces 
   The source puts its pointer at the matching place, and needs a new push to cross again.
 - Taking control wakes the target's display and keeps it awake. The source must also not
   lock itself as idle while its keyboard and mouse are in use elsewhere.
+
+### Arranging the monitors
+
+Both apps have an arrangement screen. It shows this computer's monitors and those of every
+paired computer that may share a keyboard and mouse, as they stand on the desk.
+
+- **The source's arrangement counts.** The computer whose mouse is in use decides where each
+  crossing leads. When a computer becomes the source for the first time, it starts from the
+  other one's arrangement, since the desk is the same.
+- The user drags a computer, and all its monitors move together. How they stand relative to
+  each other comes from its system settings, and the screen follows when those change.
+- Every monitor of every computer is drawn to one scale by its size in real pixels, and
+  labelled with it, such as 3840 x 2160. On a Mac that is not the size in points, which is
+  smaller on a Retina display. Where a computer mixes scale factors, its monitors keep their
+  order and the sides on which they touch. Only the drawing uses this; crossings work on edges.
+- Computers snap together and cannot overlap. If one monitor touches an edge, the whole edge
+  leads to its whole edge. If several do, each gets the part beside it, and a gap belongs to
+  the nearest one.
+- A computer belongs to its paired identity, so a changed name or address changes nothing.
+  One that is offline is shown greyed out where it was, and its edge acts as a wall.
+- A new pairing is placed at a free edge, but nothing crosses to it until the user has
+  switched sharing on.
+- The screen says which computer is the source, who has given permission, and why an edge
+  does not work, if it does not. A button shows a large number on each monitor.
+
+What the protocol needs, to be specified before it is built:
+
+- Each side tells the other its monitors: a stable number, name, position and size in its
+  own pointer coordinates, size in real pixels, and which is the main one, at most 16, again whenever they change. They are checked like any other
+  input, and names are only labels. They are sent only while input is negotiated.
+- `enter` names the target's monitor and edge as well as the position along it. The source
+  also tells the target which parts of its edges are exits. The target reports the exit that
+  was pushed in `leave`, and the source decides what is beyond it.
+- So a mouse can go from one target straight to another. The source ends one control and
+  starts the next, and targets never need to know each other.
+
+Today a PC holds one paired server. The screen is built for several, and works with one.
 
 ## 6. Relative movement
 
@@ -236,9 +274,10 @@ even if its network or user-interface thread is blocked.
   - The source therefore needs a part that Windows lets see input over such windows. The
     first candidate is a signed helper with `uiAccess`; the other is an elevated helper.
     Neither has been tried. Until then the app must say why the edge is not working.
-  - A background process got about a quarter as many raw events as the hook. Windows may
-    be merging them for background programs. Check that the totals still agree before
-    relying on raw input for movement during control.
+  - A background process got about a quarter as many raw events as the hook, probably
+    because Windows merged them. With injected movement, raw input reported all 1,200 counts
+    in every run, also when the hook hid the events from other apps.
+  - Hiding them does not hide raw input from other apps that read it in the background.
 - **Windows target, games:** on 2026-12-22 an ordinary app sent 1,532 relative movements
   with `SendInput` to a game that locks the pointer and reads raw input. The view turned
   smoothly, by about the expected amount as judged by eye. Whether any movement was lost
@@ -267,7 +306,7 @@ each platform, so a driver can replace the ordinary method without a protocol ch
 
 - **Windows target:** a virtual HID keyboard and mouse should reach administrators' windows
   and permission prompts, which an ordinary app cannot. It is the main candidate, for
-  step 4 below. Whether to allow it on the lock screen is a separate decision, because
+  step 5 below. Whether to allow it on the lock screen is a separate decision, because
   section 7 ends control when a computer locks.
 - **macOS target:** a virtual HID device needs an entitlement that Apple has to grant, so it
   is not part of version 1. Games that read the mouse as a device are expected to need it;
@@ -284,9 +323,11 @@ app stops. It must never be a way for other programs to type with raised privile
    pointer, and the delay between the computers is measured. This decides whether ordinary
    injection is good enough for games.
 1. Pointer, buttons and scrolling from Windows to macOS, with sections 6 and 7 complete.
-2. Keyboard from Windows to macOS.
-3. Clipboard text, then images, in both directions.
-4. macOS as the source and Windows as the target.
+2. The arrangement screen on both computers, and crossings that follow it. This comes before
+   any release, because it changes the messages.
+3. Keyboard from Windows to macOS.
+4. Clipboard text, then images, in both directions.
+5. macOS as the source and Windows as the target.
 
 Each step is used on the real computers before the next one starts.
 
