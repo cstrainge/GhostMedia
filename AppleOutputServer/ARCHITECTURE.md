@@ -17,13 +17,14 @@ Each target depends on those to its right, where the names leave out `GhostMedia
 
 | Target | Depends on |
 | --- | --- |
-| `GhostMediaMac`, the app | `AppleUI`, `Receiver`, `Video`, `AppleCore` |
-| `GhostMediaReceiver` | `Audio`, `Video`, `AppleSecurity`, `ProtocolBridge`, `Runtime`, `AppleCore` |
+| `GhostMediaMac`, the app | `AppleUI`, `Receiver`, `Input`, `Video`, `AppleCore` |
+| `GhostMediaReceiver` | `Audio`, `Video`, `Input`, `AppleSecurity`, `ProtocolBridge`, `Runtime`, `AppleCore` |
 | `GhostMediaAppleUI` | `AppleCore` |
 | `GhostMediaAudio` | `AudioRealtime`, `ProtocolBridge` |
+| `GhostMediaInput` | `Cursor`, `ProtocolBridge` |
 | `GhostMediaAppleSecurity` | `ProtocolBridge`, `Runtime` |
 | `GhostMediaProtocolBridge`, `GhostMediaRuntime` | `Core` |
-| `GhostMediaVideo`, `GhostMediaAppleCore`, `GhostMediaAudioRealtime` | None of ours |
+| `GhostMediaVideo`, `GhostMediaAppleCore`, `GhostMediaAudioRealtime`, `GhostMediaCursor` | None of ours |
 
 `GhostMediaCore` compiles the same C++ sources consumed by the Windows CMake
 build. Its public surface is the C ABI in `shared/include/ghostmedia/gm_core.h`.
@@ -74,10 +75,16 @@ ppm, and tops up the ring. `AppleMicrophoneCapture` records the microphone.
 
 `GhostMediaVideo` captures the camera and encodes it as H.264.
 
+`GhostMediaInput` lets the client control the pointer. `InputTarget` decides what to do and
+what to release, without a thread, clock or connection of its own. `MacInputEvents` builds and
+posts the macOS events, and `MacInputDesk` watches the screens, the lock and this Mac's own
+mouse and keyboard. `GhostMediaCursor` makes one C call that Swift cannot make.
+
 `GhostMediaReceiver` is the live server that the app runs through `LiveOutputServer`.
 `ReceiverServer` serves one pinned client over TLS and answers control requests.
-`ConnectionAcceptor` lets that client open its video connection during a session.
-`LiveMicrophone` and `LiveCamera` apply the owner's permission, and `LocalPairing` keeps the
+`ConnectionAcceptor` lets that client open its video and input connections during a
+session.
+`LiveMicrophone`, `LiveCamera` and `LiveInput` apply the owner's permission, and `LocalPairing` keeps the
 identity and the pairing. `MediaWorker` owns the UDP socket and
 `PlayoutEngine` on one real-time thread, answers path challenges, and sends feedback.
 It does not yet react to interface loss or enforce the 12-hour session limit.

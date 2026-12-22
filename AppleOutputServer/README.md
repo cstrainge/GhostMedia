@@ -43,6 +43,10 @@ enter each computer's ID on the other, compare all 52 characters, and approve on
 Pairing allows sound only. The microphone and the camera each have their own switch, off by
 default. macOS also asks for each one the first time.
 
+Letting the PC's mouse control the Mac is in development. It has its own switch, also off by
+default, and macOS needs GhostMedia to be allowed under Accessibility. Using the Mac's own
+mouse or keyboard takes control back, and GhostMedia's window ignores the PC's clicks.
+
 Identity and trust are stored in the login keychain. That keeps them encrypted and out of
 iCloud, but a backup or Mac migration can copy them. The data-protection keychain that
 [document 02](../docs/02-discovery-and-security.md) section 4 calls for needs a provisioning
@@ -50,13 +54,14 @@ profile.
 
 ## Ports
 
-The app listens on TCP 51837 for control and video, and on UDP 51838 for audio, on every IPv4
+The app listens on TCP 51837 for control, video and mouse input, and on UDP 51838 for audio, on every IPv4
 interface. It announces itself with Bonjour as `_ghostmedia._tcp`.
 
 ## Known gaps
 
 - It does not react to losing a network interface, or end a session after 12 hours.
 - `status.get` is always refused.
+- If the app crashes while the PC holds a mouse button, that button can stay down on the Mac.
 - It serves one PC at a time, over IPv4 only.
 
 ## Logs
@@ -76,6 +81,7 @@ so use it only on a network you trust.
 | --- | --- |
 | `GhostMediaAudioProbe --tone 440 --seconds 5` | Plays a tone without a network. `--silence` plays nothing audible |
 | `GhostMediaReceiverTool --listen 51837 --phase3-test` | Plays one PC's stream. `--mute` keeps the timing but plays silence |
+| `GhostMediaPointerProbe` | Checks what injected mouse events do. It needs Accessibility, so put it in an app bundle in Applications |
 | `GhostMediaAppleHarness` | Checks the protocol code with fixed inputs. `--phase2-vectors` checks the encryption |
 | `GhostMediaAppleHarness --listen 51837 --phase3-test` | Receives eight test packets for [the Windows test](../WinDevice/PHASE3_TEST.md) |
 
