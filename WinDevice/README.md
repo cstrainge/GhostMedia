@@ -107,6 +107,15 @@ Building needs the Windows Driver Kit
 ```
 
 This writes an **unsigned** package to `out/driver/Release/package` and changes
-nothing in Windows. Loading it needs a test signature and Windows test-signing
-mode. The clock and buffer arithmetic is checked by the `win_driver_render_clock`
+nothing in Windows. To load it on a development PC, from an administrator
+PowerShell:
+
+```powershell
+./WinDevice/driver/Setup-TestSigning.ps1 -Backup <file.pfx>   # once, then restart
+./WinDevice/driver/Install-TestDriver.ps1                     # after every build
+./WinDevice/driver/Remove-TestDriver.ps1                      # undoes both
+```
+
+Setup trusts a test certificate on that PC and turns on Windows test-signing mode,
+which needs Secure Boot to be off. The clock and buffer arithmetic is checked by the `win_driver_render_clock`
 CTest.
