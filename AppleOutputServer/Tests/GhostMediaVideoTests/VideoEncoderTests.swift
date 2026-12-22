@@ -127,6 +127,10 @@ func framesDecodeFromTheirBytesAlone(_ profile: VideoProfile) throws {
     encoder.flush()
     #expect(frames.all.map(\.captureMicroseconds) == sent.map { UInt64($0) * 33_333 })
     #expect(frames.all.map(\.isKeyframe) == sent.map { $0 == 0 })
+    // Setup data on every keyframe, one slice, and nothing else.
+    for frame in frames.all {
+        #expect(units(frame.annexB).map { $0[0] & 0x1f } == (frame.isKeyframe ? [7, 8, 5] : [1]))
+    }
     let decoder = Decoder()
     for (i, frame) in zip(sent, frames.all) {
         let center = try #require(try decoder.luma(frame, at: [(profile.width / 2, 300)]))[0]

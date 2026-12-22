@@ -52,6 +52,7 @@ private final class Rig {
     private var id = 2
 
     init(permitted: Bool = true) throws {
+        LiveCamera.warmUp  // The app has done this long before a client connects.
         identity = try AppleOutputIdentity.ephemeral()
         windows = try ClientIdentity()
         camera = LiveCamera(capture: capture)

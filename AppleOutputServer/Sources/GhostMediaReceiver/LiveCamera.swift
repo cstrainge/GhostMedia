@@ -9,6 +9,10 @@ import GhostMediaVideo
 public final class LiveCamera: @unchecked Sendable {
     static let tokenLifetime = Duration.seconds(5)
 
+    /// The first encoder in a process makes macOS look up every camera, which was seen to take
+    /// 0.6 s. Doing it early keeps that out of the client's wait for a picture.
+    static let warmUp: Void = { _ = try? VideoEncoder(profile: .hd720) { _ in } }()
+
     private struct Stream {
         let sessionID: Data
         let id: UInt32
@@ -60,7 +64,9 @@ public final class LiveCamera: @unchecked Sendable {
             if isPermitted, !permitted { grants += 1 }
             permitted = isPermitted
         }
-        if isPermitted { notify() } else { stop() }
+        guard isPermitted else { return stop() }
+        queue.async { Self.warmUp }
+        notify()
     }
 
     public func select(cameraID: String) {
