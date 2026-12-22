@@ -1,9 +1,7 @@
 #pragma once
 
+#include "attached_link.h"
 #include "camera_sink.h"
-#include "media_crypto.h"
-
-#include <ghostmedia/gm_runtime.h>
 
 #include <atomic>
 #include <cstdint>
@@ -17,16 +15,7 @@ namespace ghostmedia::win {
 // delay the sound, and ends by itself when anything is wrong.
 class CameraConnection {
 public:
-    struct Target {
-        std::string host;
-        uint16_t port = 0u;
-        const gm_runtime_identity *identity = nullptr;
-        SpkiDigest server_digest{};
-        SessionId session_id{};
-        uint32_t stream_id = 0u;
-        std::string token; // Hex. Never log it.
-        uint32_t silence_ms = 3'000u; // How long to wait for anything from the server.
-    };
+    using Target = AttachTarget;
     using Log = std::function<void(const std::string &)>;
 
     CameraConnection(Target target, CameraSink &sink, Log log);

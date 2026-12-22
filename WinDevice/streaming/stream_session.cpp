@@ -1,6 +1,7 @@
 #include "stream_session.h"
 
 #include "camera_connection.h"
+#include "input_connection.h"
 #include "media_channel.h"
 #include "packet_pacer.h"
 
@@ -166,6 +167,15 @@ struct StreamSession::Impl {
             if (info.kind == GM_CONTROL_EVENT_STREAM_STOPPED && camera_stream_id != 0u &&
                 info.stream_id == camera_stream_id) {
                 camera_stopped_by_server(info.reason);
+                continue;
+            }
+            if (info.kind == GM_CONTROL_EVENT_STREAM_STOPPED && input_stream_id != 0u && info.stream_id == input_stream_id) {
+                input_started = false;
+                if (input) {
+                    input->cancel();
+                }
+                input_retry_at = Clock::now() + config.input_failure_retry;
+                log(std::string("the Mac stopped sharing the mouse: ") + info.reason);
                 continue;
             }
             if (info.kind == GM_CONTROL_EVENT_CAMERA_PERMITTED) {
@@ -397,14 +407,7 @@ struct StreamSession::Impl {
         camera_problem.clear();
         camera_retry_at = Clock::now() + config.camera_retry;
         log("camera started");
-        CameraConnection::Target target;
-        target.host = config.host;
-        target.port = config.port;
-        target.identity = config.identity;
-        target.server_digest = config.server_digest;
-        target.session_id = link.session_id;
-        target.stream_id = camera_stream_id;
-        target.token = started.attach_token;
+        AttachTarget target = attach_target(camera_stream_id, started.attach_token);
         target.silence_ms = static_cast<uint32_t>(config.camera_silence.count());
         camera = std::make_unique<CameraConnection>(std::move(target), *config.camera, log);
     }
@@ -418,6 +421,84 @@ struct StreamSession::Impl {
             (void)request_or_error("stream.stop", "\"stream_id\":" + std::to_string(camera_stream_id));
             log("camera stopped");
         }
+    }
+
+    // The mouse. Its connection stays open while the user shares it, so that crossing is
+    // immediate. Like the camera, it may not end the sound.
+
+    void input_failed(const std::string &code) {
+        input_retry_at = Clock::now() + config.input_failure_retry;
+        if (code != input_problem) {
+            input_problem = code;
+            log("the Mac did not start sharing the mouse: " + code);
+        }
+    }
+
+    void start_input() {
+        if (input_stream_id == 0u) {
+            const auto opened = request_or_error("stream.open", "\"kind\":\"input\"");
+            if (opened.kind == GM_CONTROL_RESPONSE_ERROR) {
+                input_failed(opened.error_code);
+                return;
+            }
+            if (opened.stream_id == 0u || opened.stream_id == speakers->stream_id() ||
+                (microphone && opened.stream_id == microphone->stream_id()) || opened.stream_id == camera_stream_id) {
+                throw std::runtime_error("server opened an invalid input stream");
+            }
+            input_stream_id = opened.stream_id;
+        }
+        const auto started =
+            request_or_error("stream.start", "\"stream_id\":" + std::to_string(input_stream_id) + ",\"direction\":\"both\"");
+        if (started.kind == GM_CONTROL_RESPONSE_ERROR) {
+            input_failed(started.error_code);
+            return;
+        }
+        if (started.attach_token[0] == '\0') {
+            throw std::runtime_error("server did not start the input stream correctly");
+        }
+        input_started = true;
+        input_problem.clear();
+        input_retry_at = Clock::now() + config.input_retry;
+        AttachTarget target = attach_target(input_stream_id, started.attach_token);
+        target.silence_ms = static_cast<uint32_t>(config.input_silence.count());
+        input = std::make_unique<InputConnection>(std::move(target), *config.input, log);
+    }
+
+    void stop_input() {
+        if (input) {
+            input->cancel();
+        }
+        if (input_started) {
+            input_started = false;
+            (void)request_or_error("stream.stop", "\"stream_id\":" + std::to_string(input_stream_id));
+        }
+    }
+
+    // Called often by the control thread.
+    void drive_input() {
+        if (!input_offered) {
+            return;
+        }
+        if (input && input->finished()) {
+            input.reset();
+        }
+        if (!config.input->enabled()) {
+            stop_input();
+        } else if (!input && Clock::now() >= input_retry_at) {
+            start_input();
+        }
+    }
+
+    AttachTarget attach_target(uint32_t stream_id, const char *token) const {
+        AttachTarget target;
+        target.host = config.host;
+        target.port = config.port;
+        target.identity = config.identity;
+        target.server_digest = config.server_digest;
+        target.session_id = link.session_id;
+        target.stream_id = stream_id;
+        target.token = token;
+        return target;
     }
 
     // Follows what local apps use. Called often by the control thread.
@@ -628,6 +709,7 @@ struct StreamSession::Impl {
                 rekey_if_due(*speakers);
                 drive_microphone();
                 drive_camera();
+                drive_input();
                 if (now >= next_ping) {
                     const std::string token = "ping-" + std::to_string(last_request_id + 1u);
                     if (token != request("ping", "\"token\":\"" + token + "\"").token) {
@@ -660,14 +742,19 @@ struct StreamSession::Impl {
         require_runtime(gm_runtime_tls_handshake(new_tls), "TLS handshake");
     }
 
-    gm_control_message_info say_hello(const std::string &udp_port_field, bool with_camera) {
+    gm_control_message_info say_hello(const std::string &udp_port_field, bool with_camera, bool with_input) {
         return request("session.hello", "\"role\":\"win-client\",\"client_name\":\"" + escape_json(config.client_name) +
                                             "\",\"versions\":[1]," + udp_port_field +
                                             (config.microphone != nullptr ? ",\"microphone\":true" : "") +
-                                            (with_camera ? ",\"camera\":true" : ""));
+                                            (with_camera ? ",\"camera\":true" : "") + (with_input ? ",\"input\":true" : ""));
     }
 
     void close_session() {
+        if (input_stream_id != 0u) {
+            stop_input();
+            (void)request_or_error("stream.close", "\"stream_id\":" + std::to_string(input_stream_id));
+            input.reset();
+        }
         if (camera_stream_id != 0u) {
             stop_camera();
             (void)request_or_error("stream.close", "\"stream_id\":" + std::to_string(camera_stream_id));
@@ -714,6 +801,13 @@ struct StreamSession::Impl {
     Clock::time_point next_keyframe_request{};
     std::string camera_problem;
 
+    bool input_offered = false;
+    uint32_t input_stream_id = 0u;
+    bool input_started = false; // As far as the server has said.
+    std::unique_ptr<InputConnection> input;
+    Clock::time_point input_retry_at{};
+    std::string input_problem;
+
     std::mutex microphone_mutex;
     std::shared_ptr<MediaChannel> incoming_microphone; // The receiver thread's view of it.
 
@@ -751,17 +845,22 @@ void StreamSession::connect() {
     const std::string udp_port = "\"udp_port\":" + std::to_string(local_port);
 
     gm_control_message_info hello{};
-    const auto asked = Clock::now();
-    try {
-        hello = self.say_hello(udp_port, self.config.camera != nullptr);
-    } catch (const std::exception &) {
-        // An older Mac app closes the connection when it reads an unknown field.
-        if (self.config.camera == nullptr || Clock::now() - asked > std::chrono::seconds(2)) {
-            throw;
+    for (bool with_camera = self.config.camera != nullptr, with_input = self.config.input != nullptr;;) {
+        const auto asked = Clock::now();
+        try {
+            hello = self.say_hello(udp_port, with_camera, with_input);
+            break;
+        } catch (const std::exception &) {
+            // An older Mac app closes the connection when it reads an unknown field. Leave
+            // out the newest one first.
+            if ((!with_camera && !with_input) || Clock::now() - asked > std::chrono::seconds(2)) {
+                throw;
+            }
+            self.log(with_input ? "this Mac app may not support sharing the mouse yet"
+                                : "this Mac app does not support the camera yet");
+            (with_input ? with_input : with_camera) = false;
         }
         self.open_control_connection();
-        hello = self.say_hello(udp_port, false);
-        self.log("this Mac app does not support the camera yet");
     }
     const bool expected = self.config.accept_server_id ? self.config.accept_server_id(hello.server_id)
                                                        : self.config.expected_server_id == hello.server_id;
@@ -770,6 +869,7 @@ void StreamSession::connect() {
     }
     self.microphone_offered = self.config.microphone != nullptr && hello.microphone != 0u;
     self.camera_offered = self.config.camera != nullptr && hello.camera != 0u;
+    self.input_offered = self.config.input != nullptr && hello.input != 0u;
     self.server_udp_port = static_cast<uint16_t>(hello.udp_port);
 
     const auto bound = self.request(

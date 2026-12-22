@@ -105,6 +105,7 @@ public:
             media_.join();
         }
         stop_video();
+        stop_input();
     }
 
     uint16_t port = 0u;
@@ -130,6 +131,19 @@ public:
     std::atomic<uint32_t> keyframe_requests{0u};
     std::atomic<uint32_t> attached{0u};
     std::atomic<bool> unknown_camera{false};   // Behaves like an app from before the camera.
+    std::atomic<bool> unknown_input{false};    // Behaves like 0.1.0.
+    std::atomic<uint32_t> rejected_hellos{0u};
+    std::atomic<uint32_t> input_starts{0u};
+    std::atomic<uint32_t> input_stops{0u};
+    std::atomic<uint32_t> input_attached{0u};
+    std::atomic<bool> drop_input{false};      // Closes the current input connection once.
+    std::atomic<bool> malformed_input{false}; // Sends an unknown message once.
+    std::atomic<bool> skip_sequence{false};   // Leaves out a sequence number once.
+    std::atomic<bool> split_input{false};     // Sends each message in two parts.
+    std::atomic<uint32_t> input_moves{0u};
+    std::atomic<uint32_t> input_clicks{0u};
+    std::atomic<int32_t> input_total{0};
+    std::atomic<bool> input_wrong{false};
     // Read these only after finish().
     std::string failure;
     bool closed_cleanly = false;
@@ -152,12 +166,18 @@ private:
         require(gm_runtime_tls_handshake(tls_), "TLS handshake");
 
         std::vector<uint8_t> first = receive();
-        if (unknown_camera && std::string(first.begin(), first.end()).find("\"camera\"") != std::string::npos) {
+        const auto unknown = [&] {
+            const std::string text(first.begin(), first.end());
+            return (unknown_camera && text.find("\"camera\"") != std::string::npos) ||
+                   (unknown_input && text.find("\"input\"") != std::string::npos);
+        };
+        while (unknown()) {
             gm_runtime_tls_session_destroy(tls_);
             tls_ = nullptr;
             gm_runtime_tcp_socket_destroy(connection_);
             connection_ = nullptr;
-            require(gm_runtime_tcp_accept(listener_, accept_ms_, &connection_), "second accept");
+            ++rejected_hellos;
+            require(gm_runtime_tcp_accept(listener_, accept_ms_, &connection_), "another accept");
             require(gm_runtime_tls_server_create(connection_, server_.value.get(),
                                                  gm_bytes{client_.digest.data(), client_.digest.size()}, &tls_),
                     "TLS setup");
@@ -170,6 +190,7 @@ private:
         config.abi_version = GM_ABI_VERSION;
         config.role = GM_CONTROL_SESSION_ROLE_APPLE_OUTPUT_SERVER;
         config.camera_supported = 1u;
+        config.input_supported = 1u;
         config.apple_udp_port = udp_port_;
         config.max_audio_subscribers = 1u;
         config.playout_target_ms_min = 15u;
@@ -318,6 +339,10 @@ private:
 
     void respond(const gm_control_action &action) {
         std::string result;
+        if (action.input_stream != 0u) {
+            send_json(action.response_id, "result", input_result(action));
+            return;
+        }
         if (action.video_profile.codec != GM_VIDEO_CODEC_UNKNOWN) {
             send_json(action.response_id, "result", camera_result(action));
             return;
@@ -333,7 +358,8 @@ private:
                      "\",\"udp_port\":" + std::to_string(udp_port_) +
                      ",\"capabilities\":{\"audio_send\":false,\"audio_receive\":true,\"microphone\":" +
                      (action.microphone != 0u ? "true" : "false") + ","
-                     "\"camera\":" + (action.camera != 0u && !unknown_camera ? "true" : "false") + ",\"audio_profiles\":[" + kProfile +
+                     "\"camera\":" + (action.camera != 0u && !unknown_camera ? "true" : "false") +
+                     (action.input_offered != 0u ? ",\"input\":true" : "") + ",\"audio_profiles\":[" + kProfile +
                      "]},\"limits\":{\"max_audio_subscribers\":1,\"playout_target_ms_min\":15,"
                      "\"playout_target_ms_max\":120}";
             break;
@@ -506,6 +532,124 @@ private:
         }
     }
 
+    std::string input_result(const gm_control_action &action) {
+        const std::string stream = "\"stream_id\":" + std::to_string(action.stream_id);
+        stop_input();
+        switch (action.kind) {
+        case GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT:
+            return stream + ",\"state\":\"open\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_START_RESULT:
+            ++input_starts;
+            stopping_input_ = false;
+            input_ = std::thread([this, id = action.stream_id] {
+                try {
+                    serve_input(id);
+                } catch (const std::exception &error) {
+                    std::cout << "test input ended: " << error.what() << '\n';
+                }
+            });
+            return "\"state\":\"started\",\"attach_token\":\"" + std::string(62u, 'c') + "5a\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT:
+            ++input_stops;
+            return stream + ",\"state\":\"stopped\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT:
+            return stream + ",\"state\":\"closed\"";
+        default:
+            throw std::runtime_error("unexpected input action");
+        }
+    }
+
+    void stop_input() {
+        stopping_input_ = true;
+        if (input_.joinable()) {
+            input_.join();
+        }
+    }
+
+    // One input connection that accepts every control and answers every alive.
+    void serve_input(uint32_t stream) {
+        gm_runtime_tcp_socket *tcp = nullptr;
+        gm_runtime_tls_session *tls = nullptr;
+        struct Cleanup {
+            gm_runtime_tcp_socket *&tcp;
+            gm_runtime_tls_session *&tls;
+            ~Cleanup() {
+                gm_runtime_tls_session_destroy(tls);
+                gm_runtime_tcp_socket_destroy(tcp);
+            }
+        } cleanup{tcp, tls};
+        require(gm_runtime_tcp_accept(listener_, accept_ms_, &tcp), "input accept");
+        require(gm_runtime_tls_server_create(tcp, server_.value.get(),
+                                             gm_bytes{client_.digest.data(), client_.digest.size()}, &tls), "input TLS");
+        require(gm_runtime_tls_handshake(tls), "input handshake");
+        std::array<uint8_t, GM_INPUT_ATTACH_BYTES> bytes{};
+        require(gm_runtime_tls_receive_exact(tls, gm_mut_bytes{bytes.data(), bytes.size()}), "input attach");
+        gm_input_attach attach{};
+        attach.struct_size = sizeof(attach);
+        require(gm_input_decode_attach(gm_bytes{bytes.data(), bytes.size()}, &attach), "input attach");
+        const SessionId session = decode_session_id(kSessionId);
+        if (attach.stream_id != stream || std::memcmp(attach.session_id, session.data(), session.size()) != 0 ||
+            attach.token[0] != 0xccu || attach.token[31] != 0x5au) {
+            input_wrong = true;
+        }
+        ++input_attached;
+        uint32_t expected = 0u;
+        uint32_t sent = 0u;
+        const auto reply = [&](uint32_t kind, uint32_t control, uint64_t time) {
+            gm_input_message message{};
+            message.struct_size = sizeof(message);
+            message.abi_version = GM_ABI_VERSION;
+            message.kind = kind;
+            message.control = control;
+            sent += skip_sequence.exchange(false) ? 2u : 1u;
+            message.sequence = sent;
+            message.time_us = time;
+            std::array<uint8_t, GM_INPUT_MESSAGE_BYTES> wire{};
+            require(gm_input_encode_message(&message, gm_mut_bytes{wire.data(), wire.size()}), "input encode");
+            if (malformed_input.exchange(false)) {
+                wire[0] = 99u;
+            }
+            const size_t part = split_input ? 9u : wire.size();
+            require(gm_runtime_tls_send_all(tls, gm_bytes{wire.data(), part}), "input send");
+            if (part < wire.size()) {
+                std::this_thread::sleep_for(milliseconds(30));
+                require(gm_runtime_tls_send_all(tls, gm_bytes{wire.data() + part, wire.size() - part}), "input send");
+            }
+        };
+        std::array<uint8_t, GM_INPUT_MESSAGE_BYTES> wire{};
+        size_t collected = 0u;
+        while (!stopping_input_ && !drop_input.exchange(false)) {
+            size_t count = 0u;
+            require(gm_runtime_tls_receive_within(tls, 10u, gm_mut_bytes{wire.data() + collected, wire.size() - collected}, &count),
+                    "input receive");
+            collected += count;
+            if (collected < wire.size()) {
+                continue;
+            }
+            collected = 0u;
+            gm_input_message message{};
+            message.struct_size = sizeof(message);
+            require(gm_input_decode_message(gm_bytes{wire.data(), wire.size()}, &message), "input decode");
+            if (message.sequence != ++expected) {
+                input_wrong = true;
+            }
+            if (message.kind == GM_INPUT_ENTER) {
+                reply(GM_INPUT_ACCEPT, message.control, 0u);
+            } else if (message.kind == GM_INPUT_ALIVE) {
+                reply(GM_INPUT_ALIVE_REPLY, message.control, message.time_us);
+            } else if (message.kind == GM_INPUT_MOVE) {
+                ++input_moves;
+                input_total = message.total_x;
+            } else if (message.kind == GM_INPUT_BUTTON) {
+                // Each click names the movement that must have come before it.
+                if (message.total_x != static_cast<int32_t>(message.code) * 1'000) {
+                    input_wrong = true;
+                }
+                ++input_clicks;
+            }
+        }
+    }
+
     void apply_permission(gm_control_session &session, bool permitted) {
         (void)gm_control_session_set_microphone_permitted(&session, permitted ? 1u : 0u);
         if (!permitted && stop_capture()) {
@@ -651,6 +795,8 @@ private:
     std::atomic<bool> stopping_video_{false};
     std::atomic<bool> keyframe_due_{false};
     std::thread video_;
+    std::atomic<bool> stopping_input_{false};
+    std::thread input_;
 
     // Streams and epochs.
     using KeyId = std::pair<uint32_t, uint32_t>;
@@ -1386,6 +1532,185 @@ void test_camera_old_server() {
     });
 }
 
+class TestInput final : public InputEndpoint {
+public:
+    bool enabled() const override { return on; }
+    void begin(Send send) override {
+        const std::lock_guard lock(mutex_);
+        send_ = std::move(send);
+        ++begins;
+    }
+    void received(const gm_input_message &message) override {
+        if (message.kind == GM_INPUT_ACCEPT) {
+            ++accepted;
+        } else if (message.kind == GM_INPUT_ALIVE_REPLY) {
+            echoed_us = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch() /
+                                              std::chrono::microseconds(1)) - message.time_us;
+            ++echoes;
+        }
+    }
+    bool failed() const override { return broken; }
+    void end() override {
+        const std::lock_guard lock(mutex_);
+        send_ = nullptr;
+        ++ends;
+        broken = false;
+    }
+
+    bool connected() const { return begins > ends; }
+    void send(uint32_t kind, int32_t total = 0, uint32_t button = 0u) {
+        gm_input_message message{};
+        message.struct_size = sizeof(message);
+        message.abi_version = GM_ABI_VERSION;
+        message.kind = kind;
+        message.control = 1u;
+        message.total_x = total;
+        message.code = button;
+        if (kind == GM_INPUT_BUTTON || kind == GM_INPUT_ENTER) {
+            message.state = 1u;
+        }
+        if (kind == GM_INPUT_ALIVE) {
+            message.time_us = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch() /
+                                                    std::chrono::microseconds(1));
+        }
+        const std::lock_guard lock(mutex_);
+        if (send_) {
+            send_(message);
+        }
+    }
+
+    std::atomic<bool> on{true};
+    std::atomic<bool> broken{false};
+    std::atomic<uint32_t> begins{0u};
+    std::atomic<uint32_t> ends{0u};
+    std::atomic<uint32_t> accepted{0u};
+    std::atomic<uint32_t> echoes{0u};
+    std::atomic<uint64_t> echoed_us{0u};
+
+private:
+    std::mutex mutex_;
+    Send send_;
+};
+
+// Like with_camera, for the mouse.
+void with_input(TestServer &server, const Identity &server_identity, const Identity &client, TestInput &input,
+                CameraSink *camera, const std::function<void()> &steps) {
+    StreamConfig config = make_config(server, server_identity, client);
+    config.input = &input;
+    config.camera = camera;
+    config.input_retry = milliseconds(300);
+    config.input_silence = milliseconds(500);
+    StreamSession session(config, log_line);
+    session.connect();
+    ToneSource tone;
+    std::atomic<bool> stop{false};
+    std::string problem;
+    std::thread runner([&] {
+        try {
+            session.run(tone, stop);
+        } catch (const std::exception &error) {
+            problem = error.what();
+        }
+    });
+    steps();
+    stop = true;
+    runner.join();
+    server.finish();
+    check(problem.empty() && server.failure.empty() && server.closed_cleanly,
+          "the session survives: " + problem + server.failure);
+    check(session.stats().packets_skipped == 0u && server.audio.size() == session.stats().packets_sent &&
+              server.starts.size() == 1u, "the sound does not notice the mouse");
+    check(!input.connected() && !server.input_wrong, "every message arrived in order, and the connection is closed");
+}
+
+void test_input() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    TestInput input;
+    input.on = false;
+    with_input(server, server_identity, client, input, nullptr, [&] {
+        std::this_thread::sleep_for(milliseconds(300));
+        check(server.input_starts == 0u, "nothing starts until the mouse is shared");
+        input.on = true;
+        check(eventually([&] { return input.connected() && server.input_attached == 1u; }), "sharing connects");
+        input.send(GM_INPUT_ENTER);
+        check(eventually([&] { return input.accepted == 1u; }), "accept arrives");
+        for (uint32_t button = 1u; button <= 5u; ++button) {
+            for (int32_t step = 1; step <= 200; ++step) {
+                input.send(GM_INPUT_MOVE, static_cast<int32_t>(button - 1u) * 1'000 + step * 5);
+            }
+            input.send(GM_INPUT_BUTTON, static_cast<int32_t>(button) * 1'000, button);
+        }
+        check(eventually([&] { return server.input_clicks == 5u; }) && server.input_total == 5'000, "movement and clicks arrive");
+        std::cout << "1000 movements were sent as " << server.input_moves << " messages\n";
+        server.split_input = true;
+        std::vector<uint64_t> delays;
+        for (uint32_t index = 1u; index <= 10u; ++index) {
+            server.split_input = index <= 2u;
+            input.send(GM_INPUT_ALIVE);
+            check(eventually([&] { return input.echoes == index; }), "an echo arrives, also in parts");
+            delays.push_back(input.echoed_us);
+        }
+        std::sort(delays.begin() + 2, delays.end());
+        std::cout << "there and back on this computer: median " << delays[6] / 1000.0 << " ms, longest " << delays[9] / 1000.0
+                  << " ms\n";
+        input.on = false;
+        check(eventually([&] { return !input.connected() && server.input_stops == 1u; }), "switching it off disconnects");
+        input.on = true;
+        check(eventually([&] { return input.connected() && server.input_attached == 2u; }), "and on again reconnects");
+    });
+}
+
+void test_input_failure() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    TestInput input;
+    with_input(server, server_identity, client, input, nullptr, [&] {
+        uint32_t ended = 0u;
+        const auto recovers = [&](const std::string &what) {
+            ++ended;
+            check(eventually([&] { return input.ends == ended; }), what + " closes the connection");
+            check(eventually([&] { return input.connected() && server.input_attached == ended + 1u; }), what + ": it reconnects");
+        };
+        check(eventually([&] { return input.connected() && server.input_attached == 1u; }), "sharing connects");
+        server.drop_input = true;
+        recovers("a lost connection");
+        server.malformed_input = true;
+        input.send(GM_INPUT_ENTER);
+        recovers("an unknown message");
+        server.skip_sequence = true;
+        input.send(GM_INPUT_ENTER);
+        recovers("a missing message");
+        input.broken = true;
+        recovers("a broken rule");
+        check(input.accepted == 0u, "nothing invalid was delivered");
+    });
+}
+
+void test_input_old_server() {
+    for (const bool without_camera : {false, true}) {
+        const Identity server_identity;
+        const Identity client;
+        TestServer server(server_identity, client);
+        server.unknown_input = true;
+        server.unknown_camera = without_camera;
+        TestInput input;
+        TestCamera camera;
+        with_input(server, server_identity, client, input, &camera, [&] {
+            camera.current = 1u;
+            if (without_camera) {
+                std::this_thread::sleep_for(milliseconds(500));
+                check(camera.begins == 0u && server.rejected_hellos == 2u, "an app from before the camera keeps its sound");
+            } else {
+                check(eventually([&] { return camera.frames > 10u; }) && server.rejected_hellos == 1u, "0.1.0 keeps its camera");
+            }
+            check(input.begins == 0u && server.input_starts == 0u, "without the mouse");
+        });
+    }
+}
+
 // A new installation knows no address.
 void test_first_server() {
     const Identity server_identity;
@@ -1493,6 +1818,12 @@ int main(int argument_count, char **arguments) {
             test_camera_failure();
         } else if (scenario == "camera_old_server") {
             test_camera_old_server();
+        } else if (scenario == "input") {
+            test_input();
+        } else if (scenario == "input_failure") {
+            test_input_failure();
+        } else if (scenario == "input_old_server") {
+            test_input_old_server();
         } else if (scenario == "first_server") {
             test_first_server();
         } else if (scenario == "moved_server") {

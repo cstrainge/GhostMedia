@@ -2,6 +2,7 @@
 
 #include "audio_source.h"
 #include "camera_sink.h"
+#include "input_endpoint.h"
 #include "media_crypto.h"
 #include "microphone_feeder.h"
 
@@ -29,6 +30,8 @@ struct StreamConfig {
     MicrophoneSink *microphone = nullptr;
     // The same for its camera.
     CameraSink *camera = nullptr;
+    // Offers to share this computer's mouse when set.
+    InputEndpoint *input = nullptr;
 
     // Protocol timings from docs/03 and docs/04. Tests shorten them.
     std::chrono::milliseconds path_refresh_interval{20'000};
@@ -40,6 +43,9 @@ struct StreamConfig {
     std::chrono::milliseconds camera_failure_retry{10'000}; // While the Mac's camera does not work.
     std::chrono::milliseconds camera_silence{3'000};
     std::chrono::milliseconds keyframe_interval{1'000};
+    std::chrono::milliseconds input_retry{2'000}; // After a lost input connection.
+    std::chrono::milliseconds input_failure_retry{10'000}; // After the Mac refused the stream.
+    std::chrono::milliseconds input_silence{3'000};
     // Keys must be replaced within 30 minutes; this leaves room to finish in time.
     std::chrono::milliseconds rekey_interval{std::chrono::minutes(28)};
 };
