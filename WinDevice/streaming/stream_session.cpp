@@ -624,7 +624,8 @@ StreamSession::~StreamSession() = default;
 
 void StreamSession::connect() {
     Impl &self = *impl_;
-    if (self.config.identity == nullptr || self.config.expected_server_id.empty()) {
+    if (self.config.identity == nullptr ||
+        (!self.config.accept_server_id && self.config.expected_server_id.empty())) {
         throw std::invalid_argument("a client identity and expected server ID are required");
     }
 
@@ -649,8 +650,9 @@ void StreamSession::connect() {
     const auto hello = self.request(
         "session.hello", "\"role\":\"win-client\",\"client_name\":\"" + escape_json(self.config.client_name) +
                              "\",\"versions\":[1]," + udp_port);
-    if (std::strcmp(hello.role, "apple-output-server") != 0 ||
-        self.config.expected_server_id != hello.server_id) {
+    const bool expected = self.config.accept_server_id ? self.config.accept_server_id(hello.server_id)
+                                                       : self.config.expected_server_id == hello.server_id;
+    if (std::strcmp(hello.role, "apple-output-server") != 0 || !expected) {
         throw std::runtime_error("connected to an unexpected server");
     }
     self.session_id = decode_session_id(hello.session_id);

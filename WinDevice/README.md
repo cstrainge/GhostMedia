@@ -76,7 +76,7 @@ drives it from the command line. It needs an Apple receiver that accepts a
 continuous stream; the Phase 3 harness stops after 8 packets.
 
 ```powershell
-.\out\build\windows-msvc\WinDevice\tools\stream_client\Debug\GhostMediaStreamClient.exe --connect <apple-ipv4> 51837 --phase3-test --source system
+.\out\build\windows-msvc\WinDevice\tools\stream_client\Debug\GhostMediaStreamClient.exe --connect <apple-ipv4> 51837 --source system
 ```
 
 `--source system` captures the default output device through WASAPI loopback and
@@ -86,7 +86,22 @@ default) sends a 440 Hz tone. Press Ctrl+C to stop.
 
 The client replaces its media keys every 28 minutes without interrupting the audio;
 `--rekey-seconds` shortens that for tests. Without `--seconds` it runs until stopped
-and reconnects by itself whenever the stream ends. It uses the public Phase 3 test identities; use it only on a private network.
+and reconnects by itself whenever the stream ends.
+
+The client connects only to the paired Mac. `--phase3-test` selects the public Phase 3
+test identities instead; use that only on a private network.
+
+## Pairing
+
+Run `GhostMediaPair` (in `tools/pair/`) once, in a terminal. It shows this PC's ID, asks
+for the Mac's ID, and saves the Mac as trusted after you compare the ID and approve it.
+Enter this PC's ID on the Mac as well. Later connections need no approval.
+`GhostMediaPair show` prints both IDs. `GhostMediaPair forget` removes the pairing, and
+a running client stops within a second or so.
+
+`GhostMediaWinPairing` under `pairing/` keeps this PC's private key and the pairing in
+`%LOCALAPPDATA%\GhostMedia`, encrypted with DPAPI for the current Windows user. A
+damaged file is an error; it is never replaced silently.
 
 CTest covers streaming and the capture queue. To check capture on the real output
 device, run `GhostMediaWinCaptureTests device`, which plays a near-silent tone.

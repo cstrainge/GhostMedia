@@ -19,6 +19,8 @@ struct StreamConfig {
     uint16_t playout_target_ms = 30u;
     std::string client_name = "GhostMedia Windows";
     std::string expected_server_id;
+    // Used instead of expected_server_id when set. Called once the server is authenticated.
+    std::function<bool(const std::string &)> accept_server_id;
     const gm_runtime_identity *identity = nullptr;
     SpkiDigest server_digest{};
 

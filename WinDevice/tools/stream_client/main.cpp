@@ -1,6 +1,7 @@
 // Streams a test tone or this PC's audio to an Apple output server until Ctrl+C.
 
 #include "loopback_source.h"
+#include "pairing_store.h"
 #include "stream_supervisor.h"
 
 #define NOMINMAX
@@ -110,7 +111,7 @@ BOOL WINAPI on_console_event(DWORD event) {
 }
 
 void print_usage() {
-    std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> --phase3-test\n"
+    std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> [--phase3-test]\n"
                  "           [--source tone|system] [--seconds <1..86400>] [--udp-port <1..65535>]\n"
                  "           [--playout-target-ms <15..120>] [--volume <0..100>] [--rekey-seconds <20..1680>]\n"
                  "           [--monitor]\n"
@@ -120,7 +121,8 @@ void print_usage() {
                  "--monitor prints a line of statistics every second.\n"
                  "--playout-target-ms sets the receiver's buffer; larger rides out more network delay.\n"
                  "--source system sends what this PC is playing; the default is a 440 Hz tone.\n"
-                 "--phase3-test uses public lab identities; use it only on a private network.\n";
+                 "It connects to the Mac paired with GhostMediaPair. --phase3-test uses public lab\n"
+                 "identities instead; use it only on a private network.\n";
 }
 
 uint32_t parse_number(std::string_view text, uint32_t minimum, uint32_t maximum) {
@@ -133,18 +135,50 @@ uint32_t parse_number(std::string_view text, uint32_t minimum, uint32_t maximum)
     return value;
 }
 
-struct IdentityDeleter {
-    void operator()(gm_runtime_identity *identity) const { gm_runtime_identity_destroy(identity); }
-};
-using Identity = std::unique_ptr<gm_runtime_identity, IdentityDeleter>;
+// Stops the stream soon after the pairing is removed or replaced.
+class PairingWatch {
+public:
+    PairingWatch(const PairingStore &store, const SpkiDigest &server)
+        : thread_([this, &store, server] {
+              std::unique_lock lock(mutex_);
+              while (!wake_.wait_for(lock, std::chrono::seconds(1), [&] { return done_; })) {
+                  try {
+                      if (store.may_connect(server)) {
+                          continue;
+                      }
+                  } catch (const std::exception &error) {
+                      std::cerr << (std::string("error: ") + error.what() + '\n');
+                  }
+                  revoked = true;
+                  stop_requested = true;
+                  return;
+              }
+          }) {}
+    ~PairingWatch() {
+        {
+            const std::lock_guard lock(mutex_);
+            done_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
 
-Identity make_identity(const std::array<uint8_t, 32> &private_key) {
+    std::atomic<bool> revoked{false};
+
+private:
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool done_ = false;
+    std::thread thread_;
+};
+
+RuntimeIdentity make_test_identity(const std::array<uint8_t, 32> &private_key) {
     gm_runtime_identity *identity = nullptr;
     if (gm_runtime_identity_renew_raw_ed25519(gm_bytes{private_key.data(), private_key.size()}, &identity) !=
         GM_OK) {
         throw std::runtime_error("could not create a test identity");
     }
-    return Identity(identity);
+    return RuntimeIdentity(identity);
 }
 
 }
@@ -187,8 +221,8 @@ int main(int argument_count, char **arguments) {
                 throw std::invalid_argument("unknown or incomplete argument: " + std::string(argument));
             }
         }
-        if (config.host.empty() || !phase3_test) {
-            throw std::invalid_argument("--connect and --phase3-test are required");
+        if (config.host.empty()) {
+            throw std::invalid_argument("--connect is required");
         }
     } catch (const std::invalid_argument &error) {
         std::cerr << "error: " << error.what() << '\n';
@@ -201,14 +235,26 @@ int main(int argument_count, char **arguments) {
     StreamStats stats;
     const auto log = [](const std::string &message) { std::cout << (message + '\n') << std::flush; };
     try {
-        const Identity client = make_identity(kPhase3WindowsPrivateKey);
-        const Identity server = make_identity(kPhase3ApplePrivateKey);
-        if (gm_runtime_identity_spki_sha256(
-                server.get(), gm_mut_bytes{config.server_digest.data(), config.server_digest.size()}) != GM_OK) {
-            throw std::runtime_error("could not read the test server identity");
+        const PairingStore store = PairingStore::for_current_user();
+        RuntimeIdentity client;
+        std::unique_ptr<PairingWatch> pairing;
+        if (phase3_test) {
+            client = make_test_identity(kPhase3WindowsPrivateKey);
+            config.server_digest = identity_digest(make_test_identity(kPhase3ApplePrivateKey).get());
+            config.expected_server_id = kPhase3ServerId;
+        } else {
+            const std::optional<PairedServer> server = store.server();
+            if (!server || !store.may_connect(server->digest)) {
+                throw std::runtime_error("this PC isn't paired with a Mac yet; run GhostMediaPair");
+            }
+            client = store.load_or_create_identity();
+            config.server_digest = server->digest;
+            config.accept_server_id = [&store, digest = server->digest](const std::string &server_id) {
+                return store.accept_server_id(digest, server_id);
+            };
+            pairing = std::make_unique<PairingWatch>(store, server->digest);
         }
         config.identity = client.get();
-        config.expected_server_id = kPhase3ServerId;
         SetConsoleCtrlHandler(on_console_event, TRUE);
 
         // Opened first, so the stream doesn't begin with silence while the device starts.
@@ -240,6 +286,9 @@ int main(int argument_count, char **arguments) {
             StreamSupervisor supervisor(config, log);
             log(started);
             stream(supervisor, [&] { supervisor.run(source, stop_requested); });
+        }
+        if (pairing && pairing->revoked) {
+            throw std::runtime_error("the pairing was removed or replaced");
         }
     } catch (const std::exception &error) {
         std::cerr << "error: " << error.what() << '\n';

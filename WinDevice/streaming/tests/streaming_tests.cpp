@@ -433,6 +433,35 @@ void test_stall() {
     check_audio(server);
 }
 
+void test_server_id() {
+    for (const bool accept : {true, false}) {
+        const Identity server_identity;
+        const Identity client;
+        TestServer server(server_identity, client);
+        StreamConfig config = make_config(server, server_identity, client);
+        config.expected_server_id.clear();
+        std::string seen;
+        config.accept_server_id = [&](const std::string &id) {
+            seen = id;
+            return accept;
+        };
+        bool connected = false;
+        {
+            StreamSession session(config, log_line);
+            try {
+                session.connect();
+                connected = true;
+            } catch (const std::exception &error) {
+                check(std::string(error.what()).find("unexpected server") != std::string::npos, error.what());
+            }
+        }
+        server.finish();
+        check(seen == kServerId, "the server ID is offered for checking");
+        check(connected == accept, "the check decides whether to connect");
+        check(server.audio.empty(), "no audio is sent while connecting");
+    }
+}
+
 void test_rekey() {
     const Identity server_identity;
     const Identity client;
@@ -604,6 +633,8 @@ int main(int argument_count, char **arguments) {
             test_stall();
         } else if (scenario == "path_loss") {
             test_path_loss();
+        } else if (scenario == "server_id") {
+            test_server_id();
         } else if (scenario == "rekey") {
             test_rekey();
         } else if (scenario == "rekey_failure") {
@@ -613,7 +644,7 @@ int main(int argument_count, char **arguments) {
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|rekey|rekey_failure|reconnect|system\n";
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|system\n";
             return 2;
         }
     } catch (const std::exception &error) {
