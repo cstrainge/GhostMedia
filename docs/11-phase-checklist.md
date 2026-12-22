@@ -517,7 +517,21 @@ and `04-media-protocol.md` section 6.
 - [x] Single-use attach token, permission, withdrawal, camera failure, keyframe requests and a
   slow network, over real TLS on loopback with a fake camera.
 - [x] Camera permission separate from the microphone's, off by default and remembered.
-- [ ] A real camera, including how long it takes to open and switching between two.
-- [ ] Live picture in a Windows app, and its delay.
-- [ ] Late audio packets compared with the camera on and off.
+- [x] A real camera, live in the Windows Camera app and in Discord (2026-12-22). The PC had its
+  first frame, which is black, 92-233 ms after a start; the first picture followed about
+  0.6 s later in the one start measured.
+- [x] Audio compared with the camera on and off (Wi-Fi, 720p). Off: 5 minutes, none late or
+  concealed. On, with the microphone: 4 minutes, none late or concealed. An earlier
+  10.5 minutes with the camera alone concealed 1 packet of about 127,000.
+- [x] Audio lost at a microphone start is the Mac's own doing: reopening the speakers takes
+  about 0.65 s, and 89 packets arrived too early to buffer. None were missing. The user
+  accepts this dip for now.
+- [x] Sound against picture, as one program on the PC receives them. 14 claps put the voice
+  111 ms after the picture (standard deviation 13 ms). With Windows delaying the picture by
+  110 ms, 8 claps averaged 5 ms, within the method's error. No drift within a minute. A
+  change to the microphone's delay changes this too.
+- [ ] Sound against picture as the other side of a call receives them.
+- [ ] Two slow microphone starts, both seen once: 4.4 s, mostly macOS restarting its audio
+  component service, and 3.4 s on the PC before it asked the Mac, unexplained.
+- [ ] The camera's total delay, and switching between two cameras.
 - [ ] Unplugging, sleep and Wi-Fi loss while the camera is live.

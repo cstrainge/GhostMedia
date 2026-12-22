@@ -50,9 +50,10 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
             logTotals("changed, live: \(self?.microphone?.isRunning ?? false)")
         }
         camera?.observe { [weak self] in self?.publish() }
-        microphone?.observeDeviceChange { [output] isChanging in
+        microphone?.observeDeviceChange { [weak self, output] isChanging in
             output.setQuiet(isChanging)
             logTotals(isChanging ? "device changing" : "device settled")
+            self?.logTotals()
         }
     }
 
@@ -212,11 +213,33 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
 
     private func startHealthUpdates(generation: Int) {
         Task.detached(priority: .utility) { [weak self] in
+            var seconds = 0
             while true {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, lock.withLock({ self.generation == generation }) else { return }
-                if case .streaming = lock.withLock({ self.state }) { publish() }
+                guard case .streaming = lock.withLock({ self.state }) else { continue }
+                publish()
+                seconds += 1
+                if seconds % 60 == 0 { logTotals() }
             }
+        }
+    }
+
+    /// Running totals, so that two lines give the rate between them.
+    private func logTotals() {
+        if let metrics = lock.withLock({ server })?.metrics, let jitter = metrics.playout?.jitter {
+            Self.log.notice("""
+                audio totals: \(metrics.audioPackets) received, \(metrics.missingPackets) missing, \
+                \(metrics.droppedDatagrams) dropped (\(jitter.earlyPackets) early, \
+                \(jitter.latePackets) late), \(jitter.concealedPackets) concealed, \
+                \(jitter.reprimes) reprimes, \(metrics.outputUnderflows) underflows
+                """)
+        }
+        if let video = camera?.statistics {
+            Self.log.notice("""
+                video totals: \(video.sentFrames) frames sent, \(video.skippedPictures) skipped, \
+                \(video.sentBytes) bytes
+                """)
         }
     }
 

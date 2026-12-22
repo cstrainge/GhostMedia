@@ -6,6 +6,13 @@ import GhostMediaVideo
 /// Encodes pictures and sends them on one video connection. When the network falls behind,
 /// it skips pictures before encoding, so little is ever waiting and no keyframe is needed.
 final class VideoSender: @unchecked Sendable {
+    struct Statistics: Equatable, Sendable {
+        var sentFrames = 0
+        /// Pictures not encoded because the network had fallen behind.
+        var skippedPictures = 0
+        var sentBytes = 0
+    }
+
     /// Pictures being encoded, waiting, or being sent. The socket holds about as much again.
     private static let maximumInFlight = 2
     /// The client gives up after 3 seconds without a frame.
@@ -19,6 +26,7 @@ final class VideoSender: @unchecked Sendable {
     private var waiting: [EncodedVideoFrame] = []
     private var inFlight = 0
     private var isCancelled = false
+    private var counts = Statistics()
 
     // Guarded by encoding.
     private var encoder: VideoEncoder!
@@ -30,6 +38,8 @@ final class VideoSender: @unchecked Sendable {
         lastPicture = try blackPicture(profile)
         encoder = try VideoEncoder(profile: profile) { [weak self] in self?.encoded($0) }
     }
+
+    var statistics: Statistics { condition.withLock { counts } }
 
     /// Sends until cancelled or the connection fails. Until the camera delivers a picture
     /// this sends black, and if it pauses, the last picture again.
@@ -49,14 +59,22 @@ final class VideoSender: @unchecked Sendable {
                 isKeyframe: frame.isKeyframe, length: frame.annexB.count,
                 captureMicroseconds: frame.captureMicroseconds
             ), (try? send(header + frame.annexB)) != nil else { return }
-            condition.withLock { inFlight -= 1 }
+            condition.withLock {
+                inFlight -= 1
+                counts.sentFrames += 1
+                counts.sentBytes += header.count + frame.annexB.count
+            }
         }
     }
 
     /// A nil picture repeats the last one.
     func submit(_ picture: CVPixelBuffer?, time: UInt64) {
         let isAccepted = condition.withLock { () -> Bool in
-            guard !isCancelled, inFlight < Self.maximumInFlight else { return false }
+            guard !isCancelled else { return false }
+            guard inFlight < Self.maximumInFlight else {
+                counts.skippedPictures += 1
+                return false
+            }
             inFlight += 1
             return true
         }
