@@ -70,8 +70,9 @@ struct AudioPacket {
 
 class TestServer {
 public:
-    TestServer(const Identity &server, const Identity &client, uint16_t listen_port = 0u)
-        : server_(server), client_(client) {
+    TestServer(const Identity &server, const Identity &client, uint16_t listen_port = 0u,
+               uint32_t accept_ms = 5000u)
+        : server_(server), client_(client), accept_ms_(accept_ms) {
         require(gm_runtime_tcp_listen_ipv4(listen_port, 5000u, &listener_), "listen");
         require(gm_runtime_tcp_local_port(listener_, &port), "listen port");
         require(gm_runtime_udp_bind_ipv4(0u, 100u, &udp_), "UDP bind");
@@ -129,7 +130,7 @@ public:
 
 private:
     void serve() {
-        require(gm_runtime_tcp_accept(listener_, 5000u, &connection_), "accept");
+        require(gm_runtime_tcp_accept(listener_, accept_ms_, &connection_), "accept");
         require(gm_runtime_tls_server_create(connection_, server_.value.get(),
                                              gm_bytes{client_.digest.data(), client_.digest.size()}, &tls_),
                 "TLS setup");
@@ -467,6 +468,7 @@ private:
 
     const Identity &server_;
     const Identity &client_;
+    const uint32_t accept_ms_;
     gm_runtime_tcp_socket *listener_ = nullptr;
     gm_runtime_tcp_socket *connection_ = nullptr;
     gm_runtime_tls_session *tls_ = nullptr;
@@ -935,6 +937,53 @@ void test_microphone_path_loss() {
     check(server.microphone_opens == 1u && microphone.begins == 0u, "an unproven microphone path is never used");
 }
 
+// The saved address is dead, one announcement is wrong, and the other is the server.
+void test_moved_server() {
+    const Identity server_identity;
+    const Identity other_identity;
+    const Identity client;
+    TestServer impostor(other_identity, client, 0u, 30'000u); // The dead address can take 10 s.
+    TestServer server(server_identity, client, 0u, 30'000u);
+    StreamConfig config = make_config(server, server_identity, client);
+    config.port = 9u;
+    StreamSupervisor supervisor(config, log_line);
+    std::atomic<int> searches{0};
+    std::vector<ServerAddress> connected;
+    supervisor.follow_server(
+        [&](const std::atomic<bool> &) {
+            ++searches;
+            return std::vector<ServerAddress>{{"127.0.0.1", server.port}, {"127.0.0.1", impostor.port}};
+        },
+        [&](const ServerAddress &address) { connected.push_back(address); });
+    std::atomic<bool> stop{false};
+    std::thread stopper([&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+        while (server.packets < 50u && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(milliseconds(20));
+        }
+        stop = true;
+    });
+    ToneSource tone;
+    supervisor.run(tone, stop);
+    stopper.join();
+    server.finish();
+    impostor.finish();
+    check(server.closed_cleanly && server.packets >= 50u, "the moved server is found: " + server.failure);
+    check(impostor.packets == 0u && !impostor.closed_cleanly, "a wrong server gets nothing");
+    check(searches == 1, "one search is enough");
+    check(connected == std::vector<ServerAddress>{{"127.0.0.1", server.port}}, "only the real address is reported");
+
+    const auto address = [](uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return a << 24u | b << 16u | c << 8u | d; };
+    check(is_local_network_address(address(192, 168, 8, 208)) && is_local_network_address(address(10, 1, 2, 3)) &&
+              is_local_network_address(address(172, 16, 0, 1)) && is_local_network_address(address(172, 31, 255, 1)) &&
+              is_local_network_address(address(169, 254, 1, 1)),
+          "private addresses are local");
+    check(!is_local_network_address(address(8, 8, 8, 8)) && !is_local_network_address(address(127, 0, 0, 1)) &&
+              !is_local_network_address(address(172, 32, 0, 1)) && !is_local_network_address(address(224, 0, 0, 251)) &&
+              !is_local_network_address(0u),
+          "other addresses are not");
+}
+
 void test_path_loss() {
     const Identity server_identity;
     const Identity client;
@@ -1041,7 +1090,7 @@ void test_system() {
 }
 
 int main(int argument_count, char **arguments) {
-    const std::string_view scenario = argument_count == 2 ? arguments[1] : "";
+    const std::string_view scenario = argument_count >= 2 ? arguments[1] : "";
     try {
         if (scenario == "steady") {
             test_steady();
@@ -1055,6 +1104,13 @@ int main(int argument_count, char **arguments) {
             test_rekey();
         } else if (scenario == "rekey_failure") {
             test_rekey_failure();
+        } else if (scenario == "moved_server") {
+            test_moved_server();
+        } else if (scenario == "browse") {
+            const std::atomic<bool> stop{false};
+            for (const ServerAddress &found : find_servers(milliseconds(4000), stop)) {
+                std::cout << found.host << ':' << found.port << '\n';
+            }
         } else if (scenario == "microphone") {
             test_microphone();
         } else if (scenario == "microphone_permission") {
@@ -1072,7 +1128,7 @@ int main(int argument_count, char **arguments) {
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|system|"
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|moved_server|browse|system|"
                          "microphone|microphone_permission|microphone_revoked|microphone_regranted|microphone_rekey|microphone_path_loss\n";
             return 2;
         }

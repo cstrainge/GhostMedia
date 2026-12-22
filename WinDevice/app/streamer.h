@@ -1,0 +1,70 @@
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace ghostmedia::win {
+
+// Appends timestamped lines to a file, which starts again once it has grown large.
+class LogFile {
+public:
+    explicit LogFile(std::filesystem::path path);
+    void write(const std::string &message);
+    const std::filesystem::path &path() const { return path_; }
+
+private:
+    void open();
+
+    std::filesystem::path path_;
+    std::mutex mutex_;
+    std::ofstream file_;
+};
+
+// Streams this PC's audio to the paired Mac, and its microphone back, for as long as it
+// exists. It waits for a pairing, and stops within about a second if that is removed.
+class Streamer {
+public:
+    enum class State { connecting, streaming, not_paired, failed };
+    struct Status {
+        State state = State::connecting;
+        std::string server;  // The label from pairing.
+        bool microphone_in_use = false;
+    };
+
+    // save_address is called, on another thread, when the Mac was reached at a new address.
+    using SaveAddress = std::function<void(const std::string &host, uint16_t port)>;
+    Streamer(std::string host, uint16_t port, SaveAddress save_address, LogFile &log);
+    ~Streamer();
+    Streamer(const Streamer &) = delete;
+    Streamer &operator=(const Streamer &) = delete;
+
+    Status status() const;
+
+    // Asks it to stop, and returns whether it did so in time.
+    bool stop(std::chrono::milliseconds timeout);
+
+private:
+    void run();
+    void stream_while_paired();
+    void set_state(State state);
+    void pause(std::chrono::milliseconds length) const;
+
+    std::string host_;  // Used only by the thread, like port_.
+    uint16_t port_;
+    const SaveAddress save_address_;
+    LogFile &log_;
+    mutable std::mutex mutex_; // Guards status_.
+    Status status_;
+    std::atomic<bool> quit_{false};
+    std::atomic<bool> finished_{false};
+    std::thread thread_;
+};
+
+}

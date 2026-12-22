@@ -159,3 +159,55 @@ Fixtures contain no production identity, key,
 session, or audio. Prove unauthenticated input cannot advance replay, validate a
 path, allocate a stream buffer, refresh liveness, trigger a response, or reach
 decode/playout.
+
+## 6. Camera connection
+
+Camera frames do not use GMA/1. They travel on a second TCP connection from Windows to
+the server's control port, with the same TLS profile and pinned identities. It MUST NOT
+delay the control connection or either audio stream. All integers are big-endian.
+
+Within 2 seconds of TLS completion Windows sends one 56-byte attach message, and then
+nothing else:
+
+```text
+offset size field
+0      4    magic: ASCII "GMV1"
+4      16   session_id: raw bytes decoded from control hex
+20     4    stream_id: nonzero
+24     32   attach token: raw bytes decoded from control hex
+```
+
+The server compares the token in constant time and checks that the connection has the
+session's peer identity. An unknown, used, expired or mismatched attach closes only that
+connection, without a reply. A control frame always starts with a zero byte, so the first
+four bytes tell the two kinds of connection apart.
+
+The server then sends frames, each a 24-byte header followed by its payload:
+
+```text
+offset size field
+0      4    magic: ASCII "GMVF"
+4      4    flags: bit 0 keyframe; others 0
+8      4    payload_length: 1..1,048,576
+12     4    reserved: 0
+16     8    capture_time_us: the server's monotonic clock
+24     N    one H.264 access unit in Annex B format
+```
+
+The video is progressive, BT.709 and video range, without B-frames, in the size that
+`stream.open` fixed. The first frame of a connection is a keyframe. Every keyframe is an
+IDR picture that carries its SPS and PPS. The server sends a keyframe on request and at
+least every 10 seconds. `capture_time_us` increases from frame to frame, only differences
+between values have a meaning, and it is unrelated to the microphone's timestamps.
+
+When the connection falls behind, the server skips frames before encoding them, so that at
+most about 100 ms waits to be sent. That needs no keyframe. If a frame is lost after
+encoding, the next frame sent is a keyframe.
+
+Windows checks the whole header before it allocates or reads the payload. It closes the
+connection on a wrong magic, unknown flag, nonzero reserved field, length outside the
+limits, a first frame that is not a keyframe, a time that does not increase, or a decoded
+picture of another size. It also closes it when no frame arrives for 3 seconds. After a
+decoding error it requests a keyframe and discards frames until one arrives. The payload is
+untrusted: it is decoded in the user's own GhostMedia process and never in the driver or in
+the Windows camera service, which only receive finished pictures.

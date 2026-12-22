@@ -1,12 +1,11 @@
-# 08. Future microphone and camera support
+# 08. Microphone and camera constraints
 
-The microphone is now part of v1: see sections 4 of document 02, 4.6 of document 03 and
-3 of document 04. It extends v1 in place, because no v1 peer had been released, and it
-is negotiated in `session.hello`. The camera is still future work. The microphone
-section below records the original constraints.
-
-V1 reserves direction and message structure without claiming camera support. A future version MUST negotiate each new kind explicitly and MUST NOT send
-unknown media kinds through a v1 peer. A v1 peer rejects them as `UNSUPPORTED_PROFILE`.
+Both are now part of v1. The microphone is in section 4 of document 02, 4.6 of document
+03 and 3 of document 04; the camera is in section 4 of document 02, 4.7 of document 03
+and 6 of document 04. They extend v1 in place, because no v1 peer had been released, and
+each is negotiated in `session.hello`. The sections below record the original
+constraints. Any further media kind MUST be negotiated explicitly and MUST NOT be sent to
+a peer that did not agree to it.
 
 ## Microphone direction (original constraints)
 
@@ -24,7 +23,7 @@ feedback path already exist conceptually, but profile codes and packet semantics
 need a versioned definition. Echo cancellation must have access to a defined local
 reference and cannot assume end-to-end network timing is fixed.
 
-## Camera direction
+## Camera direction (original constraints)
 
 Virtual camera support is not audio with larger packets. It needs its own device
 integration, capture/encode pipeline, frame timestamps, keyframe recovery, rate

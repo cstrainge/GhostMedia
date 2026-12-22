@@ -7,6 +7,7 @@ add_library(GhostMediaWinStreaming STATIC
     microphone_feeder.cpp
     microphone_playout.cpp
     packet_pacer.cpp
+    server_browser.cpp
     stream_session.cpp
     stream_supervisor.cpp
     tone_source.cpp)
@@ -19,7 +20,9 @@ target_link_libraries(GhostMediaWinStreaming
     PRIVATE
         avrt
         cfgmgr32
-        ole32)
+        dnsapi
+        ole32
+        ws2_32)
 target_compile_features(GhostMediaWinStreaming PUBLIC cxx_std_20)
 
 if(MSVC)
@@ -54,7 +57,7 @@ if(GM_BUILD_TESTS)
     add_test(NAME win_microphone_playout COMMAND GhostMediaWinMicrophoneTests)
 
     # Separate CTest entries so the timed scenarios run in parallel.
-    foreach(scenario steady stall path_loss server_id rekey rekey_failure reconnect microphone microphone_permission microphone_revoked microphone_regranted microphone_rekey microphone_path_loss)
+    foreach(scenario steady stall path_loss server_id rekey rekey_failure reconnect moved_server microphone microphone_permission microphone_revoked microphone_regranted microphone_rekey microphone_path_loss)
         add_test(NAME win_streaming_${scenario}
             COMMAND GhostMediaWinStreamingTests ${scenario})
         set_tests_properties(win_streaming_${scenario} PROPERTIES TIMEOUT 30)

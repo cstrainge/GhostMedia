@@ -143,7 +143,7 @@ bool valid_session_for_ingest(const gm_control_session *session, const gm_contro
 
 gm_status ensure_request(gm_control_session *session, const gm_control_message_info &message,
                          gm_control_action *action) {
-    if (message.kind < GM_CONTROL_REQUEST_SESSION_HELLO || message.kind > GM_CONTROL_REQUEST_SESSION_CLOSE) {
+    if (message.kind < GM_CONTROL_REQUEST_SESSION_HELLO || message.kind > GM_CONTROL_REQUEST_CAMERA_KEYFRAME) {
         fill_error_action(session, action, message.id, GM_BAD_MESSAGE, true);
         return GM_BAD_MESSAGE;
     }
@@ -220,6 +220,21 @@ void close_microphone(gm_control_session *session) {
     ++session->streams_closed;
 }
 
+// Stream IDs are never reused. The speakers advance next_stream_id only on close. Returns
+// 0 when none is left.
+uint32_t allocate_stream_id(gm_control_session *session) {
+    constexpr uint32_t kLast = std::numeric_limits<uint32_t>::max();
+    uint32_t id = session->next_stream_id;
+    if (session->stream_id != 0u && id <= session->stream_id) {
+        id = session->stream_id == kLast ? kLast : session->stream_id + 1u;
+    }
+    if (id == kLast) {
+        return 0u;
+    }
+    session->next_stream_id = id + 1u;
+    return id;
+}
+
 gm_status open_microphone(gm_control_session *session, gm_control_action *action,
                           const gm_control_message_info &message) {
     gm_control_microphone &microphone = session->microphone;
@@ -230,18 +245,10 @@ gm_status open_microphone(gm_control_session *session, gm_control_action *action
         return reject_forbidden(session, action, message.id);
     }
     if (microphone.stream_id == 0u) {
-        // Stream IDs are never reused. The speakers advance next_stream_id only on close.
-        uint32_t id = session->next_stream_id;
-        if (session->stream_id != 0u && id <= session->stream_id) {
-            if (session->stream_id == std::numeric_limits<uint32_t>::max()) {
-                return reject_conflict(session, action, message.id);
-            }
-            id = session->stream_id + 1u;
-        }
-        if (id == std::numeric_limits<uint32_t>::max()) {
+        const uint32_t id = allocate_stream_id(session);
+        if (id == 0u) {
             return reject_conflict(session, action, message.id);
         }
-        session->next_stream_id = id + 1u;
         microphone.stream_id = id;
         microphone.key_epoch = session->initial_key_epoch;
         microphone.profile = message.profile;
@@ -325,6 +332,120 @@ gm_status ingest_microphone(gm_control_session *session, gm_control_action *acti
     }
 }
 
+// Describes the camera stream in an action that was filled in for the speakers.
+gm_status commit_camera(gm_control_session *session, gm_control_action *action, uint32_t kind,
+                        const gm_control_message_info &message, const gm_video_profile &profile, const char *state) {
+    commit_action(session, action, kind, message);
+    action->stream_id = message.kind == GM_CONTROL_REQUEST_STREAM_OPEN ? session->camera.stream_id : message.stream_id;
+    action->key_epoch = 0u;
+    action->playout_target_ms = 0u;
+    action->packet_interval_us = 0u;
+    action->direction = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
+    std::memset(&action->profile, 0, sizeof(action->profile));
+    std::memset(action->first_media_timestamp, 0, sizeof(action->first_media_timestamp));
+    action->video_profile = profile;
+    copy_literal(action->state, sizeof(action->state), state);
+    return GM_OK;
+}
+
+void stop_camera(gm_control_session *session) {
+    if (session->camera.started != 0u) {
+        session->camera.started = 0u;
+        ++session->streams_stopped;
+    }
+}
+
+void close_camera(gm_control_session *session) {
+    gm_control_camera &camera = session->camera;
+    if (camera.stream_id == 0u) {
+        return;
+    }
+    camera.last_closed_stream_id = camera.stream_id;
+    camera.stream_id = 0u;
+    camera.started = 0u;
+    camera.profile = gm_video_profile{};
+    ++session->streams_closed;
+}
+
+bool is_camera_request(const gm_control_session &session, const gm_control_message_info &message) {
+    switch (message.kind) {
+    case GM_CONTROL_REQUEST_CAMERA_KEYFRAME:
+        return true;
+    case GM_CONTROL_REQUEST_STREAM_OPEN:
+        return message.video_profile.codec != GM_VIDEO_CODEC_UNKNOWN;
+    case GM_CONTROL_REQUEST_STREAM_CLOSE:
+        if (message.stream_id == session.camera.last_closed_stream_id) {
+            return true;
+        }
+        break;
+    case GM_CONTROL_REQUEST_STREAM_START:
+    case GM_CONTROL_REQUEST_STREAM_STOP:
+    case GM_CONTROL_REQUEST_STREAM_REKEY:
+        break;
+    default:
+        return false;
+    }
+    return session.camera.stream_id != 0u && message.stream_id == session.camera.stream_id;
+}
+
+gm_status ingest_camera(gm_control_session *session, gm_control_action *action,
+                        const gm_control_message_info &message) {
+    gm_control_camera &camera = session->camera;
+    const gm_video_profile profile = camera.profile;
+    switch (message.kind) {
+    case GM_CONTROL_REQUEST_STREAM_OPEN:
+        if (session->state < GM_CONTROL_SESSION_STATE_BOUND || camera.supported == 0u || camera.offered == 0u) {
+            return reject_conflict(session, action, message.id);
+        }
+        if (camera.permitted == 0u) {
+            return reject_forbidden(session, action, message.id);
+        }
+        if (camera.stream_id == 0u) {
+            const uint32_t id = allocate_stream_id(session);
+            if (id == 0u) {
+                return reject_conflict(session, action, message.id);
+            }
+            camera.stream_id = id;
+            camera.profile = message.video_profile;
+        } else if (profile.width != message.video_profile.width || profile.height != message.video_profile.height ||
+                   profile.frames_per_second != message.video_profile.frames_per_second) {
+            return reject_conflict(session, action, message.id); // A new size needs a new stream.
+        }
+        return commit_camera(session, action, GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT, message, camera.profile, "open");
+
+    case GM_CONTROL_REQUEST_STREAM_START:
+        if (message.direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN) {
+            return reject_conflict(session, action, message.id);
+        }
+        if (camera.permitted == 0u) {
+            return reject_forbidden(session, action, message.id);
+        }
+        if (camera.started == 0u) {
+            camera.started = 1u;
+            ++session->streams_started;
+        }
+        // The host adds a fresh attach token, also when the stream was already started.
+        return commit_camera(session, action, GM_CONTROL_ACTION_SEND_STREAM_START_RESULT, message, profile, "started");
+
+    case GM_CONTROL_REQUEST_CAMERA_KEYFRAME:
+        if (camera.stream_id == 0u || message.stream_id != camera.stream_id || camera.started == 0u) {
+            return reject_conflict(session, action, message.id);
+        }
+        return commit_camera(session, action, GM_CONTROL_ACTION_SEND_CAMERA_KEYFRAME_RESULT, message, profile, "requested");
+
+    case GM_CONTROL_REQUEST_STREAM_STOP:
+        stop_camera(session);
+        return commit_camera(session, action, GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT, message, profile, "stopped");
+
+    case GM_CONTROL_REQUEST_STREAM_CLOSE:
+        close_camera(session);
+        return commit_camera(session, action, GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT, message, profile, "closed");
+
+    default: // There are no media keys to change.
+        return reject_conflict(session, action, message.id);
+    }
+}
+
 uint32_t stream_id_or_default(uint32_t configured_stream_id) {
     return configured_stream_id == 0u ? 1u : configured_stream_id;
 }
@@ -347,7 +468,7 @@ gm_status gm_control_session_init(const gm_control_session_config *config, gm_co
         config->apple_udp_port > 65535u || config->max_audio_subscribers == 0u ||
         config->playout_target_ms_min > config->playout_target_ms_max || config->playout_target_ms_min < 15u ||
         config->playout_target_ms_max > 120u || config->output_available > 1u ||
-        config->microphone_supported > 1u ||
+        config->microphone_supported > 1u || config->camera_supported > 1u ||
         !is_lower_uuid_text(config->server_id) || !is_lower_uuid_text(config->boot_id) ||
         !is_lower_session_id_text(config->session_id)) {
         return GM_BAD_ARGUMENT;
@@ -364,6 +485,7 @@ gm_status gm_control_session_init(const gm_control_session_config *config, gm_co
     session->initial_key_epoch = key_epoch_or_default(config->key_epoch);
     session->output_available = config->output_available;
     session->microphone.supported = config->microphone_supported;
+    session->camera.supported = config->camera_supported;
     session->profile.struct_size = sizeof(gm_audio_profile);
     session->profile.abi_version = GM_ABI_VERSION;
     copy_c_string(session->server_id, sizeof(session->server_id), config->server_id);
@@ -402,6 +524,9 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
         return reject_conflict(session, out_action, message.id);
     }
 
+    if (is_camera_request(*session, message)) {
+        return ingest_camera(session, out_action, message);
+    }
     if (is_microphone_request(*session, message)) {
         return ingest_microphone(session, out_action, message);
     }
@@ -417,6 +542,8 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
         copy_literal(out_action->state, sizeof(out_action->state), "hello");
         session->microphone.offered = message.microphone;
         out_action->microphone = session->microphone.supported != 0u && message.microphone != 0u ? 1u : 0u;
+        session->camera.offered = message.camera;
+        out_action->camera = session->camera.supported != 0u && message.camera != 0u ? 1u : 0u;
         return GM_OK;
 
     case GM_CONTROL_REQUEST_TRANSPORT_BIND:
@@ -570,6 +697,7 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
 
     case GM_CONTROL_REQUEST_SESSION_CLOSE:
         close_microphone(session);
+        close_camera(session);
         if (active_stream_matches(*session, session->stream_id)) {
             session->last_closed_stream_id = session->stream_id;
             session->stream_id = 0u;
@@ -629,6 +757,18 @@ gm_status gm_control_session_set_microphone_permitted(gm_control_session *sessio
     session->microphone.permitted = permitted;
     if (permitted == 0u) {
         stop_microphone(session);
+    }
+    return GM_OK;
+}
+
+gm_status gm_control_session_set_camera_permitted(gm_control_session *session, uint8_t permitted) {
+    if (session == nullptr || session->struct_size < sizeof(gm_control_session) ||
+        session->abi_version != GM_ABI_VERSION || permitted > 1u) {
+        return GM_BAD_ARGUMENT;
+    }
+    session->camera.permitted = permitted;
+    if (permitted == 0u) {
+        stop_camera(session);
     }
     return GM_OK;
 }

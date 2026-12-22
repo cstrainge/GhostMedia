@@ -98,8 +98,8 @@ in the service, not in network negotiation with the driver.
 
 V1 does not define Internet traversal, multicast audio, broadcast media, multiroom
 synchronization, exclusive remote device control, file transfer, screen capture,
-remote command execution, or camera capture. Microphone capture is limited to the
-permitted stream in document 03 section 4.6. Addresses entered
+or remote command execution. Microphone and camera capture are limited to the
+permitted streams in document 03 sections 4.6 and 4.7. Addresses entered
 manually may work over routed networks, but all v1 transport limits still apply.
 
 ## 5. Identities and time domains

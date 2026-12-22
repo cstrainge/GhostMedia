@@ -96,6 +96,22 @@ recording starts or its owner allows it; the speakers keep playing either way.
 The client connects only to the paired Mac. `--phase3-test` selects the public Phase 3
 test identities instead; use that only on a private network.
 
+## Tray app
+
+`app/` builds `GhostMedia.exe`, which does the same as
+`GhostMediaStreamClient --source system --microphone` without a terminal. Its icon next
+to the clock shows the state; its menu has **Start when I sign in**, **Open log** and
+**Quit**. Pair first, then install it for the current user, without an administrator:
+
+```powershell
+cmake --build --preset windows-msvc --config Release --target GhostMediaApp
+./WinDevice/app/Install-App.ps1 -Connect <apple-ipv4>   # the address is remembered
+```
+
+If the Mac stops answering at that address, the app looks for `_ghostmedia._tcp` on the
+local network and tries what it finds. Only the paired Mac passes the TLS check, and the
+app then remembers its new address. The log is `%LOCALAPPDATA%\GhostMedia\ghostmedia.log`.
+
 ## Pairing
 
 Run `GhostMediaPair` (in `tools/pair/`) once, in a terminal. It shows this PC's ID, asks
