@@ -149,8 +149,8 @@ strictly descending unique array of integers in 1..255 and v1 requires it includ
 family/interface. It does not validate reachability by itself. The `versions` array
 contains at most 8 elements. The request may also have a boolean `microphone`, which is
 true when Windows offers to use section 4.6, and a boolean `camera` for section 4.7. Windows
-offers the camera only to a server that is known to accept the field, or repeats the
-connection without it after a server closes on a hello that has it. A server does not expose per-device state, profile
+retries without `camera` if a server closes on a hello that has it, and offers it again in
+the next new session, so that updating the server is enough. A server does not expose per-device state, profile
 details, or an allocated session ID until TLS authentication, trust lookup, role
 check, and this schema validation have all succeeded.
 
@@ -362,9 +362,17 @@ within 5 seconds. Every accepted start returns a new token, cancels the previous
 closes any earlier video connection. Neither side ever logs a token. The server opens the
 camera only after a connection has attached with it.
 
+`stream.start` returns `DEVICE_UNAVAILABLE` when there is no usable camera. If capture
+ends later for a local reason, the server closes the video connection and sends
+`event.stream.stopped` with reason `capture_ended`. After either one Windows retries at
+most every 10 seconds while an application still uses the camera.
+
 If the video connection ends while the stream is started, the server stops capturing and
 the session and both audio streams continue. While an application still uses the camera,
-Windows sends another `stream.start`, at most once every 2 seconds. `stream.stop`,
+Windows sends another `stream.start`, at most once every 2 seconds. The server closes the
+video connection at once, but an event waits for the next response. It is therefore normal
+that this retry first brings the event that explains the closed connection, followed by
+`FORBIDDEN` or `DEVICE_UNAVAILABLE` as the answer; the rules for those then apply. `stream.stop`,
 `stream.close`, revocation and the end of the session all stop capture and close the
 video connection.
 

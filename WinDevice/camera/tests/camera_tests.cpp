@@ -1,5 +1,6 @@
 // source <dll>    reads the camera source directly, without installing anything
 // live [seconds]  shows the installed camera to this user and reads it as an application would
+// show [seconds]  only shows it, for trying it in other applications
 #include "camera_id.h"
 
 #define NOMINMAX
@@ -133,7 +134,7 @@ void test_source(const std::wstring &path) {
     }
 }
 
-void test_live(double seconds) {
+void test_live(double seconds, bool read) {
     ComPtr<IMFVirtualCamera> camera;
     require(MFCreateVirtualCamera(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session,
                                   MFVirtualCameraAccess_CurrentUser, kCameraName, kCameraSourceIdText, nullptr, 0u,
@@ -141,6 +142,13 @@ void test_live(double seconds) {
             "create the virtual camera");
     require(camera->Start(nullptr), "start the virtual camera");
     std::printf("the camera is available\n");
+    if (!read) {
+        std::fflush(stdout);
+        Sleep(static_cast<DWORD>(seconds * 1000.0));
+        (void)camera->Remove();
+        (void)camera->Shutdown();
+        return;
+    }
 
     ComPtr<IMFAttributes> query;
     require(MFCreateAttributes(&query, 1u), "query");
@@ -180,9 +188,11 @@ int wmain(int count, wchar_t **arguments) {
         if (mode == L"source" && count == 3) {
             test_source(arguments[2]);
         } else if (mode == L"live") {
-            test_live(count == 3 ? std::stod(arguments[2]) : 5.0);
+            test_live(count == 3 ? std::stod(arguments[2]) : 5.0, true);
+        } else if (mode == L"show") {
+            test_live(count == 3 ? std::stod(arguments[2]) : 600.0, false);
         } else {
-            std::printf("usage: GhostMediaWinCameraTests source <dll> | live [seconds]\n");
+            std::printf("usage: GhostMediaWinCameraTests source <dll> | live [seconds] | show [seconds]\n");
             return 2;
         }
     } catch (const std::exception &error) {

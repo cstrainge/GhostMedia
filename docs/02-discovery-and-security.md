@@ -138,7 +138,8 @@ and removes paths.
 
 For the fixed v1 Windows-to-Apple stream, the Apple output server grants
 `receive_system_audio` and `view_status` to the paired Windows client; Windows needs
-only its local `connect` trust record for the selected Apple server. A permission on one peer never grants a permission on the other.
+only its local `connect` trust record for the selected Apple server. A permission on one
+peer never grants a permission on the other.
 
 `provide_microphone` on the Apple server's trust record means that this server may
 send its microphone to that Windows peer. It is denied by default and is granted by a

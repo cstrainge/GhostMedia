@@ -198,7 +198,9 @@ The video is progressive, BT.709 and video range, without B-frames, in the size 
 `stream.open` fixed. The first frame of a connection is a keyframe. Every keyframe is an
 IDR picture that carries its SPS and PPS. The server sends a keyframe on request and at
 least every 10 seconds. `capture_time_us` increases from frame to frame, only differences
-between values have a meaning, and it is unrelated to the microphone's timestamps.
+between values have a meaning, and it is unrelated to the microphone's timestamps. While attached,
+the server sends at least one frame per second: black before the first picture, or a repeat
+of the last one with a new time while the camera pauses.
 
 When the connection falls behind, the server skips frames before encoding them, so that at
 most about 100 ms waits to be sent. That needs no keyframe. If a frame is lost after
