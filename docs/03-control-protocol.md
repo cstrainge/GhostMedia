@@ -103,7 +103,7 @@ only the following per-request fields:
 | `transport.bind` | `udp_port`, `path_state` |
 | `stream.open` | `stream_id`, `key_epoch`, `profile`, `packet_interval_us`, `path_state` |
 | `stream.rekey` | `stream_id`, `key_epoch`, `state` |
-| `stream.start` | `state` |
+| `stream.start` | `state`; for the microphone also `first_media_timestamp` |
 | `stream.stop`, `stream.close` | `stream_id`, `state` |
 | `status.get` | `output_state`, `session_stream_state`, `transport_state`, `feedback_age_ms` |
 | `ping` | `token`, `monotonic_ns` |
@@ -114,7 +114,8 @@ Apple output-server `session.hello` result. `stream_id` and `key_epoch` are inte
 microseconds/milliseconds are non-negative integers within u32. In the hello
 result, `capabilities` has exactly boolean `audio_send`, `audio_receive`,
 `microphone`, and `camera`, plus `audio_profiles`: an array of 1 through 2 closed
-profile objects from section 4.2. The latter is empty when `audio_receive` is false.
+profile objects from section 4.2. The latter is empty when `audio_receive` is false. It lists speaker profiles only.
+`microphone` is true only if the server supports section 4.6 and the request offered it.
 `limits` has exactly integer `max_audio_subscribers`,
 `playout_target_ms_min`, and `playout_target_ms_max`, each in 0..u32.
 `output_state` is the Apple output server's local state: `available`, `unavailable`,
@@ -145,7 +146,8 @@ JSON identity, authorize every operation.
 strictly descending unique array of integers in 1..255 and v1 requires it include
 1. `udp_port` is a prebound local UDP port in 1..65535 on the TCP-selected address
 family/interface. It does not validate reachability by itself. The `versions` array
-contains at most 8 elements. A server does not expose per-device state, profile
+contains at most 8 elements. The request may also have a boolean `microphone`, which is
+true when Windows offers to use section 4.6. A server does not expose per-device state, profile
 details, or an allocated session ID until TLS authentication, trust lookup, role
 check, and this schema validation have all succeeded.
 
@@ -283,6 +285,39 @@ MUST reply within 500 ms under normal load.
 `session.close` has optional `reason` (max 64 ASCII bytes). Reply, stop all
 streams, erase media keys, close TLS, and withdraw no mDNS record. Once sent,
 the requester accepts either the response or connection close as success.
+
+### 4.6 Microphone stream
+
+Both peers use this section only after hello negotiated it: Windows sent
+`microphone:true` and the result's `capabilities.microphone` is true. The capability
+means supported, not permitted. An open without it is `STATE_CONFLICT`.
+
+```json
+{"v":1,"id":7,"type":"stream.open","kind":"audio","direction":"apple_to_win",
+ "profile":{"codec":"pcm_s16le","sample_rate_hz":48000,"channels":1,
+   "channel_layout":"mono","frames_per_packet":240}}
+{"v":1,"id":8,"type":"stream.start","stream_id":2,"direction":"apple_to_win"}
+```
+
+This is the only microphone profile. There is no `playout_target_ms`, because Windows
+owns the buffer. The stream is independent of the speaker stream: each has its own
+`stream_id`, epoch, keys, path validation and state, and either runs without the other.
+A session has at most one microphone stream; opening it again returns the same one.
+Stream IDs are not reused within a session.
+
+The server checks `provide_microphone` at `stream.open` and at every `stream.start`,
+and returns `FORBIDDEN` without closing the session. Windows may ask again when the
+next recording starts, not on a timer.
+
+Windows starts the stream when a local application begins recording and stops it when
+the last one ends. The server captures only in between, and also stops on close, on
+revocation, on session loss, and when the path authorization expires. The start result
+is `{"state":"started","first_media_timestamp":"<u64>"}`. That value is chosen by the
+server and is later than any timestamp it has sent on this stream; repeating a start
+while started returns the same value. Windows drops earlier packets. Between recordings
+Windows keeps refreshing the path so that a start takes one round trip.
+
+`stream.stop`, `stream.close` and `stream.rekey` work as for the speakers.
 
 ## 5. Events and error codes
 

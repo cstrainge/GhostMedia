@@ -713,12 +713,17 @@ gm_status parse_profile(const JsonValue &object, gm_audio_profile *out_profile) 
         return GM_BAD_MESSAGE;
     }
 
-    if (*layout_text != "stereo") {
-        return GM_BAD_MESSAGE;
+    gm_status status = GM_BAD_MESSAGE;
+    if (*layout_text == "stereo") {
+        profile.channel_layout = GM_CHANNEL_LAYOUT_STEREO;
+        status = gm_audio_profile_validate(&profile);
+    } else if (*layout_text == "mono") {
+        profile.channel_layout = GM_CHANNEL_LAYOUT_MONO;
+        if (profile.codec == GM_AUDIO_CODEC_PCM_S16LE) {
+            profile.payload_bytes = GM_MICROPHONE_PAYLOAD_BYTES;
+        }
+        status = gm_microphone_profile_validate(&profile);
     }
-    profile.channel_layout = GM_CHANNEL_LAYOUT_STEREO;
-
-    gm_status status = gm_audio_profile_validate(&profile);
     if (status != GM_OK) {
         return status;
     }
@@ -727,7 +732,7 @@ gm_status parse_profile(const JsonValue &object, gm_audio_profile *out_profile) 
     return GM_OK;
 }
 
-bool validate_capabilities(const JsonValue &object) {
+bool validate_capabilities(const JsonValue &object, uint8_t *out_microphone) {
     if (!object_has_exact_keys(object, {"audio_send", "audio_receive", "microphone", "camera", "audio_profiles"})) {
         return false;
     }
@@ -744,9 +749,10 @@ bool validate_capabilities(const JsonValue &object) {
         return false;
     }
 
-    if (audio_send || microphone || camera) {
+    if (audio_send || camera) {
         return false;
     }
+    *out_microphone = microphone ? 1u : 0u;
 
     if (audio_receive) {
         if (profiles->array_values.empty() || profiles->array_values.size() > 2u) {
@@ -758,7 +764,8 @@ bool validate_capabilities(const JsonValue &object) {
 
     for (const JsonValue &profile : profiles->array_values) {
         gm_audio_profile parsed{};
-        if (parse_profile(profile, &parsed) != GM_OK) {
+        // These are speaker profiles; the microphone has only one, so it is not listed.
+        if (parse_profile(profile, &parsed) != GM_OK || parsed.channel_layout != GM_CHANNEL_LAYOUT_STEREO) {
             return false;
         }
     }
@@ -830,9 +837,17 @@ gm_status validate_required_decimal_string(const JsonValue &object, std::string_
 
 gm_status validate_request(const JsonValue &root, const std::string &type, gm_control_message_info *out_info) {
     if (type == "session.hello") {
-        if (!object_has_exact_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port"})) {
+        const bool has_microphone = find_member(root, "microphone") != nullptr;
+        if (!(has_microphone
+                  ? object_has_exact_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port", "microphone"})
+                  : object_has_exact_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port"}))) {
             return GM_BAD_MESSAGE;
         }
+        bool microphone = false;
+        if (has_microphone && !get_required_bool(root, "microphone", &microphone)) {
+            return GM_BAD_MESSAGE;
+        }
+        out_info->microphone = microphone ? 1u : 0u;
         const std::string *role = nullptr;
         const std::string *client_name = nullptr;
         const JsonValue *versions = nullptr;
@@ -870,21 +885,37 @@ gm_status validate_request(const JsonValue &root, const std::string &type, gm_co
     }
 
     if (type == "stream.open") {
-        if (!object_has_exact_keys(root, {"v", "id", "type", "kind", "direction", "profile", "playout_target_ms"})) {
-            return GM_BAD_MESSAGE;
-        }
         const std::string *kind = nullptr;
         const std::string *direction = nullptr;
         const JsonValue *profile = nullptr;
         if (!get_required_string(root, "kind", &kind) || *kind != "audio" ||
-            !get_required_string(root, "direction", &direction) || *direction != "win_to_apple" ||
-            !get_required_object(root, "profile", &profile) ||
-            !get_required_u32(root, "playout_target_ms", 15u, 120u, &out_info->playout_target_ms)) {
+            !get_required_string(root, "direction", &direction) ||
+            !get_required_object(root, "profile", &profile)) {
+            return GM_BAD_MESSAGE;
+        }
+        uint32_t layout = GM_CHANNEL_LAYOUT_UNKNOWN;
+        if (*direction == "win_to_apple") {
+            if (!object_has_exact_keys(root, {"v", "id", "type", "kind", "direction", "profile", "playout_target_ms"}) ||
+                !get_required_u32(root, "playout_target_ms", 15u, 120u, &out_info->playout_target_ms)) {
+                return GM_BAD_MESSAGE;
+            }
+            out_info->direction = GM_MEDIA_DIRECTION_WIN_TO_APPLE;
+            layout = GM_CHANNEL_LAYOUT_STEREO;
+        } else if (*direction == "apple_to_win") {
+            if (!object_has_exact_keys(root, {"v", "id", "type", "kind", "direction", "profile"})) {
+                return GM_BAD_MESSAGE;
+            }
+            out_info->direction = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
+            layout = GM_CHANNEL_LAYOUT_MONO;
+        } else {
             return GM_BAD_MESSAGE;
         }
         gm_status status = parse_profile(*profile, &out_info->profile);
         if (status != GM_OK) {
             return status;
+        }
+        if (out_info->profile.channel_layout != layout) {
+            return GM_BAD_MESSAGE;
         }
         out_info->kind = GM_CONTROL_REQUEST_STREAM_OPEN;
         out_info->mutating = 1u;
@@ -892,6 +923,19 @@ gm_status validate_request(const JsonValue &root, const std::string &type, gm_co
     }
 
     if (type == "stream.start") {
+        // The microphone's start names its direction instead of a timestamp, because the
+        // Apple side owns that timeline.
+        out_info->kind = GM_CONTROL_REQUEST_STREAM_START;
+        out_info->mutating = 1u;
+        if (object_has_exact_keys(root, {"v", "id", "type", "stream_id", "direction"})) {
+            const std::string *direction = nullptr;
+            if (!get_required_u32(root, "stream_id", 1u, std::numeric_limits<uint32_t>::max(), &out_info->stream_id) ||
+                !get_required_string(root, "direction", &direction) || *direction != "apple_to_win") {
+                return GM_BAD_MESSAGE;
+            }
+            out_info->direction = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
+            return GM_OK;
+        }
         if (!object_has_exact_keys(root, {"v", "id", "type", "stream_id", "first_media_timestamp"}) ||
             !get_required_u32(root, "stream_id", 1u, std::numeric_limits<uint32_t>::max(), &out_info->stream_id)) {
             return GM_BAD_MESSAGE;
@@ -901,8 +945,6 @@ gm_status validate_request(const JsonValue &root, const std::string &type, gm_co
             !parse_decimal_u64_string(*first_media_timestamp, nullptr)) {
             return GM_BAD_MESSAGE;
         }
-        out_info->kind = GM_CONTROL_REQUEST_STREAM_START;
-        out_info->mutating = 1u;
         copy_string_field(out_info->first_media_timestamp, sizeof(out_info->first_media_timestamp), *first_media_timestamp);
         return GM_OK;
     }
@@ -1019,7 +1061,7 @@ gm_status validate_result(const JsonValue &root, gm_control_message_info *out_in
             !get_required_string(*result, "session_id", &session_id) || !is_lower_hex_session_id(*session_id) ||
             !get_required_string(*result, "boot_id", &boot_id) || !is_lower_uuid(*boot_id) ||
             !get_required_u32(*result, "udp_port", 1u, 65535u, &udp_port) ||
-            !get_required_object(*result, "capabilities", &capabilities) || !validate_capabilities(*capabilities) ||
+            !get_required_object(*result, "capabilities", &capabilities) || !validate_capabilities(*capabilities, &out_info->microphone) ||
             !get_required_object(*result, "limits", &limits) || !validate_limits(*limits)) {
             return GM_BAD_MESSAGE;
         }
@@ -1084,6 +1126,20 @@ gm_status validate_result(const JsonValue &root, gm_control_message_info *out_in
             return GM_BAD_MESSAGE;
         }
         copy_string_field(out_info->state, sizeof(out_info->state), *state);
+        out_info->kind = GM_CONTROL_RESPONSE_RESULT;
+        return GM_OK;
+    }
+
+    if (object_has_exact_keys(*result, {"state", "first_media_timestamp"})) {
+        const std::string *state = nullptr;
+        const std::string *first_media_timestamp = nullptr;
+        if (!get_required_string(*result, "state", &state) || *state != "started" ||
+            !get_required_string(*result, "first_media_timestamp", &first_media_timestamp) ||
+            !parse_decimal_u64_string(*first_media_timestamp, nullptr)) {
+            return GM_BAD_MESSAGE;
+        }
+        copy_string_field(out_info->state, sizeof(out_info->state), *state);
+        copy_string_field(out_info->first_media_timestamp, sizeof(out_info->first_media_timestamp), *first_media_timestamp);
         out_info->kind = GM_CONTROL_RESPONSE_RESULT;
         return GM_OK;
     }
@@ -1279,6 +1335,18 @@ gm_status gm_control_parse_message(gm_bytes json_text, gm_control_message_info *
     } catch (...) {
         return GM_INTERNAL;
     }
+}
+
+gm_status gm_microphone_profile_validate(const gm_audio_profile *profile) {
+    if (profile == nullptr || profile->struct_size < sizeof(gm_audio_profile) || profile->abi_version != GM_ABI_VERSION) {
+        return GM_BAD_ARGUMENT;
+    }
+    return profile->codec == GM_AUDIO_CODEC_PCM_S16LE && profile->sample_rate_hz == GM_AUDIO_SAMPLE_RATE_HZ &&
+                   profile->channels == 1u && profile->channel_layout == GM_CHANNEL_LAYOUT_MONO &&
+                   profile->frames_per_packet == 240u &&
+                   (profile->packet_interval_us == 0u || profile->packet_interval_us == 5000u) &&
+                   (profile->payload_bytes == 0u || profile->payload_bytes == GM_MICROPHONE_PAYLOAD_BYTES)
+               ? GM_OK : GM_BAD_MESSAGE;
 }
 
 gm_status gm_audio_profile_validate(const gm_audio_profile *profile) {

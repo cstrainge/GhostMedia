@@ -69,6 +69,15 @@ if(GM_BUILD_TESTS)
 
     add_test(NAME gm_phase2_vectors_tests COMMAND gm_phase2_vectors_tests)
 
+    add_executable(gm_microphone_tests tests/gm_microphone_tests.cpp)
+    target_link_libraries(gm_microphone_tests PRIVATE GhostMedia::Core)
+    if(MSVC)
+        target_compile_options(gm_microphone_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(gm_microphone_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME gm_microphone_tests COMMAND gm_microphone_tests)
+
     add_executable(gm_core_c_abi_tests
         tests/gm_core_c_abi_tests.c)
 

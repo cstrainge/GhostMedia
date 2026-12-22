@@ -1,10 +1,14 @@
 # 08. Future microphone and camera support
 
-V1 reserves direction and message structure without claiming microphone or camera
-support. A future version MUST negotiate each new kind explicitly and MUST NOT send
+The microphone is now part of v1: see sections 4 of document 02, 4.6 of document 03 and
+3 of document 04. It extends v1 in place, because no v1 peer had been released, and it
+is negotiated in `session.hello`. The camera is still future work. The microphone
+section below records the original constraints.
+
+V1 reserves direction and message structure without claiming camera support. A future version MUST negotiate each new kind explicitly and MUST NOT send
 unknown media kinds through a v1 peer. A v1 peer rejects them as `UNSUPPORTED_PROFILE`.
 
-## Microphone direction
+## Microphone direction (original constraints)
 
 The likely future flow is Apple microphone source -> Apple output/input server ->
 protected UDP -> Windows user-mode service -> Windows virtual recording endpoint. It is a new

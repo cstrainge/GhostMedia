@@ -65,3 +65,78 @@ For the secured Phase 3 synthetic-media fixture, see
 TLS, TLS-exporter keys, protected UDP path validation, and a deterministic PCM sender.
 Use `--expect-server-id <uuid>` once the Mac harness has a stable test server ID so
 the Windows probe rejects an unexpected peer identity during `session.hello`.
+
+
+## Continuous streaming
+
+`GhostMediaWinStreaming` under `streaming/` runs one continuous, secured 48 kHz
+stereo PCM stream: 5 ms pacing, path refresh, pings, and a clean restart after
+120 ms of dropped audio. `GhostMediaStreamClient` under `tools/stream_client/`
+drives it from the command line. It needs an Apple receiver that accepts a
+continuous stream; the Phase 3 harness stops after 8 packets.
+
+```powershell
+.\out\build\windows-msvc\WinDevice\tools\stream_client\Debug\GhostMediaStreamClient.exe --connect <apple-ipv4> 51837 --source system
+```
+
+`--source system` captures the default output device through WASAPI loopback and
+follows changes of default device. Choose **Speakers (GhostMedia)** as the Windows
+output to hear sound only on the Mac; any other output keeps playing too. `--source tone` (the
+default) sends a 440 Hz tone. Press Ctrl+C to stop.
+
+The client replaces its media keys every 28 minutes without interrupting the audio;
+`--rekey-seconds` shortens that for tests. Without `--seconds` it runs until stopped
+and reconnects by itself whenever the stream ends.
+
+The client connects only to the paired Mac. `--phase3-test` selects the public Phase 3
+test identities instead; use that only on a private network.
+
+## Pairing
+
+Run `GhostMediaPair` (in `tools/pair/`) once, in a terminal. It shows this PC's ID, asks
+for the Mac's ID, and saves the Mac as trusted after you compare the ID and approve it.
+Enter this PC's ID on the Mac as well. Later connections need no approval.
+`GhostMediaPair show` prints both IDs. `GhostMediaPair forget` removes the pairing, and
+a running client stops within a second or so.
+
+`GhostMediaWinPairing` under `pairing/` keeps this PC's private key and the pairing in
+`%LOCALAPPDATA%\GhostMedia`, encrypted with DPAPI for the current Windows user. A
+damaged file is an error; it is never replaced silently.
+
+CTest covers streaming and the capture queue. To check capture on the real output
+device, run `GhostMediaWinCaptureTests device`, which plays a near-silent tone.
+
+## Virtual audio driver
+
+`driver/` contains the GhostMedia output device: a 48 kHz stereo 16-bit WaveRT
+render endpoint with no hardware behind it. Windows shows it as **Speakers
+(GhostMedia)**. It also contains **Microphone (GhostMedia)**, a 48 kHz mono recording
+endpoint. `MicrophoneDevice` in `streaming/` supplies its audio through the driver's
+properties in `driver/microphone_interface.h`; it records silence when nothing is
+supplied. For now any local program can supply it. It keeps real time by itself and never waits for the network. For
+now `GhostMediaStreamClient --source system` captures its audio through WASAPI
+loopback when it is the default output; the private bridge in
+`docs/06-windows-driver-boundary.md` is not implemented yet.
+
+Building needs the Windows Driver Kit
+(`winget install Microsoft.WindowsWDK.10.0.28000`):
+
+```powershell
+./WinDevice/driver/Build-Driver.ps1             # add -Analyze for code analysis
+```
+
+This writes an **unsigned** package to `out/driver/Release/package` and changes
+nothing in Windows. To load it on a development PC, from an administrator
+PowerShell:
+
+```powershell
+./WinDevice/driver/Setup-TestSigning.ps1 -Backup <file.pfx>   # once, then restart
+./WinDevice/driver/Install-TestDriver.ps1                     # after every build
+./WinDevice/driver/Remove-TestDriver.ps1                      # undoes both
+```
+
+Setup trusts a test certificate on that PC and turns on Windows test-signing mode,
+which needs Secure Boot to be off. The clock and buffer arithmetic is checked by the `win_driver_render_clock`
+CTest. With the driver installed, `GhostMediaWinEndpointTests [seconds]` plays a tone
+into the endpoint, captures it back and checks the samples and the clock, and
+`GhostMediaWinEndpointTests microphone [seconds]` checks the microphone the same way.

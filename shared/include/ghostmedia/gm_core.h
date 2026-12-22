@@ -44,6 +44,7 @@
 #define GM_MEDIA_NONCE_BYTES 12u
 #define GM_REPLAY_WINDOW_BITS 1024u
 #define GM_AUDIO_PCM_S16LE_PAYLOAD_BYTES 960u
+#define GM_MICROPHONE_PAYLOAD_BYTES 480u
 #define GM_AUDIO_OPUS_MAX_PAYLOAD_BYTES 1128u
 #define GM_FEEDBACK_PAYLOAD_BYTES 32u
 #define GM_AUDIO_SAMPLE_RATE_HZ 48000u
@@ -116,7 +117,8 @@ typedef enum gm_audio_codec {
 
 typedef enum gm_channel_layout {
     GM_CHANNEL_LAYOUT_UNKNOWN = 0,
-    GM_CHANNEL_LAYOUT_STEREO = 1
+    GM_CHANNEL_LAYOUT_STEREO = 1,
+    GM_CHANNEL_LAYOUT_MONO = 2
 } gm_channel_layout;
 
 typedef enum gm_media_kind {
@@ -251,6 +253,9 @@ typedef struct gm_control_message_info {
     char transport_state[GM_CONTROL_REASON_MAX_BYTES + 1u];
     char first_media_timestamp[GM_CONTROL_DECIMAL_U64_MAX_BYTES + 1u];
     char monotonic_ns[GM_CONTROL_DECIMAL_U64_MAX_BYTES + 1u];
+    uint32_t direction; /* gm_media_direction, if a stream.open or stream.start request names one. */
+    uint8_t microphone; /* Offered in a hello request, or supported in its result. */
+    uint8_t reserved_microphone[3];
 } gm_control_message_info;
 
 typedef struct gm_media_header {
@@ -300,7 +305,25 @@ typedef struct gm_control_session_config {
     char server_id[GM_CONTROL_UUID_BYTES + 1u];
     char boot_id[GM_CONTROL_UUID_BYTES + 1u];
     char session_id[GM_CONTROL_SESSION_ID_HEX_BYTES + 1u];
+    uint8_t microphone_supported;
+    uint8_t reserved_microphone[3];
 } gm_control_session_config;
+
+/* The microphone stream, which is independent of the speaker stream. Zero stream_id means
+ * closed. */
+typedef struct gm_control_microphone {
+    uint32_t stream_id;
+    uint32_t key_epoch;
+    uint32_t last_rekey_epoch;
+    uint32_t last_closed_stream_id;
+    uint8_t supported;
+    uint8_t offered;
+    uint8_t permitted;
+    uint8_t path_validated;
+    uint8_t started;
+    uint8_t reserved[3];
+    gm_audio_profile profile;
+} gm_control_microphone;
 
 typedef struct gm_control_session {
     size_t struct_size;
@@ -335,6 +358,7 @@ typedef struct gm_control_session {
     char boot_id[GM_CONTROL_UUID_BYTES + 1u];
     char session_id[GM_CONTROL_SESSION_ID_HEX_BYTES + 1u];
     char first_media_timestamp[GM_CONTROL_DECIMAL_U64_MAX_BYTES + 1u];
+    gm_control_microphone microphone;
 } gm_control_session;
 
 typedef struct gm_control_action {
@@ -363,6 +387,9 @@ typedef struct gm_control_action {
     char transport_state[GM_CONTROL_REASON_MAX_BYTES + 1u];
     char first_media_timestamp[GM_CONTROL_DECIMAL_U64_MAX_BYTES + 1u];
     char monotonic_ns[GM_CONTROL_DECIMAL_U64_MAX_BYTES + 1u];
+    uint32_t direction; /* gm_media_direction of the stream this concerns, or unknown. */
+    uint8_t microphone; /* The capability to return in a hello result. */
+    uint8_t reserved_microphone[3];
 } gm_control_action;
 
 typedef struct gm_control_metrics {
@@ -548,6 +575,9 @@ GM_API gm_status gm_epoch_window_accept(const gm_epoch_window *window, uint32_t 
 GM_API gm_status gm_control_session_init(const gm_control_session_config *config, gm_control_session *session);
 GM_API gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_text, uint64_t now_ns, gm_control_action *out_action);
 GM_API gm_status gm_control_session_mark_path_validated(gm_control_session *session, uint32_t stream_id, uint32_t key_epoch, gm_control_action *out_action);
+/* Applies the local owner's provide_microphone permission, which starts denied. Denying it
+ * stops the microphone stream; the host must stop capturing at once. */
+GM_API gm_status gm_control_session_set_microphone_permitted(gm_control_session *session, uint8_t permitted);
 GM_API gm_status gm_control_session_get_metrics(const gm_control_session *session, gm_control_metrics *out_metrics);
 GM_API gm_status gm_audio_calculate_timing_plan(const gm_audio_profile *profile, uint32_t playout_target_ms, gm_audio_timing_plan *out_plan);
 GM_API const char *gm_tls_exporter_label(void);
@@ -556,8 +586,13 @@ GM_API gm_status gm_trust_record_authorizes(const gm_trust_record *record, uint3
 GM_API gm_status gm_tls_peer_policy_validate(const gm_tls_peer_policy_observation *observation);
 GM_API gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys);
+/* Decoding a header cannot tell which way its stream runs, so every receiver also checks
+ * it here. audio_direction is the direction in which this stream carries audio. */
+GM_API gm_status gm_media_header_check_stream(const gm_media_header *header, uint32_t stream_id, uint32_t audio_direction);
 GM_API gm_status gm_media_build_aad(const gm_media_header *header, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_validate_aead_inputs(gm_bytes key, gm_bytes nonce, gm_bytes aad, gm_bytes payload, gm_bytes tag);
+/* The microphone's only profile. gm_audio_profile_validate covers the speaker profiles. */
+GM_API gm_status gm_microphone_profile_validate(const gm_audio_profile *profile);
 /* samples holds at least GM_JITTER_STORAGE_SAMPLES values and must outlive buffer. */
 GM_API gm_status gm_jitter_buffer_init(gm_jitter_buffer *buffer, const gm_audio_profile *profile, uint32_t playout_target_ms, int16_t *samples, size_t sample_count);
 /* Discards buffered audio and primes. Call for stream.start and local route changes. */

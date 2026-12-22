@@ -105,6 +105,7 @@ void fill_action(gm_control_action *action, const gm_control_session &session, u
     action->key_epoch = session.key_epoch;
     action->playout_target_ms = session.playout_target_ms;
     action->packet_interval_us = session.profile.packet_interval_us;
+    action->direction = session.stream_id != 0u ? GM_MEDIA_DIRECTION_WIN_TO_APPLE : GM_MEDIA_DIRECTION_UNKNOWN;
     action->terminal = terminal;
     action->profile = session.profile;
     copy_c_string(action->server_id, sizeof(action->server_id), session.server_id);
@@ -172,6 +173,158 @@ bool active_stream_matches(const gm_control_session &session, uint32_t stream_id
             session.state == GM_CONTROL_SESSION_STATE_STREAMING);
 }
 
+gm_status reject_forbidden(gm_control_session *session, gm_control_action *action, uint32_t response_id) {
+    fill_error_action(session, action, response_id, GM_UNAUTHORIZED, false);
+    return GM_UNAUTHORIZED;
+}
+
+// Describes the microphone stream in an action that was filled in for the speakers.
+void describe_microphone(gm_control_action *action, const gm_control_microphone &microphone) {
+    action->stream_id = microphone.stream_id;
+    action->key_epoch = microphone.key_epoch;
+    action->playout_target_ms = 0u;
+    action->profile = microphone.profile;
+    action->packet_interval_us = microphone.profile.packet_interval_us;
+    action->direction = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
+    std::memset(action->first_media_timestamp, 0, sizeof(action->first_media_timestamp));
+}
+
+gm_status commit_microphone(gm_control_session *session, gm_control_action *action, uint32_t kind,
+                            const gm_control_message_info &message, const char *state) {
+    commit_action(session, action, kind, message);
+    describe_microphone(action, session->microphone);
+    action->stream_id = message.stream_id;
+    copy_literal(action->state, sizeof(action->state), state);
+    return GM_OK;
+}
+
+void stop_microphone(gm_control_session *session) {
+    if (session->microphone.started != 0u) {
+        session->microphone.started = 0u;
+        ++session->streams_stopped;
+    }
+}
+
+void close_microphone(gm_control_session *session) {
+    gm_control_microphone &microphone = session->microphone;
+    if (microphone.stream_id == 0u) {
+        return;
+    }
+    microphone.last_closed_stream_id = microphone.stream_id;
+    microphone.stream_id = 0u;
+    microphone.key_epoch = 0u;
+    microphone.last_rekey_epoch = 0u;
+    microphone.path_validated = 0u;
+    microphone.started = 0u;
+    std::memset(&microphone.profile, 0, sizeof(microphone.profile));
+    ++session->streams_closed;
+}
+
+gm_status open_microphone(gm_control_session *session, gm_control_action *action,
+                          const gm_control_message_info &message) {
+    gm_control_microphone &microphone = session->microphone;
+    if (session->state < GM_CONTROL_SESSION_STATE_BOUND || microphone.supported == 0u || microphone.offered == 0u) {
+        return reject_conflict(session, action, message.id);
+    }
+    if (microphone.permitted == 0u) {
+        return reject_forbidden(session, action, message.id);
+    }
+    if (microphone.stream_id == 0u) {
+        // Stream IDs are never reused. The speakers advance next_stream_id only on close.
+        uint32_t id = session->next_stream_id;
+        if (session->stream_id != 0u && id <= session->stream_id) {
+            if (session->stream_id == std::numeric_limits<uint32_t>::max()) {
+                return reject_conflict(session, action, message.id);
+            }
+            id = session->stream_id + 1u;
+        }
+        if (id == std::numeric_limits<uint32_t>::max()) {
+            return reject_conflict(session, action, message.id);
+        }
+        session->next_stream_id = id + 1u;
+        microphone.stream_id = id;
+        microphone.key_epoch = session->initial_key_epoch;
+        microphone.profile = message.profile;
+    }
+    // Opening it again returns the same stream, so there is never a second one.
+    commit_action(session, action, GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT, message);
+    describe_microphone(action, microphone);
+    copy_literal(action->path_state, sizeof(action->path_state), "probing");
+    return GM_OK;
+}
+
+bool is_microphone_request(const gm_control_session &session, const gm_control_message_info &message) {
+    switch (message.kind) {
+    case GM_CONTROL_REQUEST_STREAM_OPEN:
+        return message.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN;
+    case GM_CONTROL_REQUEST_STREAM_CLOSE:
+        if (session.microphone.stream_id == 0u && message.stream_id == session.microphone.last_closed_stream_id) {
+            return true;
+        }
+        break;
+    case GM_CONTROL_REQUEST_STREAM_START:
+        if (message.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN) {
+            return true;
+        }
+        break;
+    case GM_CONTROL_REQUEST_STREAM_STOP:
+    case GM_CONTROL_REQUEST_STREAM_REKEY:
+        break;
+    default:
+        return false;
+    }
+    return session.microphone.stream_id != 0u && message.stream_id == session.microphone.stream_id;
+}
+
+gm_status ingest_microphone(gm_control_session *session, gm_control_action *action,
+                            const gm_control_message_info &message) {
+    gm_control_microphone &microphone = session->microphone;
+    switch (message.kind) {
+    case GM_CONTROL_REQUEST_STREAM_OPEN:
+        return open_microphone(session, action, message);
+
+    case GM_CONTROL_REQUEST_STREAM_START:
+        if (message.direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN || microphone.stream_id == 0u ||
+            message.stream_id != microphone.stream_id) {
+            return reject_conflict(session, action, message.id);
+        }
+        if (microphone.permitted == 0u) {
+            return reject_forbidden(session, action, message.id);
+        }
+        if (microphone.path_validated == 0u) {
+            return reject_conflict(session, action, message.id);
+        }
+        if (microphone.started == 0u) {
+            microphone.started = 1u;
+            ++session->streams_started;
+        }
+        // The host adds first_media_timestamp, because it owns this timeline.
+        return commit_microphone(session, action, GM_CONTROL_ACTION_SEND_STREAM_START_RESULT, message, "started");
+
+    case GM_CONTROL_REQUEST_STREAM_STOP:
+        stop_microphone(session);
+        return commit_microphone(session, action, GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT, message, "stopped");
+
+    case GM_CONTROL_REQUEST_STREAM_CLOSE:
+        close_microphone(session);
+        return commit_microphone(session, action, GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT, message, "closed");
+
+    case GM_CONTROL_REQUEST_STREAM_REKEY:
+        if (message.key_epoch == microphone.key_epoch + 1u) {
+            microphone.key_epoch = message.key_epoch;
+            microphone.last_rekey_epoch = message.key_epoch;
+            microphone.path_validated = 0u;
+            ++session->rekeys_committed;
+        } else if (message.key_epoch != microphone.key_epoch || message.key_epoch != microphone.last_rekey_epoch) {
+            return reject_conflict(session, action, message.id);
+        }
+        return commit_microphone(session, action, GM_CONTROL_ACTION_SEND_STREAM_REKEY_RESULT, message, "rekeying");
+
+    default:
+        return reject_conflict(session, action, message.id);
+    }
+}
+
 uint32_t stream_id_or_default(uint32_t configured_stream_id) {
     return configured_stream_id == 0u ? 1u : configured_stream_id;
 }
@@ -194,6 +347,7 @@ gm_status gm_control_session_init(const gm_control_session_config *config, gm_co
         config->apple_udp_port > 65535u || config->max_audio_subscribers == 0u ||
         config->playout_target_ms_min > config->playout_target_ms_max || config->playout_target_ms_min < 15u ||
         config->playout_target_ms_max > 120u || config->output_available > 1u ||
+        config->microphone_supported > 1u ||
         !is_lower_uuid_text(config->server_id) || !is_lower_uuid_text(config->boot_id) ||
         !is_lower_session_id_text(config->session_id)) {
         return GM_BAD_ARGUMENT;
@@ -209,6 +363,7 @@ gm_status gm_control_session_init(const gm_control_session_config *config, gm_co
     session->next_stream_id = stream_id_or_default(config->stream_id);
     session->initial_key_epoch = key_epoch_or_default(config->key_epoch);
     session->output_available = config->output_available;
+    session->microphone.supported = config->microphone_supported;
     session->profile.struct_size = sizeof(gm_audio_profile);
     session->profile.abi_version = GM_ABI_VERSION;
     copy_c_string(session->server_id, sizeof(session->server_id), config->server_id);
@@ -247,6 +402,10 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
         return reject_conflict(session, out_action, message.id);
     }
 
+    if (is_microphone_request(*session, message)) {
+        return ingest_microphone(session, out_action, message);
+    }
+
     switch (message.kind) {
     case GM_CONTROL_REQUEST_SESSION_HELLO:
         if (session->state != GM_CONTROL_SESSION_STATE_TLS_READY) {
@@ -256,6 +415,8 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
         session->state = GM_CONTROL_SESSION_STATE_HELLO;
         commit_action(session, out_action, GM_CONTROL_ACTION_SEND_SESSION_HELLO_RESULT, message);
         copy_literal(out_action->state, sizeof(out_action->state), "hello");
+        session->microphone.offered = message.microphone;
+        out_action->microphone = session->microphone.supported != 0u && message.microphone != 0u ? 1u : 0u;
         return GM_OK;
 
     case GM_CONTROL_REQUEST_TRANSPORT_BIND:
@@ -408,6 +569,7 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
         return GM_OK;
 
     case GM_CONTROL_REQUEST_SESSION_CLOSE:
+        close_microphone(session);
         if (active_stream_matches(*session, session->stream_id)) {
             session->last_closed_stream_id = session->stream_id;
             session->stream_id = 0u;
@@ -438,6 +600,16 @@ gm_status gm_control_session_mark_path_validated(gm_control_session *session, ui
         return GM_BAD_ARGUMENT;
     }
     fill_action(out_action, *session, GM_CONTROL_ACTION_NONE, 0u, GM_OK, 0u);
+    gm_control_microphone &microphone = session->microphone;
+    if (session->state != GM_CONTROL_SESSION_STATE_CLOSED && microphone.stream_id != 0u &&
+        microphone.stream_id == stream_id && microphone.key_epoch == key_epoch) {
+        microphone.path_validated = 1u;
+        fill_action(out_action, *session, GM_CONTROL_ACTION_PATH_VALIDATED, 0u, GM_OK, 0u);
+        describe_microphone(out_action, microphone);
+        copy_literal(out_action->path_state, sizeof(out_action->path_state), "validated");
+        ++session->actions_emitted;
+        return GM_OK;
+    }
     if (!active_stream_matches(*session, stream_id) || session->key_epoch != key_epoch) {
         fill_error_action(session, out_action, 0u, GM_STATE_CONFLICT, false);
         return GM_STATE_CONFLICT;
@@ -446,6 +618,18 @@ gm_status gm_control_session_mark_path_validated(gm_control_session *session, ui
     fill_action(out_action, *session, GM_CONTROL_ACTION_PATH_VALIDATED, 0u, GM_OK, 0u);
     copy_literal(out_action->path_state, sizeof(out_action->path_state), "validated");
     ++session->actions_emitted;
+    return GM_OK;
+}
+
+gm_status gm_control_session_set_microphone_permitted(gm_control_session *session, uint8_t permitted) {
+    if (session == nullptr || session->struct_size < sizeof(gm_control_session) ||
+        session->abi_version != GM_ABI_VERSION || permitted > 1u) {
+        return GM_BAD_ARGUMENT;
+    }
+    session->microphone.permitted = permitted;
+    if (permitted == 0u) {
+        stop_microphone(session);
+    }
     return GM_OK;
 }
 

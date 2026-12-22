@@ -59,7 +59,9 @@ bool validate_media_header_fields(const gm_media_header &header) {
 
     switch (header.kind) {
     case GM_MEDIA_KIND_AUDIO:
-        return header.direction == GM_MEDIA_DIRECTION_WIN_TO_APPLE && header.payload_length > 0u;
+        return (header.direction == GM_MEDIA_DIRECTION_WIN_TO_APPLE && header.payload_length > 0u) ||
+               (header.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN &&
+                header.payload_length == GM_MICROPHONE_PAYLOAD_BYTES);
     case GM_MEDIA_KIND_PATH_CHALLENGE:
         return header.direction == GM_MEDIA_DIRECTION_WIN_TO_APPLE && header.media_timestamp == 0u &&
                header.payload_length == 12u;
@@ -304,5 +306,22 @@ gm_status gm_epoch_window_accept(const gm_epoch_window *window, uint32_t key_epo
         return GM_OK;
     }
     *out_acceptance = GM_EPOCH_REJECTED;
+    return GM_OK;
+}
+
+gm_status gm_media_header_check_stream(const gm_media_header *header, uint32_t stream_id, uint32_t audio_direction) {
+    if (header == nullptr || stream_id == 0u ||
+        (audio_direction != GM_MEDIA_DIRECTION_WIN_TO_APPLE && audio_direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN)) {
+        return GM_BAD_ARGUMENT;
+    }
+    if (!validate_media_header_fields(*header) || header->stream_id != stream_id) {
+        return GM_BAD_MESSAGE;
+    }
+    if (header->kind == GM_MEDIA_KIND_AUDIO && header->direction != audio_direction) {
+        return GM_BAD_MESSAGE;
+    }
+    if (header->kind == GM_MEDIA_KIND_FEEDBACK && audio_direction != GM_MEDIA_DIRECTION_WIN_TO_APPLE) {
+        return GM_BAD_MESSAGE; // Only the speaker stream reports feedback.
+    }
     return GM_OK;
 }
