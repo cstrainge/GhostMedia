@@ -10,6 +10,10 @@ public protocol MicrophoneSource: AnyObject, Sendable {
     /// The owner's remembered `provide_microphone` decision.
     var isPermitted: Bool { get }
 
+    /// False once capture has ended for any reason, including a withdrawn permission.
+    /// Muting does not end capture.
+    var isRunning: Bool { get }
+
     /// Begins capture and returns the timestamp of the first packet, which is later than
     /// every packet delivered before. Changes nothing if already running.
     func start(deliver: @escaping @Sendable (MicrophonePacket) -> Void) throws -> UInt64

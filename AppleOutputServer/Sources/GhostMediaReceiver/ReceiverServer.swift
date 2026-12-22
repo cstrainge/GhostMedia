@@ -142,6 +142,7 @@ public final class ReceiverServer: @unchecked Sendable {
         var microphoneID: UInt32 = 0  // Likewise.
         var microphonePathEpoch: UInt32?
         var microphoneRekeyedEpoch: UInt32?
+        var isMicrophoneStarted = false
 
         defer {
             microphone?.stop()
@@ -172,6 +173,16 @@ public final class ReceiverServer: @unchecked Sendable {
                epoch != microphonePathEpoch,
                (try? control.markPathValidated(streamID: microphoneID, keyEpoch: epoch)) != nil {
                 microphonePathEpoch = epoch
+            }
+            if isMicrophoneStarted, let microphone, !microphone.isRunning {
+                // Capture ended on this side. The client pings every two seconds, so it
+                // hears of this soon; no audio has been sent meanwhile.
+                isMicrophoneStarted = false
+                worker?.send(.stopMicrophone)
+                try send(tls, [
+                    "v": 1, "type": "event.stream.stopped", "stream_id": Int(microphoneID),
+                    "reason": microphone.isPermitted ? "capture_ended" : "permission_withdrawn",
+                ])
             }
             // Read for every request, so a change applies to the next open or start.
             try control.setMicrophonePermitted(microphone?.isPermitted ?? false)
@@ -216,12 +227,14 @@ public final class ReceiverServer: @unchecked Sendable {
                         continue
                     }
                     current.send(.startMicrophone)
+                    isMicrophoneStarted = true
                     try sendResult(tls, id: id, [
                         "state": "started", "first_media_timestamp": String(first),
                     ])
                 case .streamStopResult:
                     microphone?.stop()
                     worker?.send(.stopMicrophone)
+                    isMicrophoneStarted = false
                     try sendResult(tls, id: id, [
                         "stream_id": Int(action.streamID), "state": "stopped",
                     ])
@@ -230,6 +243,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     if action.streamID == microphoneID {
                         microphone?.stop()
                         worker?.send(.closeMicrophone)
+                        isMicrophoneStarted = false
                         microphoneID = 0
                     }
                     try sendResult(tls, id: id, [
