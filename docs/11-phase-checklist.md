@@ -524,8 +524,8 @@ and `04-media-protocol.md` section 6.
   concealed. On, with the microphone: 4 minutes, none late or concealed. An earlier
   10.5 minutes with the camera alone concealed 1 packet of about 127,000.
 - [x] Audio lost at a microphone start is the Mac's own doing: reopening the speakers takes
-  about 0.65 s, and 89 packets arrived too early to buffer. None were missing.
-- [ ] Shorten that dip.
+  about 0.65 s, and 89 packets arrived too early to buffer. None were missing. The user
+  accepts this dip for now.
 - [ ] Sound against picture. 14 claps put the voice 111 ms after the picture (standard
   deviation 13 ms, no drift within a minute). Windows now delays the picture by 110 ms;
   check it with claps. A change to the microphone's delay changes this too.
