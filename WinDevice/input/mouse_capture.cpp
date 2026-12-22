@@ -8,6 +8,7 @@
 #include <wtsapi32.h>
 
 #include <algorithm>
+#include <bitset>
 #include <future>
 #include <stdexcept>
 #include <variant>
@@ -91,7 +92,7 @@ const char *describe(InputSource::End reason) {
     case End::edge: return "it crossed the edge";
     case End::target_input: return "the other computer's own mouse or keyboard was used";
     case End::permission: return "the other computer withdrew permission";
-    case End::locked: return "a computer was locked";
+    case End::locked: return "a computer was locked or asked for permission";
     case End::silence: return "the other computer went quiet";
     case End::stopped: return "sharing stopped";
     case End::target_ended: return "the other computer ended it";
@@ -172,10 +173,17 @@ struct MouseCapture::Impl {
         }
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         SetTimer(window, kTimer, kTimerMs, nullptr);
+        // Ctrl+Alt+Delete and permission prompts, which no app may watch.
+        desktop_hook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr, desktop_switched, 0u,
+                                       0u, WINEVENT_OUTOFCONTEXT);
     }
 
     void stop() {
         guarded([this] { source.release(InputSource::End::stopped, now()); });
+        stop_keyboard();
+        if (desktop_hook != nullptr) {
+            UnhookWinEvent(desktop_hook);
+        }
         if (hook != nullptr) {
             UnhookWindowsHookEx(hook);
         }
@@ -186,6 +194,28 @@ struct MouseCapture::Impl {
             DestroyWindow(window);
         }
         current = nullptr;
+    }
+
+    // Keys that are already down belong to the apps here until they come up.
+    void start_keyboard() {
+        held_before.reset();
+        for (int key = VK_BACK; key < 0xFF; ++key) {
+            const bool either_side = key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU;
+            held_before[static_cast<size_t>(key)] = !either_side && (GetAsyncKeyState(key) & 0x8000) != 0;
+        }
+        if (keyboard_hook == nullptr) {
+            keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, key_event, GetModuleHandleW(nullptr), 0u);
+            if (keyboard_hook == nullptr) {
+                say("the keyboard stays here: Windows did not allow it to be shared");
+            }
+        }
+    }
+
+    void stop_keyboard() {
+        if (keyboard_hook != nullptr) {
+            UnhookWindowsHookEx(keyboard_hook);
+            keyboard_hook = nullptr;
+        }
     }
 
     // Runs something that may send or receive, then reports what changed.
@@ -205,6 +235,7 @@ struct MouseCapture::Impl {
         const bool controls = source.controlling();
         if (controls != owner.controlling_.exchange(controls) && controls) {
             say("the mouse is on the other computer");
+            start_keyboard();
         }
         if (const auto refusal = source.take_refusal()) {
             const char *const reasons[]{"it has not given permission", "it is locked", "it is busy", "it cannot do it now"};
@@ -301,6 +332,32 @@ struct MouseCapture::Impl {
         return hide;
     }
 
+    bool intercept(const KBDLLHOOKSTRUCT &event) {
+        if (!ours(event.dwExtraInfo) || event.vkCode > 0xFFu) {
+            return false;
+        }
+        const bool down = (event.flags & LLKHF_UP) == 0u;
+        if (held_before[event.vkCode]) {
+            held_before[event.vkCode] = down;
+            return down && source.controlling();
+        }
+        uint32_t scan = event.scanCode;
+        bool extended = (event.flags & LLKHF_EXTENDED) != 0u;
+        if (scan == 0u) { // From another program, by name only.
+            const UINT code = MapVirtualKeyW(event.vkCode, MAPVK_VK_TO_VSC_EX);
+            scan = code & 0xFFu;
+            extended = (code & 0xFF00u) != 0u;
+        }
+        KeyUsage key = key_usage(event.vkCode, scan, extended);
+        if (key.page == 0u) {
+            key.usage = event.vkCode;
+        }
+        take_queued_movement();
+        bool hide = false;
+        guarded([&] { hide = source.key(key, down); });
+        return hide;
+    }
+
     void do_work() {
         std::vector<Work> items;
         {
@@ -339,12 +396,33 @@ struct MouseCapture::Impl {
         return CallNextHookEx(nullptr, code, kind, detail);
     }
 
+    static LRESULT CALLBACK key_event(int code, WPARAM kind, LPARAM detail) {
+        if (code == HC_ACTION && current != nullptr && current->intercept(*reinterpret_cast<const KBDLLHOOKSTRUCT *>(detail))) {
+            return 1;
+        }
+        return CallNextHookEx(nullptr, code, kind, detail);
+    }
+
+    static void CALLBACK desktop_switched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+        if (current != nullptr) {
+            current->guarded([] {
+                current->source.release(InputSource::End::locked, now());
+                current->source.forget_keys(); // Their release may have gone to the other desktop.
+            });
+        }
+    }
+
     static LRESULT CALLBACK window_message(HWND window, UINT message, WPARAM first, LPARAM second) {
         if (current != nullptr) {
             switch (message) {
             case WM_INPUT: current->raw_input(reinterpret_cast<HRAWINPUT>(second)); break;
             case kWork: current->do_work(); return 0;
-            case WM_TIMER: current->guarded([] { current->source.tick(now()); }); return 0;
+            case WM_TIMER:
+                current->guarded([] { current->source.tick(now()); });
+                if (!current->source.controlling() && !current->source.holds_keys()) {
+                    current->stop_keyboard();
+                }
+                return 0;
             case WM_WTSSESSION_CHANGE:
                 if (first == WTS_SESSION_LOCK || first == WTS_CONSOLE_DISCONNECT || first == WTS_REMOTE_DISCONNECT) {
                     current->guarded([] { current->source.release(InputSource::End::locked, now()); });
@@ -371,6 +449,9 @@ struct MouseCapture::Impl {
     bool is_connected = false;
     HWND window = nullptr;
     HHOOK hook = nullptr;
+    HHOOK keyboard_hook = nullptr; // Only during control, and until the keys pressed then are up.
+    HWINEVENTHOOK desktop_hook = nullptr;
+    std::bitset<256> held_before;
     std::mutex mutex;
     std::vector<Work> work;
     std::thread thread;

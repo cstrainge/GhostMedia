@@ -2,6 +2,7 @@
 
 #include "input_source.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <stdexcept>
@@ -352,6 +353,71 @@ void test_violations() {
     check(threw, "or take control by itself");
 }
 
+void test_keys() {
+    constexpr KeyUsage a{0x07u, 0x04u}, shift{0x07u, 0xE1u}, unknown{0u, 0x5Fu};
+    Bench bench;
+    check(!bench.source.key(a, true) && !bench.source.key(a, false) && bench.sent.empty(), "typing here stays here");
+    bench.take();
+    check(!bench.source.key(a, false) && bench.count(GM_INPUT_KEY) == 0u, "a key from before comes up here only");
+    check(bench.source.key(shift, true) && bench.source.key(a, true) && bench.count(GM_INPUT_KEY) == 2u &&
+              bench.sent.back().code == 0x04u && bench.sent.back().usage_page == 0x07u && bench.sent.back().state == 1u,
+          "keys go there");
+    check(bench.source.key(a, true) && bench.source.key(a, true) && bench.count(GM_INPUT_KEY) == 2u, "repeats do not");
+    check(bench.source.key(a, false) && bench.sent.back().state == 0u && bench.count(GM_INPUT_KEY) == 3u, "the release does");
+    check(bench.source.key(unknown, true) && bench.source.key(unknown, false) && bench.count(GM_INPUT_KEY) == 3u,
+          "a key without a usage goes nowhere");
+    bench.reply(GM_INPUT_LEAVE, GM_INPUT_LEAVE_EDGE, 9u);
+    const size_t before = bench.sent.size();
+    check(bench.source.holds_keys() && bench.source.key(shift, true) && bench.source.key(shift, false) && !bench.source.holds_keys() &&
+              bench.sent.size() == before, "a key held on the way home is seen nowhere until it is up");
+    check(!bench.source.key(shift, true) && !bench.source.key(shift, false), "then it works here");
+
+    Bench gone;
+    gone.take();
+    check(gone.source.key(a, true), "down there");
+    gone.source.forget_keys();
+    check(!gone.source.key(a, false), "a forgotten key is ordinary again");
+}
+
+void test_key_map() {
+    const auto is = [](uint32_t virtual_key, uint32_t scan, bool extended, uint32_t page, uint32_t usage) {
+        return key_usage(virtual_key, scan, extended) == KeyUsage{page, usage};
+    };
+    check(is('A', 0x1Eu, false, 7u, 0x04u) && is('Q', 0x1Eu, false, 7u, 0x04u), "the place of a key counts, not its letter");
+    check(is('Z', 0x2Cu, false, 7u, 0x1Du) && is('1', 0x02u, false, 7u, 0x1Eu) && is('0', 0x0Bu, false, 7u, 0x27u) &&
+              is('L', 0x26u, false, 7u, 0x0Fu) && is('M', 0x32u, false, 7u, 0x10u) && is('P', 0x19u, false, 7u, 0x13u), "letters and digits");
+    check(is(0x0Du, 0x1Cu, false, 7u, 0x28u) && is(0x0Du, 0x1Cu, true, 7u, 0x58u) && is(0x20u, 0x39u, false, 7u, 0x2Cu) &&
+              is(0x7Bu, 0x58u, false, 7u, 0x45u) && is(0x70u, 0x3Bu, false, 7u, 0x3Au), "Enter, Space and function keys");
+    check(is(0xA2u, 0x1Du, false, 7u, 0xE0u) && is(0xA0u, 0x2Au, false, 7u, 0xE1u) && is(0xA4u, 0x38u, false, 7u, 0xE2u) &&
+              is(0x5Bu, 0x5Bu, true, 7u, 0xE3u) && is(0xA3u, 0x1Du, true, 7u, 0xE4u) && is(0xA1u, 0x36u, true, 7u, 0xE5u) &&
+              is(0xA5u, 0x38u, true, 7u, 0xE6u) && is(0x5Cu, 0x5Cu, true, 7u, 0xE7u), "left and right modifiers");
+    check(is(0x25u, 0x4Bu, true, 7u, 0x50u) && is(0x64u, 0x4Bu, false, 7u, 0x5Cu) && is(0x90u, 0x45u, true, 7u, 0x53u) &&
+              is(0x13u, 0x45u, false, 7u, 0x48u) && is(0x2Cu, 0x37u, true, 7u, 0x46u), "arrows, keypad, Num Lock, Pause, Print Screen");
+    check(is(0xAFu, 0x30u, true, 0x0Cu, 0xE9u) && is(0xB3u, 0u, false, 0x0Cu, 0xCDu), "media keys, with a scan code or without");
+    check(is(0xA2u, 0x21Du, false, 0u, 0u) && is(0xE7u, 0x61u, false, 0u, 0u) && is(0xFFu, 0x7Fu, true, 0u, 0u), "what is not a key");
+
+    std::vector<KeyUsage> seen;
+    for (uint32_t scan = 0u; scan < 0x200u; ++scan) {
+        const KeyUsage key = key_usage(0u, scan & 0xFFu, scan >= 0x100u);
+        if (key.page == 0u) {
+            continue;
+        }
+        gm_input_message message{};
+        message.struct_size = sizeof(message);
+        message.abi_version = GM_ABI_VERSION;
+        message.kind = GM_INPUT_KEY;
+        message.control = message.sequence = 1u;
+        message.code = key.usage;
+        message.usage_page = key.page;
+        std::array<uint8_t, GM_INPUT_MESSAGE_BYTES> bytes{};
+        check(gm_input_encode_message(&message, gm_mut_bytes{bytes.data(), bytes.size()}) == GM_OK, "every usage can be sent");
+        // Print Screen has a second code while Alt is down.
+        check(key.usage == 0x46u || std::find(seen.begin(), seen.end(), key) == seen.end(), "no two keys share a usage");
+        seen.push_back(key);
+    }
+    check(seen.size() > 110u, "a full keyboard");
+}
+
 // Hands that never rest: whatever happens, no crossing follows a return within the delay.
 void test_no_bouncing() {
     Bench bench;
@@ -385,6 +451,8 @@ int main() {
     test_restart();
     test_alive();
     test_violations();
+    test_keys();
+    test_key_map();
     test_no_bouncing();
     if (failures == 0) {
         std::puts("all input source tests passed");
