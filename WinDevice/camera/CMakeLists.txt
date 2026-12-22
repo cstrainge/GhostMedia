@@ -11,6 +11,6 @@ target_link_libraries(GhostMediaWinCameraTests PRIVATE mfplat mfuuid mf mfreadwr
 target_compile_features(GhostMediaWinCameraTests PRIVATE cxx_std_20)
 target_compile_options(GhostMediaWinCameraTests PRIVATE /W4 /permissive-)
 add_dependencies(GhostMediaWinCameraTests GhostMediaCamera)
-if(BUILD_TESTING)
+if(GM_BUILD_TESTS)
     add_test(NAME ghostmedia_win_camera_source COMMAND GhostMediaWinCameraTests source $<TARGET_FILE:GhostMediaCamera>)
 endif()
