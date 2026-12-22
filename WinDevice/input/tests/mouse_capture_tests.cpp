@@ -162,6 +162,37 @@ int main() {
     push();
     check(eventually([&] { return peer.count(GM_INPUT_ENTER) == 3u; }) && peer.last(GM_INPUT_ENTER).control == 1u && !capture.failed(),
           "a new connection starts afresh");
+    // F13 and F14 do nothing in ordinary apps, should one ever get through.
+    const auto press = [](WORD key, WORD scan, bool down) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wVk = key;
+        input.ki.wScan = scan;
+        input.ki.dwFlags = down ? 0u : KEYEVENTF_KEYUP;
+        input.ki.dwExtraInfo = kTag;
+        SendInput(1u, &input, sizeof(input));
+    };
+    const auto seen_here = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+    press(VK_F13, 0x64, true); // Before control, so it belongs here.
+    check(eventually([&] { return seen_here(VK_F13); }), "a key works here");
+    reply(GM_INPUT_ACCEPT);
+    check(eventually([&] { return capture.controlling(); }), "control for the keyboard");
+    press(VK_F13, 0x64, false);
+    check(eventually([&] { return !seen_here(VK_F13); }) && peer.count(GM_INPUT_KEY) == 0u, "its release stays here too");
+    press(VK_F14, 0x65, true);
+    press(VK_F14, 0x65, true);
+    check(eventually([&] { return peer.count(GM_INPUT_KEY) == 1u; }) && peer.last(GM_INPUT_KEY).code == 0x69u && !seen_here(VK_F14),
+          "a key goes there once, and not here");
+    capture.release(InputSource::End::stopped);
+    check(eventually([&] { return !capture.controlling(); }), "home with a key down");
+    press(VK_F14, 0x65, true);
+    check(!seen_here(VK_F14), "a held key is not seen here");
+    press(VK_F14, 0x65, false);
+    Sleep(150); // The keyboard is let go within one tick.
+    press(VK_F14, 0x65, true);
+    check(eventually([&] { return seen_here(VK_F14); }), "after its release it works here again");
+    press(VK_F14, 0x65, false);
+    check(peer.count(GM_INPUT_KEY) == 1u, "and nothing more was sent");
     SetCursorPos(home.x, home.y);
     std::puts(failures == 0 ? "all mouse capture tests passed" : "mouse capture tests FAILED");
     return failures == 0 ? 0 : 1;

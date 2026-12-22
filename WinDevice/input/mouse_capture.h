@@ -12,7 +12,8 @@
 
 namespace ghostmedia::win {
 
-// Watches this computer's mouse and drives an InputSource with it. Everything happens on
+// Watches this computer's mouse and drives an InputSource with it. It listens to the keyboard
+// only while the mouse is on the other computer. Everything happens on
 // one thread that never waits for the network, so the mouse always comes home in time.
 class MouseCapture {
 public:

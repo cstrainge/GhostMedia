@@ -69,7 +69,9 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
 - Each side needs its own table between HID usages and the platform's key codes. Left and
   right modifiers stay separate. Media keys are sent; Fn is not. Caps Lock is sent as a
   key press, and its state is not synchronised in version 1.
-- Command and Control are swapped between Windows and macOS by default. It is a setting.
+- The source sends each press and release once, and never a repeat. A key that was already
+  down when control began belongs to the source until it is released.
+- Keys are sent unchanged. A macOS target swaps Command and Control for a Windows source.
 - The source sends movement without its own acceleration. Section 6 says how the target
   applies it.
 - An event with an old control number is discarded.
@@ -221,7 +223,8 @@ Control ends, and the target releases every key and button that it was holding, 
 
 - either side sends `leave`, or the input connection or the session ends;
 - nothing arrives for 1 second, which each side times for itself;
-- the permission is withdrawn, or either computer locks, sleeps or switches user;
+- the permission is withdrawn, or either computer locks, sleeps, switches user or shows a
+  screen that apps may not watch, such as Ctrl+Alt+Delete or a permission prompt;
 - someone presses a key on the target's own keyboard, or moves its mouse further than a
   bumped desk would (tune);
 - the source's system starts protecting a password field from being intercepted. The

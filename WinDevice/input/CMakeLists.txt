@@ -1,7 +1,7 @@
 # input_source decides when the mouse goes to the other computer and when it comes home. It
 # uses no Windows interface, so that every case can be tested. mouse_capture connects it to
-# the real mouse.
-add_library(GhostMediaWinInput STATIC input_source.cpp mouse_capture.cpp)
+# the real mouse and keyboard, and key_map names the keys.
+add_library(GhostMediaWinInput STATIC input_source.cpp key_map.cpp mouse_capture.cpp)
 target_include_directories(GhostMediaWinInput PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(GhostMediaWinInput PUBLIC GhostMedia::Core PRIVATE user32 wtsapi32)
 target_compile_features(GhostMediaWinInput PUBLIC cxx_std_20)

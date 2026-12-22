@@ -25,8 +25,8 @@ preview, tested on one PC and one Mac.
   newer version. It is not notarised, so macOS blocks it until you allow it.
 - One PC pairs with one Mac, on the same local network.
 
-Sharing the PC's mouse with the Mac is in development, and is not in 0.1.0. The keyboard and
-clipboard are planned after it. There is no iPhone or iPad app.
+Sharing the PC's mouse and keyboard with the Mac is in development, and is not in 0.1.0. The
+clipboard is planned after it. There is no iPhone or iPad app.
 
 ## Install
 

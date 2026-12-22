@@ -85,7 +85,7 @@ void set_share_mouse(bool shared) {
         return;
     }
     streamer->share_mouse(shared);
-    log_file->write(shared ? "the mouse is shared from now on" : "the mouse is no longer shared");
+    log_file->write(shared ? "the mouse and keyboard are shared from now on" : "the mouse and keyboard are no longer shared");
 }
 
 std::wstring status_text() {
@@ -94,7 +94,7 @@ std::wstring status_text() {
     switch (status.state) {
     case Streamer::State::streaming:
         if (status.mouse_away) {
-            return L"Your mouse is on " + server;
+            return L"Your mouse and keyboard are on " + server;
         }
         return L"Streaming to " + server + (status.microphone_in_use && status.camera_in_use ? L"\nMicrophone and camera in use"
                                                     : status.microphone_in_use  ? L"\nMicrophone in use"
@@ -124,7 +124,7 @@ void show_menu(HWND window) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0u, status.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
-    AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse through the right edge");
+    AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse and keyboard through the right edge");
     AppendMenuW(menu, MF_STRING, kPair, L"Pair with a server...");
     AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);

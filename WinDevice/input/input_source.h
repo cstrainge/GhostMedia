@@ -1,5 +1,7 @@
 #pragma once
 
+#include "key_map.h"
+
 #include <ghostmedia/gm_core.h>
 
 #include <chrono>
@@ -24,7 +26,7 @@ struct InputSourceTuning {
 };
 
 // The source's half of docs/12: watches for a push through one edge, asks for control,
-// sends the mouse while it has it, and always gives it back. It has no thread, clock or
+// sends the mouse and keyboard while it has it, and always gives them back. It has no thread, clock or
 // connection. Use it from one thread, with times from one steady clock.
 class InputSource {
 public:
@@ -57,6 +59,12 @@ public:
     // These return true if local apps must not see the event.
     [[nodiscard]] bool button(uint32_t button, bool down, Time now);
     [[nodiscard]] bool wheel(int32_t vertical, int32_t horizontal);
+    // Give keys without a usage page 0 and any number of their own: they are hidden too, but
+    // not sent. Only keys pressed during control belong here, including their release later.
+    [[nodiscard]] bool key(KeyUsage key, bool down);
+    bool holds_keys() const { return !taken_keys_.empty(); }
+    // When Windows will not report the release of the keys that are down.
+    void forget_keys() { taken_keys_.clear(); }
 
     // Throws if the other side broke the protocol; the caller then closes the connection.
     void received(const gm_input_message &message, Time now);
@@ -108,6 +116,8 @@ private:
     std::deque<Push> pushes_;
     uint32_t local_buttons_ = 0u;    // Down, and seen by local apps.
     uint32_t taken_buttons_ = 0u;    // Down, but never shown to them.
+
+    std::vector<KeyUsage> taken_keys_; // As taken_buttons_.
 
     std::optional<Ended> ended_;
     std::optional<gm_input_refusal> refusal_;

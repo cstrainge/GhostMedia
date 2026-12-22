@@ -137,6 +137,28 @@ bool InputSource::wheel(int32_t vertical, int32_t horizontal) {
     return true;
 }
 
+bool InputSource::key(KeyUsage key, bool down) {
+    const auto held = std::find(taken_keys_.begin(), taken_keys_.end(), key);
+    if (held != taken_keys_.end()) {
+        if (down) {
+            return true; // The other computer makes its own repeats.
+        }
+        taken_keys_.erase(held);
+    } else if (state_ != State::controlling || !down) {
+        return false;
+    } else {
+        taken_keys_.push_back(key);
+    }
+    if (state_ == State::controlling && key.page != 0u) {
+        gm_input_message change = message(GM_INPUT_KEY);
+        change.state = down ? 1u : 0u;
+        change.code = key.usage;
+        change.usage_page = key.page;
+        send_(change);
+    }
+    return true;
+}
+
 void InputSource::received(const gm_input_message &message, Time now) {
     switch (message.kind) {
     case GM_INPUT_ACCEPT:
