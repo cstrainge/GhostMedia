@@ -1,3 +1,4 @@
+import AppKit
 import GhostMediaAppleCore
 import SwiftUI
 
@@ -13,10 +14,9 @@ public struct OutputServerRootView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 16) {
-                Image(systemName: model.menuBarSymbol)
-                    .font(.system(size: 36))
-                    .foregroundStyle(.tint)
-                    .frame(width: 56)
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .frame(width: 64, height: 64)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(configuration.displayName).font(.title.bold())
