@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 struct gm_runtime_tcp_socket;
 
@@ -16,6 +17,7 @@ uint32_t tcp_socket_default_timeout_ms(const gm_runtime_tcp_socket *socket);
 gm_status tcp_socket_set_io_timeout(
     gm_runtime_tcp_socket *socket,
     uint32_t timeout_ms);
+void set_last_error(const std::string &message);
 
 }
 

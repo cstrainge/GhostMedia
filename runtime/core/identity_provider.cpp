@@ -26,6 +26,9 @@ using PrivateKey = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
 using PublicKey = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
 using Certificate = std::unique_ptr<X509, decltype(&X509_free)>;
 
+// Peers check notBefore against their own clock, so a fresh certificate is
+// backdated to tolerate clock differences. The total stays at the 825-day limit.
+constexpr int kCertificateBackdateDays = 1;
 constexpr int kCertificateValidityDays = 825;
 
 bool add_extension(X509 *certificate, int nid, const char *value) {
@@ -89,10 +92,14 @@ Certificate make_certificate(EVP_PKEY *key) {
     if (!certificate || X509_set_version(certificate.get(), 2L) != 1 ||
         !set_random_serial(certificate.get()) ||
         now == static_cast<std::time_t>(-1) ||
-        X509_time_adj_ex(X509_getm_notBefore(certificate.get()), 0, 0L, &now) == nullptr ||
+        X509_time_adj_ex(
+            X509_getm_notBefore(certificate.get()),
+            -kCertificateBackdateDays,
+            0L,
+            &now) == nullptr ||
         X509_time_adj_ex(
             X509_getm_notAfter(certificate.get()),
-            kCertificateValidityDays,
+            kCertificateValidityDays - kCertificateBackdateDays,
             0L,
             &now) == nullptr ||
         X509_set_pubkey(certificate.get(), key) != 1) {

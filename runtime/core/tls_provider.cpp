@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <string>
 
 namespace {
 using SSLContext = std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)>;
@@ -43,22 +44,45 @@ int verify_peer_certificate(int, X509_STORE_CTX *store) {
     STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(store);
     X509 *certificate = X509_STORE_CTX_get_current_cert(store);
     std::array<uint8_t, GM_SPKI_DIGEST_BYTES> actual_digest{};
+    using ghostmedia::runtime::detail::CertificateProfileResult;
+    const CertificateProfileResult profile =
+        ghostmedia::runtime::detail::certificate_profile(certificate);
     const bool accepted =
         expected_digest != nullptr &&
         X509_STORE_CTX_get_error_depth(store) == 0 &&
         chain != nullptr &&
         sk_X509_num(chain) == 1 &&
-        ghostmedia::runtime::detail::certificate_profile(certificate) ==
-            ghostmedia::runtime::detail::CertificateProfileResult::valid &&
+        profile == CertificateProfileResult::valid &&
         ghostmedia::runtime::detail::certificate_spki_digest(certificate, actual_digest) &&
         CRYPTO_memcmp(
             actual_digest.data(),
             expected_digest->data(),
             actual_digest.size()) == 0;
-    X509_STORE_CTX_set_error(
-        store,
-        accepted ? X509_V_OK : X509_V_ERR_CERT_REJECTED);
+    int error = X509_V_OK;
+    if (!accepted) {
+        error = profile == CertificateProfileResult::not_yet_valid
+            ? X509_V_ERR_CERT_NOT_YET_VALID
+            : profile == CertificateProfileResult::expired
+                ? X509_V_ERR_CERT_HAS_EXPIRED
+                : X509_V_ERR_CERT_REJECTED;
+    }
+    X509_STORE_CTX_set_error(store, error);
     return accepted ? 1 : 0;
+}
+
+void record_handshake_error(SSL *connection) {
+    std::string message = "TLS handshake: ";
+    const long verify_result = SSL_get_verify_result(connection);
+    const unsigned long code = ERR_peek_last_error();
+    if (verify_result != X509_V_OK) {
+        message += "peer certificate rejected: ";
+        message += X509_verify_cert_error_string(verify_result);
+    } else if (const char *reason = ERR_reason_error_string(code)) {
+        message += reason;
+    } else {
+        message += "failed without an OpenSSL reason";
+    }
+    ghostmedia::runtime::detail::set_last_error(message);
 }
 
 int select_alpn(SSL *, const unsigned char **output, unsigned char *output_length,
@@ -309,6 +333,7 @@ gm_status TlsSession::handshake() {
         if (std::chrono::steady_clock::now() >= impl_->handshake_deadline) {
             return GM_LIMIT_EXCEEDED;
         }
+        ERR_clear_error();
         const int result = SSL_do_handshake(impl_->connection.get());
         const gm_status drain_status =
             drain_encrypted_output(
@@ -327,15 +352,22 @@ gm_status TlsSession::handshake() {
                     return timeout_status;
                 }
             }
-            return SSL_get_verify_result(impl_->connection.get()) == X509_V_OK &&
-                    negotiated_required_alpn(impl_->connection.get())
-                ? GM_OK : GM_UNAUTHORIZED;
+            if (SSL_get_verify_result(impl_->connection.get()) != X509_V_OK) {
+                record_handshake_error(impl_->connection.get());
+                return GM_UNAUTHORIZED;
+            }
+            if (!negotiated_required_alpn(impl_->connection.get())) {
+                detail::set_last_error("TLS handshake: required ALPN was not negotiated");
+                return GM_UNAUTHORIZED;
+            }
+            return GM_OK;
         }
         const int error = SSL_get_error(impl_->connection.get(), result);
         if (error == SSL_ERROR_WANT_WRITE) {
             continue;
         }
         if (error != SSL_ERROR_WANT_READ) {
+            record_handshake_error(impl_->connection.get());
             return GM_UNAUTHORIZED;
         }
         const gm_status receive_status =

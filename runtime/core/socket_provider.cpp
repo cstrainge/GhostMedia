@@ -220,6 +220,10 @@ gm_status make_udp_handle(
 
 namespace ghostmedia::runtime::detail {
 
+void set_last_error(const std::string &message) {
+    last_error = message;
+}
+
 std::chrono::steady_clock::time_point tcp_socket_opened_at(
     const gm_runtime_tcp_socket *socket) {
     return socket == nullptr

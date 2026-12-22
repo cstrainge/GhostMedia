@@ -241,6 +241,10 @@ void test_ed25519_identity_profile() {
                          X509_get0_notBefore(certificate.get()), X509_get0_notAfter(certificate.get())) == 1 &&
               validity_days <= 825 && (validity_days < 825 || validity_seconds == 0),
           "generated certificate validity does not exceed 825 days");
+    // A peer's clock may be behind ours by any amount short of the backdate.
+    check(ASN1_TIME_cmp_time_t(X509_get0_notBefore(certificate.get()),
+                               std::time(nullptr) - 23 * 60 * 60) == -1,
+          "generated certificate is already valid for a peer clock 23 hours behind");
 
     int critical = 0;
     BASIC_CONSTRAINTS *basic_constraints = static_cast<BASIC_CONSTRAINTS *>(
@@ -688,6 +692,69 @@ void test_tls13_over_runtime_tcp() {
     gm_runtime_tcp_socket_destroy(listener);
 }
 
+void test_tls_handshake_reports_rejection() {
+    std::unique_ptr<ghostmedia::runtime::Ed25519Identity> client_identity;
+    std::unique_ptr<ghostmedia::runtime::Ed25519Identity> server_identity;
+    check_status(ghostmedia::runtime::Ed25519Identity::generate(client_identity), GM_OK,
+                 "rejection test client identity generates");
+    check_status(ghostmedia::runtime::Ed25519Identity::generate(server_identity), GM_OK,
+                 "rejection test server identity generates");
+    if (!client_identity || !server_identity) {
+        return;
+    }
+    std::array<uint8_t, GM_SPKI_DIGEST_BYTES> client_digest{};
+    check_status(client_identity->spki_sha256(client_digest), GM_OK,
+                 "rejection test client digest is available");
+
+    gm_runtime_tcp_socket *listener = nullptr;
+    check_status(gm_runtime_tcp_listen_ipv4(0u, 5000u, &listener), GM_OK,
+                 "rejection test listener binds");
+    if (listener == nullptr) {
+        return;
+    }
+    uint16_t port = 0u;
+    check_status(gm_runtime_tcp_local_port(listener, &port), GM_OK,
+                 "rejection test listener reports its port");
+    gm_status server_status = GM_OK;
+    std::thread server_thread([&] {
+        gm_runtime_tcp_socket *accepted = nullptr;
+        server_status = gm_runtime_tcp_accept(listener, 5000u, &accepted);
+        std::unique_ptr<ghostmedia::runtime::TlsSession> tls;
+        if (server_status == GM_OK) {
+            server_status = ghostmedia::runtime::TlsSession::create_server(
+                accepted, *server_identity,
+                gm_bytes{client_digest.data(), client_digest.size()}, tls);
+        }
+        if (server_status == GM_OK) {
+            server_status = tls->handshake();
+        }
+        tls.reset();
+        gm_runtime_tcp_socket_destroy(accepted);
+    });
+
+    gm_runtime_tcp_socket *client_socket = nullptr;
+    check_status(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &client_socket), GM_OK,
+                 "rejection test client connects");
+    std::unique_ptr<ghostmedia::runtime::TlsSession> client_tls;
+    // Pin the client's own digest, which cannot match the server certificate.
+    check_status(ghostmedia::runtime::TlsSession::create_client(
+                     client_socket, *client_identity,
+                     gm_bytes{client_digest.data(), client_digest.size()}, client_tls),
+                 GM_OK, "rejection test client session initializes");
+    if (client_tls) {
+        check_status(client_tls->handshake(), GM_UNAUTHORIZED,
+                     "network TLS client rejects an unpinned server");
+        check(std::string(gm_runtime_last_error()).find("peer certificate rejected") !=
+                  std::string::npos,
+              "rejected TLS handshake reports its reason");
+    }
+    client_tls.reset();
+    gm_runtime_tcp_socket_destroy(client_socket);
+    server_thread.join();
+    check(server_status != GM_OK, "network TLS server does not complete a rejected handshake");
+    gm_runtime_tcp_socket_destroy(listener);
+}
+
 void test_udp_loopback_and_randomness() {
     gm_runtime_udp_socket *receiver = nullptr;
     gm_runtime_udp_socket *sender = nullptr;
@@ -765,6 +832,7 @@ int main() {
     test_tcp_loopback();
     test_tcp_accept_timeout();
     test_tls13_over_runtime_tcp();
+    test_tls_handshake_reports_rejection();
     test_udp_loopback_and_randomness();
 
     if (failures != 0) {
