@@ -70,7 +70,6 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
   right modifiers stay separate. Media keys are sent; Fn is not. Caps Lock is sent as a
   key press, and its state is not synchronised in version 1.
 - Command and Control are swapped between Windows and macOS by default. It is a setting.
-  The shortcuts in sections 6 and 7 are matched on the source before any swap.
 - The source sends movement without its own acceleration. Section 6 says how the target
   applies it.
 - An event with an old control number is discarded.
@@ -116,7 +115,7 @@ Rules for a period of control:
   ends control but leaves the connection open.
 
 Refusals: 1 no permission, 2 locked, 3 busy, 4 unavailable. Reasons for leaving: 1 edge,
-2 shortcut, 3 local input, 4 permission withdrawn, 5 locked, 6 `accept` came too late,
+2 shortcut (not used), 3 local input, 4 permission withdrawn, 5 locked, 6 `accept` came too late,
 7 the app is ending.
 
 ## 5. Crossing an edge
@@ -203,12 +202,12 @@ moved. This must work in both directions, as if the mouse were attached to the t
   because games let go of the pointer and ignore the mouse when they lose it.
 - Apps that read the raw mouse get the counts unchanged. The curve affects only the
   visible pointer.
-- Telling that an app holds the pointer is automatic. The owner does not want a shortcut or a
-  setting for it. macOS has no supported way to ask, so the target takes a hidden pointer to
+- Telling that an app holds the pointer is automatic. Mouse sharing has no shortcuts, by the
+  owner's choice. macOS has no supported way to ask, so the target takes a hidden pointer to
   mean that it is held. That must include a transparent cursor, which is how winit, a common
   window library for games, hides it on macOS.
 - While an app on the target holds the pointer, the target does not look for the edge, so
-  a fast turn in a game cannot send control home. The shortcut still works.
+  a fast turn in a game cannot send control home.
 - While an app on the source holds or confines the pointer, or fills the screen, the
   source does not cross. The user can change this for full-screen apps.
 - Merging queued movement adds the counts together, so none is lost.
@@ -222,8 +221,6 @@ Control ends, and the target releases every key and button that it was holding, 
 
 - either side sends `leave`, or the input connection or the session ends;
 - nothing arrives for 1 second, which each side times for itself;
-- the user presses the shortcut for returning, which the source handles without the target
-  (Ctrl+Alt+Home on Windows, taken from other apps only during control);
 - the permission is withdrawn, or either computer locks, sleeps or switches user;
 - someone presses a key on the target's own keyboard, or moves its mouse further than a
   bumped desk would (tune);

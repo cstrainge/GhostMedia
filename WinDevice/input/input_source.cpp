@@ -216,9 +216,7 @@ void InputSource::release(End reason, Time now) {
         return;
     }
     finish(reason, 0u, now); // First, so that a failure to send cannot keep the mouse.
-    send(GM_INPUT_LEAVE, reason == End::shortcut   ? GM_INPUT_LEAVE_SHORTCUT
-                         : reason == End::locked   ? GM_INPUT_LEAVE_LOCKED
-                                                   : GM_INPUT_LEAVE_ENDING);
+    send(GM_INPUT_LEAVE, reason == End::locked ? GM_INPUT_LEAVE_LOCKED : GM_INPUT_LEAVE_ENDING);
 }
 
 std::optional<InputSource::Ended> InputSource::take_ended() { return std::exchange(ended_, std::nullopt); }

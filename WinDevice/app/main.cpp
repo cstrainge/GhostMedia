@@ -94,7 +94,7 @@ std::wstring status_text() {
     switch (status.state) {
     case Streamer::State::streaming:
         if (status.mouse_away) {
-            return L"Your mouse is on " + server + L"\nPress Ctrl+Alt+Home to bring it back";
+            return L"Your mouse is on " + server;
         }
         return L"Streaming to " + server + (status.microphone_in_use && status.camera_in_use ? L"\nMicrophone and camera in use"
                                                     : status.microphone_in_use  ? L"\nMicrophone in use"

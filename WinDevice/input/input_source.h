@@ -38,7 +38,7 @@ public:
         uint16_t position = 0u;   // Along that edge.
     };
 
-    enum class End { edge, shortcut, target_input, permission, locked, silence, stopped, target_ended };
+    enum class End { edge, target_input, permission, locked, silence, stopped, target_ended };
     struct Ended {
         End reason{};
         uint16_t position = 0u; // Along the edge, when the reason is edge.

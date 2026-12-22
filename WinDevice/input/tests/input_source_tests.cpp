@@ -200,7 +200,6 @@ void test_getting_home() {
         std::function<void(Bench &)> act;
     };
     const std::vector<Case> cases{
-        {"shortcut", End::shortcut, [](Bench &bench) { bench.source.release(End::shortcut, bench.now); }},
         {"lock here", End::locked, [](Bench &bench) { bench.source.release(End::locked, bench.now); }},
         {"connection lost", End::stopped, [](Bench &bench) { bench.source.release(End::stopped, bench.now); }},
         {"silence", End::silence, [](Bench &bench) { bench.wait(1'000); bench.source.tick(bench.now); }},
@@ -241,7 +240,7 @@ void test_getting_home() {
     source.received(accept, failing.now);
     broken = true;
     try {
-        source.release(End::shortcut, failing.now);
+        source.release(End::stopped, failing.now);
     } catch (const std::exception &) {
     }
     check(!source.controlling(), "the mouse comes home even if sending fails");
@@ -280,7 +279,7 @@ void test_answers() {
 
     Bench old;
     old.take();
-    old.source.release(InputSource::End::shortcut, old.now);
+    old.source.release(InputSource::End::stopped, old.now);
     old.wait(600);
     old.take();
     old.reply(GM_INPUT_LEAVE, GM_INPUT_LEAVE_EDGE, 0u, 1u);
