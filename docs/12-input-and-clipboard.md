@@ -203,14 +203,14 @@ moved. This must work in both directions, as if the mouse were attached to the t
   because games let go of the pointer and ignore the mouse when they lose it.
 - Apps that read the raw mouse get the counts unchanged. The curve affects only the
   visible pointer.
-- macOS has no supported way to ask whether another app holds the pointer. The target takes a
-  hidden pointer to mean that it is held. Where it can only be guessed, the shortcut that keeps control on one computer is the real protection.
+- Telling that an app holds the pointer is automatic. The owner does not want a shortcut or a
+  setting for it. macOS has no supported way to ask, so the target takes a hidden pointer to
+  mean that it is held. That must include a transparent cursor, which is how winit, a common
+  window library for games, hides it on macOS.
 - While an app on the target holds the pointer, the target does not look for the edge, so
   a fast turn in a game cannot send control home. The shortcut still works.
 - While an app on the source holds or confines the pointer, or fills the screen, the
   source does not cross. The user can change this for full-screen apps.
-- A second shortcut keeps control on the current computer until it is pressed again. The
-  app shows when that is on, so it is never mistaken for a stuck pointer.
 - Merging queued movement adds the counts together, so none is lost.
 
 If a platform's ordinary injection does not reach apps that read the raw mouse, that is a
