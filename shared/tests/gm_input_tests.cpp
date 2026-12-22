@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace {
 int failures = 0;
@@ -162,6 +163,139 @@ void test_wire() {
     }
 }
 
+gm_status parse(const std::string &json, gm_control_message_info &info) {
+    info = {};
+    info.struct_size = sizeof(info);
+    return gm_control_parse_message(gm_bytes{reinterpret_cast<const uint8_t *>(json.data()), json.size()}, &info);
+}
+
+class Session {
+public:
+    Session(bool supported, const std::string &offer) {
+        gm_control_session_config config{};
+        config.struct_size = sizeof(config);
+        config.abi_version = GM_ABI_VERSION;
+        config.role = GM_CONTROL_SESSION_ROLE_APPLE_OUTPUT_SERVER;
+        config.apple_udp_port = 51838u;
+        config.max_audio_subscribers = 1u;
+        config.playout_target_ms_min = 15u;
+        config.playout_target_ms_max = 120u;
+        config.output_available = 1u;
+        config.camera_supported = 1u;
+        config.input_supported = supported ? 1u : 0u;
+        std::memcpy(config.server_id, "01234567-89ab-cdef-0123-456789abcdef", 37u);
+        std::memcpy(config.boot_id, "11111111-2222-3333-4444-555555555555", 37u);
+        std::memcpy(config.session_id, "00112233445566778899aabbccddeeff", 33u);
+        value.struct_size = sizeof(value);
+        check(gm_control_session_init(&config, &value) == GM_OK, "the session starts");
+        (void)gm_control_session_set_camera_permitted(&value, 1u);
+        check(send("\"session.hello\",\"role\":\"win-client\",\"client_name\":\"test\",\"versions\":[1],\"udp_port\":49152" + offer) ==
+                  GM_OK, "hello");
+        offered = action.input_offered != 0u;
+        negotiated = action.input != 0u;
+        check(send("\"transport.bind\",\"session_id\":\"00112233445566778899aabbccddeeff\",\"udp_port\":49152") == GM_OK, "bind");
+    }
+
+    gm_status send(const std::string &request) {
+        const std::string json = "{\"v\":1,\"id\":" + std::to_string(++id_) + ",\"type\":" + request + "}";
+        action.struct_size = sizeof(action);
+        return gm_control_session_ingest(&value, gm_bytes{reinterpret_cast<const uint8_t *>(json.data()), json.size()}, 1000u, &action);
+    }
+
+    gm_status on_stream(const char *type, uint32_t stream, const std::string &more = "") {
+        return send(std::string("\"") + type + "\",\"stream_id\":" + std::to_string(stream) + more);
+    }
+
+    bool open() const { return value.state != GM_CONTROL_SESSION_STATE_CLOSED; }
+
+    gm_control_session value{};
+    gm_control_action action{};
+    bool offered = false;
+    bool negotiated = false;
+
+private:
+    uint32_t id_ = 0u;
+};
+
+const std::string kOpenInput = "\"stream.open\",\"kind\":\"input\"";
+const std::string kOpenCamera = "\"stream.open\",\"kind\":\"video\",\"direction\":\"apple_to_win\",\"profile\":"
+                                "{\"codec\":\"h264\",\"width\":1280,\"height\":720,\"frames_per_second\":30}";
+const std::string kBoth = ",\"direction\":\"both\"";
+
+void test_control_messages() {
+    gm_control_message_info info{};
+    const std::string request = "{\"v\":1,\"id\":3,\"type\":";
+    const std::string hello = request + "\"session.hello\",\"role\":\"win-client\",\"client_name\":\"x\",\"versions\":[1],\"udp_port\":1";
+    check(parse(hello + "}", info) == GM_OK && info.input == 0u, "a hello from 0.1.0 still works");
+    check(parse(hello + ",\"microphone\":true,\"camera\":true,\"input\":true}", info) == GM_OK && info.input == 1u &&
+              info.camera == 1u && info.microphone == 1u, "a hello can offer everything");
+    check(parse(hello + ",\"input\":false}", info) == GM_BAD_MESSAGE, "input is left out, not false");
+    check(parse(hello + ",\"clipboard\":true}", info) == GM_BAD_MESSAGE, "an unknown offer is rejected");
+    check(parse(request + kOpenInput + "}", info) == GM_OK && info.input_stream == 1u, "an open");
+    check(parse(request + kOpenInput + ",\"direction\":\"both\"}", info) == GM_BAD_MESSAGE, "an open has no other fields");
+    check(parse(request + "\"stream.start\",\"stream_id\":2,\"direction\":\"both\"}", info) == GM_OK && info.input_stream == 1u &&
+              info.direction == GM_MEDIA_DIRECTION_UNKNOWN, "a start");
+    check(parse(request + "\"stream.start\",\"stream_id\":2,\"direction\":\"apple_to_win\"}", info) == GM_OK && info.input_stream == 0u,
+          "a camera start is not one");
+    const std::string result = "{\"v\":1,\"id\":1,\"type\":\"result\",\"result\":{\"version\":1,\"role\":\"apple-output-server\","
+                               "\"server_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"session_id\":\"00112233445566778899aabbccddeeff\","
+                               "\"boot_id\":\"11111111-2222-3333-4444-555555555555\",\"udp_port\":51838,\"capabilities\":{\"audio_send\":false,"
+                               "\"audio_receive\":true,\"microphone\":true,\"camera\":true";
+    const std::string rest = ",\"audio_profiles\":[{\"codec\":\"pcm_s16le\",\"sample_rate_hz\":48000,\"channels\":2,"
+                             "\"channel_layout\":\"stereo\",\"frames_per_packet\":240}]},\"limits\":{\"max_audio_subscribers\":1,"
+                             "\"playout_target_ms_min\":15,\"playout_target_ms_max\":120}}}";
+    check(parse(result + rest, info) == GM_OK && info.input == 0u, "a hello result from 0.1.0 still works");
+    check(parse(result + ",\"input\":true" + rest, info) == GM_OK && info.input == 1u, "a result can support input");
+    check(parse(result + ",\"input\":false" + rest, info) == GM_OK && info.input == 0u, "or say that it does not");
+    check(parse(result + ",\"input\":1" + rest, info) == GM_BAD_MESSAGE, "it is a boolean");
+}
+
+void test_session() {
+    Session old_client(true, ",\"camera\":true");
+    check(!old_client.offered && !old_client.negotiated, "a 0.1.0 client is not told about input");
+    check(old_client.send(kOpenInput) == GM_STATE_CONFLICT && old_client.open(), "and cannot open it");
+    Session unsupported(false, ",\"input\":true");
+    check(unsupported.offered && !unsupported.negotiated && unsupported.send(kOpenInput) == GM_STATE_CONFLICT, "it takes both sides");
+
+    Session session(true, ",\"camera\":true,\"input\":true");
+    check(session.negotiated, "input is negotiated");
+    check(session.on_stream("stream.start", 1u, kBoth) == GM_STATE_CONFLICT && session.open(), "no start before the open");
+    check(session.send(kOpenCamera) == GM_OK && session.action.stream_id == 1u && session.action.input_stream == 0u, "the camera opens");
+    check(session.send(kOpenInput) == GM_OK && session.action.stream_id == 2u && session.action.input_stream == 1u &&
+              session.action.kind == GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT && std::strcmp(session.action.state, "open") == 0 &&
+              session.action.video_profile.codec == GM_VIDEO_CODEC_UNKNOWN, "input opens beside it");
+    check(session.send(kOpenInput) == GM_OK && session.action.stream_id == 2u, "there is never a second one");
+    check(session.on_stream("stream.start", 1u, kBoth) == GM_STATE_CONFLICT && session.value.camera.started == 0u,
+          "an input start cannot start the camera");
+    check(session.on_stream("stream.start", 2u, ",\"direction\":\"apple_to_win\"") == GM_STATE_CONFLICT && session.value.input.started == 0u,
+          "a camera start cannot start input");
+    check(session.on_stream("stream.start", 2u, ",\"first_media_timestamp\":\"0\"") == GM_STATE_CONFLICT, "nor can an audio start");
+    check(session.on_stream("stream.start", 2u, kBoth) == GM_OK && session.value.input.started == 1u && session.action.input_stream == 1u &&
+              session.action.kind == GM_CONTROL_ACTION_SEND_STREAM_START_RESULT, "input starts");
+    check(session.on_stream("stream.start", 2u, kBoth) == GM_OK && session.value.streams_started == 1u, "a repeated start is for a new token");
+    check(session.on_stream("stream.rekey", 2u, ",\"key_epoch\":2") == GM_STATE_CONFLICT, "it has no media keys");
+    check(session.on_stream("camera.keyframe", 2u) == GM_STATE_CONFLICT && session.open(), "it has no keyframes");
+    check(session.on_stream("stream.close", 1u) == GM_OK && session.value.input.started == 1u, "closing the camera leaves it running");
+    check(session.on_stream("stream.stop", 2u) == GM_OK && session.value.input.started == 0u, "it stops");
+    check(session.on_stream("stream.close", 2u) == GM_OK && session.on_stream("stream.close", 2u) == GM_OK && session.open(),
+          "a repeated close is harmless");
+    check(session.on_stream("stream.stop", 2u) == GM_STATE_CONFLICT, "a closed stream cannot stop");
+    check(session.send(kOpenInput) == GM_OK && session.action.stream_id == 3u, "it reopens with a new ID");
+    check(session.send("\"session.close\"") == GM_OK && session.value.input.stream_id == 0u, "a session close ends it");
+}
+
+void test_permission() {
+    gm_trust_record record{};
+    uint8_t authorized = 0u;
+    check(gm_trust_record_authorizes(&record, GM_TRUST_PERMISSION_CONTROL_INPUT, &authorized) != GM_OK || authorized == 0u,
+          "nothing is authorized without a record");
+    record.struct_size = sizeof(record);
+    record.abi_version = GM_ABI_VERSION;
+    record.permissions = GM_TRUST_PERMISSION_CONNECT | GM_TRUST_PERMISSION_PROVIDE_CAMERA;
+    check(gm_trust_record_authorizes(&record, GM_TRUST_PERMISSION_CONTROL_INPUT, &authorized) != GM_OK || authorized == 0u,
+          "the camera's permission does not allow control");
+}
+
 void test_attach() {
     gm_input_attach attach{};
     attach.struct_size = sizeof(attach);
@@ -190,6 +324,9 @@ int main() {
     test_messages();
     test_wire();
     test_attach();
+    test_control_messages();
+    test_session();
+    test_permission();
     if (failures == 0) {
         std::puts("all input message tests passed");
     }

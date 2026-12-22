@@ -101,9 +101,9 @@ only the following per-request fields:
 | --- | --- |
 | `session.hello` | `version`, `role`, `server_id`, `session_id`, `boot_id`, `udp_port`, `capabilities`, `limits` |
 | `transport.bind` | `udp_port`, `path_state` |
-| `stream.open` | `stream_id`, `key_epoch`, `profile`, `packet_interval_us`, `path_state`; for the camera only `stream_id`, `profile` |
+| `stream.open` | `stream_id`, `key_epoch`, `profile`, `packet_interval_us`, `path_state`; for the camera only `stream_id`, `profile`; for input only `stream_id`, `state` |
 | `stream.rekey` | `stream_id`, `key_epoch`, `state` |
-| `stream.start` | `state`; for the microphone also `first_media_timestamp`, for the camera also `attach_token` |
+| `stream.start` | `state`; for the microphone also `first_media_timestamp`, for the camera and input also `attach_token` |
 | `stream.stop`, `stream.close`, `camera.keyframe` | `stream_id`, `state` |
 | `status.get` | `output_state`, `session_stream_state`, `transport_state`, `feedback_age_ms` |
 | `ping` | `token`, `monotonic_ns` |
@@ -116,7 +116,9 @@ result, `capabilities` has exactly boolean `audio_send`, `audio_receive`,
 `microphone`, and `camera`, plus `audio_profiles`: an array of 1 through 2 closed
 profile objects from section 4.2. The latter is empty when `audio_receive` is false. It lists speaker profiles only.
 `microphone` is true only if the server supports section 4.6 and the request offered it.
-`camera` is the same for section 4.7.
+`camera` is the same for section 4.7. When the request offered `input`, and only then,
+`capabilities` also has a boolean `input` for section 4.8. A client from before that
+section would reject it.
 `limits` has exactly integer `max_audio_subscribers`,
 `playout_target_ms_min`, and `playout_target_ms_max`, each in 0..u32.
 `output_state` is the Apple output server's local state: `available`, `unavailable`,
@@ -150,7 +152,9 @@ family/interface. It does not validate reachability by itself. The `versions` ar
 contains at most 8 elements. The request may also have a boolean `microphone`, which is
 true when Windows offers to use section 4.6, and a boolean `camera` for section 4.7. Windows
 retries without `camera` if a server closes on a hello that has it, and offers it again in
-the next new session, so that updating the server is enough. A server does not expose per-device state, profile
+the next new session, so that updating the server is enough. A request may also have
+`input`, always `true`, to offer section 4.8. Windows treats it in the same way, and leaves
+`input` out before it leaves out `camera`. A server does not expose per-device state, profile
 details, or an allocated session ID until TLS authentication, trust lookup, role
 check, and this schema validation have all succeeded.
 
@@ -379,6 +383,35 @@ video connection.
 `camera.keyframe` asks for a keyframe as soon as possible, for example after Windows
 could not decode a frame. Windows sends it at most once per second. The result is
 `{"stream_id":3,"state":"requested"}`, and `STATE_CONFLICT` if the stream is not started.
+
+### 4.8 Input stream
+
+Both peers use this section only after hello negotiated `input`, which means supported,
+not permitted. An open without it is `STATE_CONFLICT`. Document 12 describes what the
+stream carries.
+
+```json
+{"v":1,"id":12,"type":"stream.open","kind":"input"}
+{"v":1,"id":13,"type":"stream.start","stream_id":4,"direction":"both"}
+```
+
+The open result is `{"stream_id":4,"state":"open"}`. A session has at most one input
+stream, and opening it again returns the same one. It has no profile, UDP path, key epoch
+or `stream.rekey`. The start result is `{"state":"started","attach_token":"<64 lowercase
+hex>"}`, with the token rules of section 4.7: every accepted start returns a new token,
+cancels the previous one and closes any earlier input connection. Windows then opens a
+TLS connection to the server's control port and attaches with the magic `GMI1`.
+
+Neither request needs a permission, because either computer may be the one controlled.
+Each checks its own `control_input` when it receives `enter`, answers `refuse` without
+it, and ends control at once when it is withdrawn. No event is needed for a grant: the
+next `enter` finds it.
+
+Windows starts the stream when sharing is switched on and keeps it running between
+periods of control. If the connection ends, both sides end control as in document 12
+section 7, the session and the other streams continue, and Windows sends another
+`stream.start` at most once every 2 seconds. `stream.stop`, `stream.close` and the end of
+the session close the input connection.
 
 ## 5. Events and error codes
 

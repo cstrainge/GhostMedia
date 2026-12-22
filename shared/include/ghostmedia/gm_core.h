@@ -201,7 +201,8 @@ typedef enum gm_trust_permission {
     GM_TRUST_PERMISSION_VIEW_STATUS = 2u,
     GM_TRUST_PERMISSION_RECEIVE_SYSTEM_AUDIO = 4u,
     GM_TRUST_PERMISSION_PROVIDE_MICROPHONE = 8u,
-    GM_TRUST_PERMISSION_PROVIDE_CAMERA = 16u
+    GM_TRUST_PERMISSION_PROVIDE_CAMERA = 16u,
+    GM_TRUST_PERMISSION_CONTROL_INPUT = 32u /* The peer may move the pointer and type here. */
 } gm_trust_permission;
 
 typedef struct gm_bytes {
@@ -310,7 +311,10 @@ typedef struct gm_control_message_info {
     uint8_t camera; /* Offered in a hello request, or supported in its result. */
     uint8_t reserved_camera[3];
     gm_video_profile video_profile; /* Set in a camera stream.open request or its result. */
-    char attach_token[GM_VIDEO_TOKEN_HEX_BYTES + 1u]; /* A secret from a camera start result. Never log it. */
+    char attach_token[GM_VIDEO_TOKEN_HEX_BYTES + 1u]; /* A secret from a camera or input start result. Never log it. */
+    uint8_t input; /* Offered in a hello request, or supported in its result. */
+    uint8_t input_stream; /* An open or start request that concerns the input stream. */
+    uint8_t reserved_input[2];
 } gm_control_message_info;
 
 typedef struct gm_media_header {
@@ -364,7 +368,21 @@ typedef struct gm_control_session_config {
     uint8_t reserved_microphone[3];
     uint8_t camera_supported;
     uint8_t reserved_camera[3];
+    uint8_t input_supported;
+    uint8_t reserved_input[3];
 } gm_control_session_config;
+
+/* The input stream, which carries control in both directions on its own TLS connection.
+ * Each computer checks its own permission when the other one asks for control, so none is
+ * needed to open it. Zero stream_id means closed. */
+typedef struct gm_control_input {
+    uint32_t stream_id;
+    uint32_t last_closed_stream_id;
+    uint8_t supported;
+    uint8_t offered;
+    uint8_t started;
+    uint8_t reserved;
+} gm_control_input;
 
 /* The microphone stream, which is independent of the speaker stream. Zero stream_id means
  * closed. */
@@ -429,6 +447,7 @@ typedef struct gm_control_session {
     char first_media_timestamp[GM_CONTROL_DECIMAL_U64_MAX_BYTES + 1u];
     gm_control_microphone microphone;
     gm_control_camera camera;
+    gm_control_input input;
 } gm_control_session;
 
 typedef struct gm_control_action {
@@ -463,6 +482,10 @@ typedef struct gm_control_action {
     uint8_t camera; /* The capability to return in a hello result. */
     uint8_t reserved_camera[3];
     gm_video_profile video_profile; /* A known codec means that this concerns the camera stream. */
+    uint8_t input_offered; /* Return an input capability in a hello result only if this is 1. */
+    uint8_t input; /* That capability. */
+    uint8_t input_stream; /* This concerns the input stream. */
+    uint8_t reserved_input;
 } gm_control_action;
 
 typedef struct gm_control_metrics {
@@ -715,8 +738,8 @@ typedef struct gm_input_message {
     uint32_t state;
     uint32_t code;
     uint32_t usage_page; /* 0x07 keyboard or 0x0C media keys, only for a key. */
-    int32_t total_x; /* Mouse counts since enter, rightward. */
-    int32_t total_y; /* Mouse counts since enter, downward. */
+    int32_t total_x; /* Mouse counts since accept, rightward. */
+    int32_t total_y; /* Mouse counts since accept, downward. */
     int32_t wheel_vertical; /* 120 is one notch, away from the user. */
     int32_t wheel_horizontal; /* 120 is one notch, rightward. */
     uint64_t time_us;

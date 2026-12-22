@@ -1,5 +1,6 @@
 #include <ghostmedia/gm_core.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -506,6 +507,23 @@ bool object_has_exact_keys(const JsonValue &object, std::initializer_list<std::s
     return true;
 }
 
+// The same, with keys that may also be missing.
+bool object_has_keys(const JsonValue &object, std::initializer_list<std::string_view> required,
+                     std::initializer_list<std::string_view> optional) {
+    if (object.kind != JsonKind::object) {
+        return false;
+    }
+    size_t found = 0u;
+    for (const auto &member : object.object_values) {
+        if (std::find(required.begin(), required.end(), member.first) != required.end()) {
+            ++found;
+        } else if (std::find(optional.begin(), optional.end(), member.first) == optional.end()) {
+            return false;
+        }
+    }
+    return found == required.size(); // The parser rejects repeated keys.
+}
+
 bool get_required_string(const JsonValue &object, std::string_view name, const std::string **out) {
     const JsonValue *value = find_member(object, name);
     if (value == nullptr || value->kind != JsonKind::string) {
@@ -755,8 +773,8 @@ bool is_attach_token(const std::string &token) {
     return token.size() == GM_VIDEO_TOKEN_HEX_BYTES && token.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
-bool validate_capabilities(const JsonValue &object, uint8_t *out_microphone, uint8_t *out_camera) {
-    if (!object_has_exact_keys(object, {"audio_send", "audio_receive", "microphone", "camera", "audio_profiles"})) {
+bool validate_capabilities(const JsonValue &object, uint8_t *out_microphone, uint8_t *out_camera, uint8_t *out_input) {
+    if (!object_has_keys(object, {"audio_send", "audio_receive", "microphone", "camera", "audio_profiles"}, {"input"})) {
         return false;
     }
 
@@ -775,6 +793,11 @@ bool validate_capabilities(const JsonValue &object, uint8_t *out_microphone, uin
     if (audio_send) {
         return false;
     }
+    bool input = false;
+    if (find_member(object, "input") != nullptr && !get_required_bool(object, "input", &input)) {
+        return false;
+    }
+    *out_input = input ? 1u : 0u;
     *out_camera = camera ? 1u : 0u;
     *out_microphone = microphone ? 1u : 0u;
 
@@ -863,16 +886,15 @@ gm_status validate_request(const JsonValue &root, const std::string &type, gm_co
     if (type == "session.hello") {
         const bool has_microphone = find_member(root, "microphone") != nullptr;
         const bool has_camera = find_member(root, "camera") != nullptr;
-        const bool exact =
-            has_microphone && has_camera
-                ? object_has_exact_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port", "microphone", "camera"})
-            : has_microphone
-                ? object_has_exact_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port", "microphone"})
-            : has_camera ? object_has_exact_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port", "camera"})
-                         : object_has_exact_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port"});
-        if (!exact) {
+        if (!object_has_keys(root, {"v", "id", "type", "role", "client_name", "versions", "udp_port"},
+                             {"microphone", "camera", "input"})) {
             return GM_BAD_MESSAGE;
         }
+        bool input = false;
+        if (find_member(root, "input") != nullptr && (!get_required_bool(root, "input", &input) || !input)) {
+            return GM_BAD_MESSAGE; // It is left out rather than sent as false.
+        }
+        out_info->input = input ? 1u : 0u;
         bool camera = false;
         if (has_camera && !get_required_bool(root, "camera", &camera)) {
             return GM_BAD_MESSAGE;
@@ -923,6 +945,15 @@ gm_status validate_request(const JsonValue &root, const std::string &type, gm_co
         const std::string *kind = nullptr;
         const std::string *direction = nullptr;
         const JsonValue *profile = nullptr;
+        if (get_required_string(root, "kind", &kind) && *kind == "input") {
+            if (!object_has_exact_keys(root, {"v", "id", "type", "kind"})) {
+                return GM_BAD_MESSAGE;
+            }
+            out_info->kind = GM_CONTROL_REQUEST_STREAM_OPEN;
+            out_info->mutating = 1u;
+            out_info->input_stream = 1u;
+            return GM_OK;
+        }
         if (!get_required_string(root, "kind", &kind) || !get_required_string(root, "direction", &direction) ||
             !get_required_object(root, "profile", &profile)) {
             return GM_BAD_MESSAGE;
@@ -971,14 +1002,18 @@ gm_status validate_request(const JsonValue &root, const std::string &type, gm_co
 
     if (type == "stream.start") {
         // The microphone's and the camera's start name their direction instead of a
-        // timestamp, because the Apple side owns those timelines.
+        // timestamp, because the Apple side owns those timelines. Input runs both ways.
         out_info->kind = GM_CONTROL_REQUEST_STREAM_START;
         out_info->mutating = 1u;
         if (object_has_exact_keys(root, {"v", "id", "type", "stream_id", "direction"})) {
             const std::string *direction = nullptr;
             if (!get_required_u32(root, "stream_id", 1u, std::numeric_limits<uint32_t>::max(), &out_info->stream_id) ||
-                !get_required_string(root, "direction", &direction) || *direction != "apple_to_win") {
+                !get_required_string(root, "direction", &direction) || (*direction != "apple_to_win" && *direction != "both")) {
                 return GM_BAD_MESSAGE;
+            }
+            if (*direction == "both") {
+                out_info->input_stream = 1u;
+                return GM_OK;
             }
             out_info->direction = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
             return GM_OK;
@@ -1119,7 +1154,7 @@ gm_status validate_result(const JsonValue &root, gm_control_message_info *out_in
             !get_required_string(*result, "session_id", &session_id) || !is_lower_hex_session_id(*session_id) ||
             !get_required_string(*result, "boot_id", &boot_id) || !is_lower_uuid(*boot_id) ||
             !get_required_u32(*result, "udp_port", 1u, 65535u, &udp_port) ||
-            !get_required_object(*result, "capabilities", &capabilities) || !validate_capabilities(*capabilities, &out_info->microphone, &out_info->camera) ||
+            !get_required_object(*result, "capabilities", &capabilities) || !validate_capabilities(*capabilities, &out_info->microphone, &out_info->camera, &out_info->input) ||
             !get_required_object(*result, "limits", &limits) || !validate_limits(*limits)) {
             return GM_BAD_MESSAGE;
         }

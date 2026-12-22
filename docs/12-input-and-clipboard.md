@@ -55,7 +55,7 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
 | --- | --- |
 | `enter` | New control number, edge crossed, position along that edge from 0 to 65535 |
 | `accept`, `refuse` | Answer to `enter`; a refusal has a reason |
-| `move` | Total movement in mouse counts since `enter`, never a screen position |
+| `move` | Total movement in mouse counts since `accept`, never a screen position |
 | `button`, `wheel` | Button and state, or high-resolution scrolling on both axes; each also carries the movement totals |
 | `key` | USB HID usage and state |
 | `leave` | Position along the edge; sent by either side |
@@ -92,8 +92,8 @@ offset size field
             3 middle, 4 back, 5 forward; HID usage for a key
 4      4    control: nonzero, the period of control
 8      4    sequence: rises by 1 with each message in one direction, from 1
-12     4    total_x: signed, counts rightward since enter; move, button and wheel
-16     4    total_y: signed, counts downward since enter; move, button and wheel
+12     4    total_x: signed, counts rightward since accept; move, button and wheel
+16     4    total_y: signed, counts downward since accept; move, button and wheel
 20     4    usage_page: 0x07 keyboard or 0x0C media, for a key
 24     8    alive and its reply: the sender's time in microseconds, copied by the reply;
             wheel: signed vertical (away from the user) then horizontal (rightward),
@@ -104,6 +104,16 @@ A field that a kind does not use is 0. A receiver closes the connection on an un
 kind or value, a nonzero unused field, or a sequence that does not follow. Totals wrap, so
 take the difference between two of them modulo 2^32. The client's control numbers are odd
 and the server's are even, and each side's rise.
+
+Rules for a period of control:
+
+- The totals start at 0 when the source receives `accept`. Until then the source still has
+  control, so movement before that is its own and is never sent.
+- A message with an old control number is discarded, but its sequence number counts. An
+  `enter` whose number does not rise, or has the wrong parity, closes the connection.
+- `alive` is sent only between `accept` and the end of control. The target's 1 second
+  starts when it sends `accept`, and the source's when it receives it. Running out of time
+  ends control but leaves the connection open.
 
 Refusals: 1 no permission, 2 locked, 3 busy, 4 unavailable. Reasons for leaving: 1 edge,
 2 shortcut, 3 local input, 4 permission withdrawn, 5 locked, 6 `accept` came too late,
@@ -118,9 +128,10 @@ Each computer stores which of its edges leads to which paired identity.
 - Crossing needs a push outward of 40 counts within 150 ms (tune), with no button held.
 - The whole edge maps to the whole edge of the other screen, whatever the resolutions, so
   no part of it is dead. Only an edge with no other monitor beyond it can be chosen.
-- The pointer arrives well inside the target's screen, not on its edge. It cannot cross
-  back until it has moved clear of the edge, and going back needs the same deliberate push
-  as going out (tune). The same holds on the source when control comes home.
+- The pointer arrives well inside the target's screen, not on its edge. It can cross
+  back once it is clear of the edge or 0.5 s has passed since it arrived (tune), and always
+  needs a new push of 40 counts with no button held, as going out does. The time limit is
+  for someone who changes their mind at once. The same holds when control comes home.
 - Nothing slow happens during a crossing. The clipboard in particular is never read,
   converted or sent on the thread that handles input.
 
