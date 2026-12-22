@@ -15,7 +15,11 @@ let package = Package(
         .library(name: "GhostMediaAppleCore", targets: ["GhostMediaAppleCore"]),
         .library(name: "GhostMediaAppleSecurity", targets: ["GhostMediaAppleSecurity"]),
         .library(name: "GhostMediaAppleUI", targets: ["GhostMediaAppleUI"]),
+        .library(name: "GhostMediaAudio", targets: ["GhostMediaAudio"]),
         .executable(name: "GhostMediaAppleHarness", targets: ["GhostMediaAppleHarness"]),
+        .library(name: "GhostMediaReceiver", targets: ["GhostMediaReceiver"]),
+        .executable(name: "GhostMediaReceiverTool", targets: ["GhostMediaReceiverTool"]),
+        .executable(name: "GhostMediaAudioProbe", targets: ["GhostMediaAudioProbe"]),
         .executable(name: "GhostMediaWinControlProbe", targets: ["GhostMediaWinControlProbe"]),
         .executable(name: "GhostMediaMac", targets: ["GhostMediaMac"]),
     ],
@@ -65,6 +69,34 @@ let package = Package(
             dependencies: ["GhostMediaAppleCore", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaAppleUI"
         ),
+        .target(
+            name: "GhostMediaAudioRealtime",
+            path: "AppleOutputServer/Sources/GhostMediaAudioRealtime",
+            linkerSettings: [.linkedFramework("AudioToolbox")]
+        ),
+        .target(
+            name: "GhostMediaAudio",
+            dependencies: ["GhostMediaAudioRealtime", "GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Sources/GhostMediaAudio"
+        ),
+        .target(
+            name: "GhostMediaReceiver",
+            dependencies: [
+                "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaProtocolBridge", "GhostMediaRuntime",
+            ],
+            path: "AppleOutputServer/Sources/GhostMediaReceiver"
+        ),
+        .executableTarget(
+            name: "GhostMediaReceiverTool",
+            dependencies: ["GhostMediaAppleSecurity", "GhostMediaAudio", "GhostMediaReceiver"],
+            path: "AppleOutputServer/Sources/GhostMediaReceiverTool"
+        ),
+        .executableTarget(
+            name: "GhostMediaAudioProbe",
+            dependencies: ["GhostMediaAudio"],
+            path: "AppleOutputServer/Sources/GhostMediaAudioProbe"
+        ),
         .executableTarget(
             name: "GhostMediaAppleHarness",
             dependencies: ["GhostMediaProtocolBridge", "GhostMediaAppleSecurity"],
@@ -92,6 +124,19 @@ let package = Package(
             name: "GhostMediaAppleCoreTests",
             dependencies: ["GhostMediaAppleCore"],
             path: "AppleOutputServer/Tests/GhostMediaAppleCoreTests"
+        ),
+        .testTarget(
+            name: "GhostMediaAudioTests",
+            dependencies: ["GhostMediaAudio", "GhostMediaAudioRealtime"],
+            path: "AppleOutputServer/Tests/GhostMediaAudioTests"
+        ),
+        .testTarget(
+            name: "GhostMediaReceiverTests",
+            dependencies: [
+                "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaProtocolBridge", "GhostMediaReceiver",
+            ],
+            path: "AppleOutputServer/Tests/GhostMediaReceiverTests"
         ),
         .testTarget(
             name: "GhostMediaProtocolBridgeTests",

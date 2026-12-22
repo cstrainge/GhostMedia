@@ -4,6 +4,7 @@ add_library(gm_core STATIC
     core/gm_control.cpp
     core/gm_crypto.cpp
     core/gm_core.cpp
+    core/gm_jitter.cpp
     core/gm_media.cpp
     core/gm_state.cpp)
 
@@ -39,6 +40,19 @@ if(GM_BUILD_TESTS)
     endif()
 
     add_test(NAME gm_core_tests COMMAND gm_core_tests)
+
+    add_executable(gm_jitter_tests
+        tests/gm_jitter_tests.cpp)
+
+    target_link_libraries(gm_jitter_tests PRIVATE GhostMedia::Core)
+
+    if(MSVC)
+        target_compile_options(gm_jitter_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(gm_jitter_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    add_test(NAME gm_jitter_tests COMMAND gm_jitter_tests)
 
     add_executable(gm_phase2_vectors_tests
         tests/gm_phase2_vectors_tests.cpp)

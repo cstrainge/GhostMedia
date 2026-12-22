@@ -230,7 +230,7 @@ Core Audio output.
 
 - [x] Pre-TLS Windows-to-Mac control/framing probe reaches `stream.open`.
 - [x] Loopback secure transport trace.
-- [ ] Two-host IPv4 trace.
+- [x] Two-host IPv4 trace.
 - [ ] IPv6 link-local trace with scope handling.
 - [ ] Wi-Fi loss, reorder, duplicate, and flood tests.
 - [ ] Windows-initiated path expiry and retry.
@@ -246,17 +246,17 @@ Goal: replace the discard sink with reliable audible playback.
 ### Components
 
 - [x] Swift app shell.
-- [ ] `AppleAudioOutput` adapter.
-- [ ] Output AudioUnit.
-- [ ] Preallocated PCM ring.
-- [ ] System-output-route monitor.
-- [ ] Route-change discontinuity handling.
-- [ ] Feedback worker.
+- [x] `AppleAudioOutput` adapter for macOS.
+- [x] Output AudioUnit.
+- [x] Preallocated PCM ring.
+- [x] Partial: system-output-route monitor, not yet tested with real route changes.
+- [x] Route-change discontinuity handling.
+- [x] Feedback worker.
 
 ### Shared core
 
-- [ ] Decoded PCM queue/pull API with no Core Audio types.
-- [ ] Jitter metrics.
+- [x] Decoded PCM queue/pull API with no Core Audio types.
+- [x] Jitter metrics.
 - [ ] Output-underflow reporting.
 - [ ] Output-running state reporting.
 - [ ] Route-change discontinuity interface.
@@ -268,11 +268,11 @@ Goal: replace the discard sink with reliable audible playback.
 
 ### Apple output server
 
-- [ ] Allocate rings before stream start.
-- [ ] Keep callback limited to ring read and silence fill.
-- [ ] Keep resampling, logging, Swift allocation, locks, and network work off the callback.
+- [x] Allocate rings before stream start.
+- [x] Keep callback limited to ring read and silence fill.
+- [x] Keep resampling, logging, Swift allocation, locks, and network work off the callback.
 - [ ] Observe current Apple system route only.
-- [ ] Flush and reprime on route or sample-rate change.
+- [x] Flush and reprime on route or sample-rate change.
 
 ### Exit checks
 
@@ -281,7 +281,7 @@ Goal: replace the discard sink with reliable audible playback.
 - [ ] Headset removal.
 - [ ] Forced underflow.
 - [ ] 15 ms, 30 ms, and 120 ms target latency runs.
-- [ ] Drift simulation.
+- [x] Drift simulation.
 - [ ] Sleep/wake and app restart.
 - [ ] No Apple-attached device inventory or route-selection control exposed to Windows.
 
