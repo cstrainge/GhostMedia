@@ -336,8 +336,8 @@ Apple-device behavior.
 
 ### Components
 
-- [ ] WaveRT virtual render driver.
-- [ ] INF and package.
+- [x] Partial: WaveRT virtual render driver; loads and plays under test signing.
+- [x] Partial: INF and package, test-signed only.
 - [ ] Service-SID bridge IOCTLs.
 - [ ] Fixed section and event bridge.
 - [ ] PnP and power handling.
