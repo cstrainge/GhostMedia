@@ -4,6 +4,7 @@ add_library(GhostMediaWinStreaming STATIC
     media_crypto.cpp
     packet_pacer.cpp
     stream_session.cpp
+    stream_supervisor.cpp
     tone_source.cpp)
 
 target_include_directories(GhostMediaWinStreaming PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -41,7 +42,7 @@ if(GM_BUILD_TESTS)
     endforeach()
 
     # Separate CTest entries so the timed scenarios run in parallel.
-    foreach(scenario steady stall path_loss)
+    foreach(scenario steady stall path_loss reconnect)
         add_test(NAME win_streaming_${scenario}
             COMMAND GhostMediaWinStreamingTests ${scenario})
         set_tests_properties(win_streaming_${scenario} PROPERTIES TIMEOUT 30)

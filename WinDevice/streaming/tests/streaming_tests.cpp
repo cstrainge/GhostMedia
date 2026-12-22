@@ -3,6 +3,7 @@
 
 #include "loopback_source.h"
 #include "stream_session.h"
+#include "stream_supervisor.h"
 
 #include <cstring>
 #include <iostream>
@@ -65,8 +66,9 @@ struct AudioPacket {
 
 class TestServer {
 public:
-    TestServer(const Identity &server, const Identity &client) : server_(server), client_(client) {
-        require(gm_runtime_tcp_listen_ipv4(0u, 5000u, &listener_), "listen");
+    TestServer(const Identity &server, const Identity &client, uint16_t listen_port = 0u)
+        : server_(server), client_(client) {
+        require(gm_runtime_tcp_listen_ipv4(listen_port, 5000u, &listener_), "listen");
         require(gm_runtime_tcp_local_port(listener_, &port), "listen port");
         require(gm_runtime_udp_bind_ipv4(0u, 100u, &udp_), "UDP bind");
         require(gm_runtime_udp_local_port(udp_, &udp_port_), "UDP port");
@@ -99,6 +101,8 @@ public:
 
     uint16_t port = 0u;
     std::atomic<bool> answer_challenges{true};
+    std::atomic<bool> vanish{false};  // Drops the connection at the next request.
+    std::atomic<size_t> packets{0u};
     // Read these only after finish().
     std::string failure;
     bool closed_cleanly = false;
@@ -133,6 +137,9 @@ private:
 
         while (session.state != GM_CONTROL_SESSION_STATE_CLOSED) {
             const std::vector<uint8_t> json = receive();
+            if (vanish) {
+                return;
+            }
             gm_control_action action{};
             action.struct_size = sizeof(action);
             if (path_answered_) {
@@ -261,6 +268,7 @@ private:
             }
             std::lock_guard lock(mutex_);
             audio.push_back({header.sequence, header.media_timestamp, starts.size(), payload});
+            ++packets;
             if (audio.size() % 100u == 0u) {
                 std::vector<uint8_t> feedback(GM_FEEDBACK_PAYLOAD_BYTES);
                 feedback[3] = 1u;
@@ -424,6 +432,58 @@ void test_path_loss() {
     check(server.failure.empty() && server.closed_cleanly, "the control session still closes cleanly");
 }
 
+void test_backoff() {
+    ReconnectBackoff backoff;
+    check(backoff.next(0.0) == milliseconds(0), "the first retry can be immediate");
+    check(backoff.next(0.0) == milliseconds(375), "the delay grows by at least 1.5");
+    check(backoff.next(1.0) == milliseconds(750), "the delay grows by at most 2");
+    for (int count = 0; count < 20; ++count) {
+        (void)backoff.next(1.0);
+    }
+    check(backoff.next(1.0) == milliseconds(10'000), "the delay is capped at 10 s");
+    backoff.reset();
+    check(backoff.next(1.0) == milliseconds(250), "a reset starts over");
+}
+
+bool wait_for_packets(const TestServer &server, size_t count) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (server.packets < count) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(milliseconds(10));
+    }
+    return true;
+}
+
+void test_reconnect() {
+    test_backoff();
+    const Identity server_identity;
+    const Identity client;
+    auto server = std::make_unique<TestServer>(server_identity, client);
+    const uint16_t port = server->port;
+    StreamSupervisor supervisor(make_config(*server, server_identity, client), log_line);
+    ToneSource tone;
+    std::atomic<bool> stop{false};
+    std::thread runner([&] { supervisor.run(tone, stop); });
+
+    check(wait_for_packets(*server, 100u), "audio flows on the first connection");
+    server->vanish = true;
+    server.reset();
+    std::this_thread::sleep_for(milliseconds(500));  // Long enough for some retries to fail.
+    server = std::make_unique<TestServer>(server_identity, client, port);
+    check(wait_for_packets(*server, 100u), "audio flows again once the server is back");
+
+    stop = true;
+    runner.join();
+    server->finish();
+    check(server->failure.empty() && server->closed_cleanly, "stopping closes the new session cleanly");
+    check(supervisor.sessions() == 2u, "one session is opened per connection");
+    check(supervisor.stats().packets_sent >= 200u, "statistics cover both sessions");
+    check(server->starts.size() == 1u && !server->audio.empty(), "the new session starts its own stream");
+    check_audio(*server);
+}
+
 // Manual check: streams this PC's real audio through the whole sender for 25 s.
 void test_system() {
     const Identity server_identity;
@@ -462,10 +522,12 @@ int main(int argument_count, char **arguments) {
             test_stall();
         } else if (scenario == "path_loss") {
             test_path_loss();
+        } else if (scenario == "reconnect") {
+            test_reconnect();
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|system\n";
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|reconnect|system\n";
             return 2;
         }
     } catch (const std::exception &error) {

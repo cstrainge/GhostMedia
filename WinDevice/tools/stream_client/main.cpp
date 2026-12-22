@@ -1,7 +1,7 @@
 // Streams a test tone or this PC's audio to an Apple output server until Ctrl+C.
 
 #include "loopback_source.h"
-#include "stream_session.h"
+#include "stream_supervisor.h"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -10,6 +10,7 @@
 #include <charconv>
 #include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -17,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace {
 using namespace ghostmedia::win;
@@ -55,8 +57,8 @@ private:
 // Prints what changed each second, so a problem can be placed in time.
 class Monitor {
 public:
-    Monitor(const StreamSession &session, const LoopbackSource *capture)
-        : thread_([this, &session, capture] { run(session, capture); }) {}
+    Monitor(std::function<StreamStats()> stats, const LoopbackSource *capture)
+        : thread_([this, stats = std::move(stats), capture] { run(stats, capture); }) {}
     ~Monitor() {
         {
             const std::lock_guard lock(mutex_);
@@ -67,12 +69,12 @@ public:
     }
 
 private:
-    void run(const StreamSession &session, const LoopbackSource *capture) {
-        StreamStats sent = session.stats();
+    void run(const std::function<StreamStats()> &stats, const LoopbackSource *capture) {
+        StreamStats sent = stats();
         CaptureStats captured = capture == nullptr ? CaptureStats{} : capture->stats();
         std::unique_lock lock(mutex_);
         for (int second = 1; !wake_.wait_for(lock, std::chrono::seconds(1), [&] { return done_; }); ++second) {
-            const StreamStats now = session.stats();
+            const StreamStats now = stats();
             std::string line = std::to_string(second) + " s: sent " + std::to_string(now.packets_sent - sent.packets_sent) +
                                ", skipped " + std::to_string(now.packets_skipped - sent.packets_skipped);
             sent = now;
@@ -108,6 +110,7 @@ void print_usage() {
     std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> --phase3-test\n"
                  "           [--source tone|system] [--seconds <1..1700>] [--udp-port <1..65535>]\n"
                  "           [--playout-target-ms <15..120>] [--volume <0..100>] [--monitor]\n"
+                 "Without --seconds it runs until Ctrl+C and reconnects whenever the stream ends.\n"
                  "--volume scales the samples that are sent, in percent.\n"
                  "--monitor prints a line of statistics every second.\n"
                  "--playout-target-ms sets the receiver's buffer; larger rides out more network delay.\n"
@@ -187,8 +190,8 @@ int main(int argument_count, char **arguments) {
     }
 
     int exit_code = 0;
-    std::unique_ptr<StreamSession> session;
     std::unique_ptr<LoopbackSource> system;
+    StreamStats stats;
     const auto log = [](const std::string &message) { std::cout << (message + '\n') << std::flush; };
     try {
         const Identity client = make_identity(kPhase3WindowsPrivateKey);
@@ -205,21 +208,37 @@ int main(int argument_count, char **arguments) {
         if (system_audio) {
             system = std::make_unique<LoopbackSource>(log);
         }
-        session = std::make_unique<StreamSession>(config, log);
-        session->connect();
-        log(std::string("streaming ") + (system_audio ? "system audio" : "a 440 Hz tone") +
-            "; press Ctrl+C to stop");
         ToneSource tone;
         QuieterSource source(system_audio ? static_cast<AudioSource &>(*system) : tone, volume_percent);
-        const std::unique_ptr<Monitor> statistics =
-            monitor ? std::make_unique<Monitor>(*session, system.get()) : nullptr;
-        session->run(source, stop_requested, duration);
+        const std::string started = std::string("streaming ") + (system_audio ? "system audio" : "a 440 Hz tone") +
+                                    "; press Ctrl+C to stop";
+        const auto stream = [&](const auto &streamer, const auto &run) {
+            const auto read = [&streamer] { return streamer.stats(); };
+            try {
+                const std::unique_ptr<Monitor> statistics =
+                    monitor ? std::make_unique<Monitor>(read, system.get()) : nullptr;
+                run();
+            } catch (...) {
+                stats = read();
+                throw;
+            }
+            stats = read();
+        };
+        if (duration.count() > 0) {
+            StreamSession session(config, log);
+            session.connect();
+            log(started);
+            stream(session, [&] { session.run(source, stop_requested, duration); });
+        } else {
+            StreamSupervisor supervisor(config, log);
+            log(started);
+            stream(supervisor, [&] { supervisor.run(source, stop_requested); });
+        }
     } catch (const std::exception &error) {
         std::cerr << "error: " << error.what() << '\n';
         exit_code = 1;
     }
-    if (session) {
-        const StreamStats stats = session->stats();
+    if (stats.packets_sent != 0u) {
         std::cout << "packets sent: " << stats.packets_sent << ", skipped as stale: " << stats.packets_skipped
                   << ", failed sends: " << stats.send_failures << ", restarts: " << stats.restarts << '\n'
                   << "path checks answered: " << stats.paths_validated

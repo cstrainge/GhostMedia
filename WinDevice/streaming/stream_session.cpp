@@ -20,7 +20,9 @@ namespace {
 using Clock = PacketPacer::Clock;
 using std::chrono::milliseconds;
 
-constexpr uint32_t kIoTimeoutMs = 5000u;
+// The server can take 6 s to notice that an earlier connection died, and only then
+// answers the handshake.
+constexpr uint32_t kIoTimeoutMs = 10'000u;
 constexpr uint32_t kUdpPollMs = 200u;
 constexpr auto kPacketInterval = milliseconds(5);
 constexpr auto kSendFreshness = milliseconds(GM_SEND_FRESHNESS_MS);
