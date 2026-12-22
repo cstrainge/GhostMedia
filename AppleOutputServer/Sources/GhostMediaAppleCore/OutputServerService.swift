@@ -112,7 +112,7 @@ public struct OutputServerSnapshot: Equatable, Sendable {
     public var statusText: String {
         switch state {
         case .stopped: "Not running"
-        case .needsPairing: "Not paired"
+        case .needsPairing: "Not paired with a client"
         case .listening(connectionLost: true): "Connection lost"
         case .listening(connectionLost: false): isPaused ? "Audio paused" : "Ready to receive"
         case .connected(let client): "Connected to \(client)"

@@ -21,7 +21,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private var server: ReceiverServer?
     private var generation = 0
     private var state = OutputServerState.stopped
-    private var clientLabel = "Windows PC"
+    private var clientLabel = "Windows client"
     private var continuations: [UUID: AsyncStream<OutputServerSnapshot>.Continuation] = [:]
 
     /// `configuration` is evaluated at each start, off the main thread. Nil means that no

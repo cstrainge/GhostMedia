@@ -2,25 +2,25 @@ import AppKit
 import GhostMediaAppleCore
 import SwiftUI
 
-/// Shows this Mac's ID, and approves or forgets the one paired Windows PC.
+/// Shows this server's ID, and approves or forgets its one paired client.
 struct PairingView: View {
     let model: OutputServerModel
 
     @State private var enteredID = ""
-    @State private var label = "Windows PC"
+    @State private var label = "Windows client"
     @State private var candidate: String?
     @State private var isConfirmingForget = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let pairing = model.pairing {
-                idBlock("This Mac's ID", pairing.localPeerID, canCopy: true)
+                idBlock("This server's ID", pairing.localPeerID, canCopy: true)
                 Divider()
                 if let name = pairing.pairedLabel, let peerID = pairing.pairedPeerID {
                     idBlock("Paired with \(name)", peerID, canCopy: false)
-                    if let microphone = model.snapshot.microphone { microphoneControls(microphone, name) }
-                    if let camera = model.snapshot.camera { cameraControls(camera, name) }
-                    Button("Forget This PC…", role: .destructive) { isConfirmingForget = true }
+                    if let microphone = model.snapshot.microphone { microphoneControls(microphone) }
+                    if let camera = model.snapshot.camera { cameraControls(camera) }
+                    Button("Forget This Client…", role: .destructive) { isConfirmingForget = true }
                 } else {
                     entry
                 }
@@ -32,20 +32,20 @@ struct PairingView: View {
         .sheet(item: Binding(
             get: { candidate.map(Candidate.init) }, set: { candidate = $0?.id }
         )) { approval($0.id) }
-        .confirmationDialog("Forget this PC?", isPresented: $isConfirmingForget) {
+        .confirmationDialog("Forget this client?", isPresented: $isConfirmingForget) {
             Button("Forget", role: .destructive) { Task { await model.forgetClient() } }
         } message: {
             Text("Its audio stops now, and it can't connect again until you pair it again.")
         }
     }
 
-    private func microphoneControls(_ microphone: MicrophoneStatus, _ name: String) -> some View {
+    private func microphoneControls(_ microphone: MicrophoneStatus) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Let \(name) use this Mac's microphone", isOn: Binding(
+            Toggle("Let this client use this Mac's microphone", isOn: Binding(
                 get: { microphone.isAllowed },
                 set: { isAllowed in Task { await model.setMicrophoneAllowed(isAllowed) } }
             ))
-            Text("Your Mac listens only while an app on \(name) is recording. You choose this "
+            Text("Your Mac listens only while an app on the client is recording. You choose this "
                 + "once, and can turn it off at any time.")
                 .font(.callout).foregroundStyle(.secondary)
             if microphone.isAllowed {
@@ -62,13 +62,13 @@ struct PairingView: View {
         }
     }
 
-    private func cameraControls(_ camera: CameraStatus, _ name: String) -> some View {
+    private func cameraControls(_ camera: CameraStatus) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Let \(name) use this Mac's camera", isOn: Binding(
+            Toggle("Let this client use this Mac's camera", isOn: Binding(
                 get: { camera.isAllowed },
                 set: { isAllowed in Task { await model.setCameraAllowed(isAllowed) } }
             ))
-            Text("Your Mac's camera is on only while an app on \(name) is using it. You choose "
+            Text("Your Mac's camera is on only while an app on the client is using it. You choose "
                 + "this once, and can turn it off at any time.")
                 .font(.callout).foregroundStyle(.secondary)
             if camera.isAllowed {
@@ -92,10 +92,10 @@ struct PairingView: View {
 
     private var entry: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Pair your Windows PC").font(.headline)
-            Text("Paste the ID that GhostMedia shows on your PC, then enter this Mac's ID there.")
+            Text("Pair with a client").font(.headline)
+            Text("Paste the ID that GhostMedia shows on the client, then enter this server's ID there.")
                 .foregroundStyle(.secondary)
-            TextField("PC's ID", text: $enteredID, axis: .vertical).font(.body.monospaced())
+            TextField("Client's ID", text: $enteredID, axis: .vertical).font(.body.monospaced())
             TextField("Name", text: $label)
             Button("Review…") { Task { candidate = await model.checkPeerID(enteredID) } }
                 .disabled(enteredID.isEmpty)
@@ -104,7 +104,7 @@ struct PairingView: View {
 
     private func approval(_ peerID: String) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Does this match the ID on your PC?").font(.title2.bold())
+            Text("Does this match the ID on the client?").font(.title2.bold())
             Text(groupedPeerID(peerID)).font(.title3.monospaced()).textSelection(.enabled)
             Text("Compare every character. \(label) will be able to connect and play its "
                 + "sound on this Mac. It gets no access to your microphone or camera.")

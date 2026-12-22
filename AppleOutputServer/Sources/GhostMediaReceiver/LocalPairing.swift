@@ -53,7 +53,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         camera?.setPermitted(false)
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
-            spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows PC" : name
+            spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows client" : name
         )
     }
 

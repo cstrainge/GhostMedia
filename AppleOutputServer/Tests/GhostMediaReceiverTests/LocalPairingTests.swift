@@ -31,7 +31,7 @@ func nothingIsAcceptedUntilAClientIsApproved() async throws {
     let relaunched = LocalPairing(store: store)
     let configuration = try #require(try relaunched.receiverConfiguration())
     #expect(configuration.clientSPKIDigest == client.spkiDigest)
-    #expect(configuration.clientLabel == "Windows PC")
+    #expect(configuration.clientLabel == "Windows client")
     #expect(try await relaunched.status().localPeerID == own)
 
     try await pairing.forget()
