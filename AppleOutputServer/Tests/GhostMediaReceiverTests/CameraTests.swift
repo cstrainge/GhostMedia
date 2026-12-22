@@ -235,6 +235,7 @@ func aSlowNetworkSkipsPicturesInsteadOfQueueingThem() throws {
         Thread.sleep(forTimeInterval: 0.005)
     }
     let stuckUntil = hostMicroseconds()
+    #expect(sender.statistics == .init(sentFrames: 0, skippedPictures: 29, sentBytes: 0))
     for _ in 0..<2 { network.gate.signal() }
     #expect(eventually { network.frames.count == 2 })
     sender.submit(try blackPicture(.hd720), time: hostMicroseconds())

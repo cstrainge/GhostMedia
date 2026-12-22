@@ -49,6 +49,8 @@ public final class LiveCamera: @unchecked Sendable {
             )
         }
     }
+    /// Totals for the current video connection. Nil when there is none.
+    var statistics: VideoSender.Statistics? { lock.withLock { sender }?.statistics }
     public var isPermitted: Bool { lock.withLock { permitted } }
     /// How many times permission has changed from refused to allowed.
     var grantCount: Int { lock.withLock { grants } }
