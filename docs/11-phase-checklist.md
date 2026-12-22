@@ -236,7 +236,7 @@ Core Audio output.
 - [ ] Windows-initiated path expiry and retry.
 - [x] Sender-initiated rekey.
 - [ ] Service restart and receiver loss tests.
-- [ ] Simulated 30-minute epoch rollover.
+- [x] 30-minute epoch rollover, run live at the normal 28-minute interval.
 - [ ] Local stop, revoke, and headless-mode checks.
 
 ## Phase 4 - Apple platform-audio output server
