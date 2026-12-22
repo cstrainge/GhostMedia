@@ -477,7 +477,8 @@ permission. This was started at the owner's request before the Phase 6 exit chec
   114 s, 22,744 packets arrived and 6 late ones (30 ms) were concealed. The peak level
   matched on both machines (-5.9 dBFS).
 - [x] The microphone closes when the recording stops on Windows.
-- [ ] Mute and unmute during a recording.
+- [x] Mute and unmute during a recording, three times over two recordings. The PC received
+  no microphone packets while muted, and the same stream carried on afterwards.
 - [ ] Permission withdrawn during a recording.
 - [x] Echo removal with music playing, at speaker volume 54 on the Mac's built-in speakers.
   The owner heard no music in a 14 s recording. The PC-side peak was about -54 dBFS for 3 s
