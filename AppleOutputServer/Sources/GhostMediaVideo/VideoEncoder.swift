@@ -38,15 +38,16 @@ public final class VideoEncoder: @unchecked Sendable {
     static let keyframeIntervalSeconds = 10
 
     private let profile: VideoProfile
-    private let onFrame: @Sendable (EncodedVideoFrame) -> Void
+    private let onFrame: @Sendable (EncodedVideoFrame?) -> Void
     private let session: VTCompressionSession
     private let scaler: VTPixelTransferSession
     private let lock = NSLock()
     private var needsKeyframe = true  // Guarded by lock.
 
-    /// `onFrame` runs on a VideoToolbox thread, in capture order.
+    /// `onFrame` runs on a VideoToolbox thread, in capture order, once for each picture. It
+    /// gets nil for a picture that produced no frame.
     public init(
-        profile: VideoProfile, onFrame: @escaping @Sendable (EncodedVideoFrame) -> Void
+        profile: VideoProfile, onFrame: @escaping @Sendable (EncodedVideoFrame?) -> Void
     ) throws {
         self.profile = profile
         self.onFrame = onFrame
@@ -122,8 +123,8 @@ public final class VideoEncoder: @unchecked Sendable {
             frameProperties: isKeyframe
                 ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
             infoFlagsOut: nil
-        ) { [weak self] status, _, sample in
-            self?.finish(status, sample, captureMicroseconds)
+        ) { [weak self] status, info, sample in
+            self?.finish(status, info, sample, captureMicroseconds)
         }
         if status != noErr { requestKeyframe() }
         try check("encode", status)
@@ -152,10 +153,15 @@ public final class VideoEncoder: @unchecked Sendable {
         return fitted!
     }
 
-    private func finish(_ status: OSStatus, _ sample: CMSampleBuffer?, _ time: UInt64) {
+    private func finish(
+        _ status: OSStatus, _ info: VTEncodeInfoFlags, _ sample: CMSampleBuffer?, _ time: UInt64
+    ) {
+        // Skipped to keep the bit rate, so no later picture refers to it.
+        if status == noErr, info.contains(.frameDropped) { return onFrame(nil) }
         guard status == noErr, let sample, let frame = Self.annexB(sample, time),
               frame.annexB.count <= Self.maximumFrameBytes else {
-            return requestKeyframe()  // Later pictures may refer to this one.
+            requestKeyframe()  // Later pictures may refer to this one.
+            return onFrame(nil)
         }
         onFrame(frame)
     }

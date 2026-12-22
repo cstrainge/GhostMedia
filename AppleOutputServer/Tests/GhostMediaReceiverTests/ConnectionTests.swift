@@ -7,79 +7,6 @@ import Testing
 
 @testable import GhostMediaReceiver
 
-private final class NoOutput: PlayoutSink {
-    let route: AudioOutputRoute? = nil
-    let bufferedFrames = 0
-    let underflowEvents: UInt64 = 0
-    func write(_ samples: UnsafeBufferPointer<Float>, epoch: UInt64) -> AudioWriteResult { .staleRoute }
-    func beginPlayout(epoch: UInt64) -> Bool { false }
-}
-
-private final class ClientIdentity: @unchecked Sendable {
-    let pointer: OpaquePointer
-    let digest: Data
-    init() throws {
-        var pointer: OpaquePointer?
-        try requireRuntime(gm_runtime_identity_generate(&pointer), "generate")
-        let identity = pointer!
-        self.pointer = identity
-        var digest = [UInt8](repeating: 0, count: 32)
-        try digest.withUnsafeMutableBufferPointer {
-            try requireRuntime(gm_runtime_identity_spki_sha256(
-                identity, gm_mut_bytes(data: $0.baseAddress, size: 32)
-            ), "digest")
-        }
-        self.digest = Data(digest)
-    }
-    deinit { gm_runtime_identity_destroy(pointer) }
-}
-
-/// The Windows end of a connection, on loopback.
-private final class Client {
-    private var socket: OpaquePointer?
-    private var tls: OpaquePointer?
-    private var decoder = ControlFrameDecoder()
-
-    init(port: UInt16, identity: ClientIdentity, server: Data) throws {
-        try requireRuntime(gm_runtime_tcp_connect("127.0.0.1", port, 5_000, &socket), "connect")
-        var expected = [UInt8](server)
-        try requireRuntime(expected.withUnsafeMutableBufferPointer {
-            gm_runtime_tls_client_create(
-                socket, identity.pointer, gm_bytes(data: $0.baseAddress, size: 32), &tls
-            )
-        }, "TLS")
-        try requireRuntime(gm_runtime_tls_handshake(tls), "handshake")
-    }
-    deinit {
-        gm_runtime_tls_session_destroy(tls)
-        gm_runtime_tcp_socket_destroy(socket)
-    }
-    func send(_ data: Data) throws {
-        var bytes = [UInt8](data)
-        try requireRuntime(bytes.withUnsafeMutableBufferPointer {
-            gm_runtime_tls_send_all(tls, gm_bytes(data: $0.baseAddress, size: $0.count))
-        }, "send")
-    }
-    func request(_ json: String) throws { try send(ProtocolCore.encodeControlFrame(json)) }
-    func hello() throws {
-        try request(#"{"v":1,"id":1,"type":"session.hello","role":"win-client","client_name":"PC","versions":[1],"udp_port":49152}"#)
-    }
-    func ping(id: Int) throws { try request(#"{"v":1,"id":\#(id),"type":"ping","token":"abc"}"#) }
-    func reply() throws -> ControlMessageKind {
-        var bytes = [UInt8](repeating: 0, count: 4_096)
-        while true {
-            if let payload = try decoder.nextPayload() {
-                return try ProtocolCore.parseControlMessage(payload).kind
-            }
-            var count = 0
-            try requireRuntime(bytes.withUnsafeMutableBufferPointer {
-                gm_runtime_tls_receive(tls, gm_mut_bytes(data: $0.baseAddress, size: $0.count), &count)
-            }, "receive")
-            decoder.append(Data(bytes.prefix(count)))
-        }
-    }
-}
-
 private final class Log: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String] = []
@@ -99,15 +26,15 @@ func otherConnectionsDoNotDisturbASession() throws {
         configuration: ReceiverConfiguration(
             identity: identity, clientSPKIDigest: windows.digest, tcpPort: 0, udpPort: 0
         ),
-        sink: NoOutput(), microphone: nil,
+        sink: SilentOutput(), microphone: nil, camera: nil,
         onEvent: { if case .connected = $0 { log.add("session") } },
         onVideo: { log.add("video " + String(decoding: $0.received, as: UTF8.self)) }
     )
     let port = try server.tcpPort()
     Thread { while !server.isCancelled { try? server.serveOne(waitingUpTo: .seconds(5)) } }.start()
     defer { server.cancel() }
-    func connect(_ key: ClientIdentity) throws -> Client {
-        try Client(port: port, identity: key, server: identity.spkiDigest)
+    func connect(_ key: ClientIdentity) throws -> TLSClient {
+        try TLSClient(port: port, identity: key, server: identity.spkiDigest)
     }
 
     let first = try connect(windows)

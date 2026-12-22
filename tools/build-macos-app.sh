@@ -39,6 +39,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Apps on your paired PC can record from this Mac's microphone, only after you allow it in GhostMedia.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Apps on your paired PC can use this Mac's camera, only after you allow it in GhostMedia.</string>
+    <key>NSCameraUseContinuityCameraDeviceType</key><true/>
     <key>NSBonjourServices</key>
     <array>
         <string>_ghostmedia._tcp</string>

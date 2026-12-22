@@ -2,6 +2,7 @@ import Foundation
 import GhostMediaAppleSecurity
 import GhostMediaAudio
 import GhostMediaProtocolBridge
+import GhostMediaVideo
 
 public struct ReceiverConfiguration: Sendable {
     public var identity: AppleOutputIdentity
@@ -46,6 +47,7 @@ public final class ReceiverServer: @unchecked Sendable {
     private let configuration: ReceiverConfiguration
     private let sink: any PlayoutSink
     private let microphone: (any MicrophoneSource)?
+    private let camera: LiveCamera?
     private let onEvent: @Sendable (ReceiverEvent) -> Void
     private let listener: TCPSocket
     private let acceptor: ConnectionAcceptor
@@ -56,17 +58,19 @@ public final class ReceiverServer: @unchecked Sendable {
     private var lastMetrics = ReceiverMetrics()  // Guarded by lock.
     private var cancelled = false  // Guarded by lock.
 
-    /// Binds both sockets. A nil `microphone` means that this host does not support one.
+    /// Binds both sockets. A nil `microphone` or `camera` means that this host does
+    /// not support one.
     /// `onEvent` runs on the thread that calls `serveOne`.
     public convenience init(
         configuration: ReceiverConfiguration,
         sink: any PlayoutSink,
         microphone: (any MicrophoneSource)? = nil,
+        camera: LiveCamera? = nil,
         onEvent: @escaping @Sendable (ReceiverEvent) -> Void = { _ in }
     ) throws {
         try self.init(
-            configuration: configuration, sink: sink, microphone: microphone, onEvent: onEvent,
-            onVideo: { _ in }
+            configuration: configuration, sink: sink, microphone: microphone, camera: camera,
+            onEvent: onEvent, onVideo: { [weak camera] in camera?.attach($0) }
         )
     }
 
@@ -74,12 +78,14 @@ public final class ReceiverServer: @unchecked Sendable {
         configuration: ReceiverConfiguration,
         sink: any PlayoutSink,
         microphone: (any MicrophoneSource)?,
+        camera: LiveCamera?,
         onEvent: @escaping @Sendable (ReceiverEvent) -> Void,
         onVideo: @escaping @Sendable (SecureConnection) -> Void
     ) throws {
         self.configuration = configuration
         self.sink = sink
         self.microphone = microphone
+        self.camera = camera
         self.onEvent = onEvent
         _ = try ProtocolCore.version()
         listener = try TCPSocket.listen(
@@ -115,6 +121,7 @@ public final class ReceiverServer: @unchecked Sendable {
         }
         acceptor.cancel()
         microphone?.stop()
+        camera?.stop()
     }
 
     /// Waits for one connection and blocks until it closes. Returns normally only if
@@ -136,7 +143,8 @@ public final class ReceiverServer: @unchecked Sendable {
         let serverID = configuration.identity.serverID.uuidString.lowercased()
         var control = try ControlSession(configuration: ControlSessionConfiguration(
             serverID: serverID, bootID: bootID, sessionID: sessionText,
-            appleUDPPort: UInt32(udpPort), microphoneSupported: microphone != nil
+            appleUDPPort: UInt32(udpPort), microphoneSupported: microphone != nil,
+            cameraSupported: camera != nil
         ))
         var decoder = ControlFrameDecoder()
         decoder.append(connection.received)
@@ -148,9 +156,13 @@ public final class ReceiverServer: @unchecked Sendable {
         var microphoneRekeyedEpoch: UInt32?
         var isMicrophoneStarted = false
         var microphoneNotices: MicrophoneNotices?  // Nil until the client negotiates it.
+        var cameraID: UInt32 = 0  // Zero while no stream is open.
+        var isCameraStarted = false
+        var cameraNotices: MicrophoneNotices?  // The same rules apply.
 
         defer {
             microphone?.stop()
+            camera?.stop()
             let ending = lock.withLock { worker }
             ending?.shutDown()
             lock.withLock {
@@ -199,7 +211,25 @@ public final class ReceiverServer: @unchecked Sendable {
                     }
                 }
             }
+            if let camera, let notices = cameraNotices?.next(
+                isStarted: isCameraStarted, isRunning: camera.isRunning,
+                isPermitted: camera.isPermitted, grantCount: camera.grantCount
+            ) {
+                for notice in notices {
+                    switch notice {
+                    case .stopped(let reason):
+                        isCameraStarted = false
+                        try send(tls, [
+                            "v": 1, "type": "event.stream.stopped",
+                            "stream_id": Int(cameraID), "reason": reason,
+                        ])
+                    case .permitted:
+                        try send(tls, ["v": 1, "type": "event.camera.permitted"])
+                    }
+                }
+            }
             // Read for every request, so a change applies to the next open or start.
+            try control.setCameraPermitted(camera?.isPermitted ?? false)
             try control.setMicrophonePermitted(microphone?.isPermitted ?? false)
 
             let now = DispatchTime.now().uptimeNanoseconds
@@ -211,6 +241,56 @@ public final class ReceiverServer: @unchecked Sendable {
                 continue
             } catch ProtocolCoreError.callFailed(_, status: "GM_UNAUTHORIZED") {
                 try sendError(tls, id: id, code: "FORBIDDEN")
+                continue
+            }
+
+            if let size = action.cameraSize, let camera {
+                let stream = Int(action.streamID)
+                switch action.kind {
+                case .streamOpenResult:
+                    cameraID = action.streamID
+                    try sendResult(tls, id: id, [
+                        "stream_id": stream,
+                        "profile": [
+                            "codec": "h264", "width": size.width, "height": size.height,
+                            "frames_per_second": size.framesPerSecond,
+                        ],
+                    ])
+                case .streamStartResult:
+                    let token: Data
+                    do {
+                        token = try camera.start(
+                            sessionID: Data(sessionID), streamID: action.streamID,
+                            profile: size.height > 720 ? .hd1080 : .hd720
+                        )
+                    } catch {
+                        isCameraStarted = false
+                        camera.stop()
+                        try sendError(tls, id: id, code: "DEVICE_UNAVAILABLE")
+                        continue
+                    }
+                    isCameraStarted = true
+                    try sendResult(tls, id: id, [
+                        "state": "started",
+                        "attach_token": token.map { String(format: "%02x", $0) }.joined(),
+                    ])
+                case .cameraKeyframeResult:
+                    camera.requestKeyframe()
+                    try sendResult(tls, id: id, ["stream_id": stream, "state": "requested"])
+                case .streamStopResult, .streamCloseResult:
+                    let isClose = action.kind == .streamCloseResult
+                    // A repeated close can arrive after a new stream has opened.
+                    if action.streamID == cameraID {
+                        camera.stop()
+                        isCameraStarted = false
+                        if isClose { cameraID = 0 }
+                    }
+                    try sendResult(tls, id: id, [
+                        "stream_id": stream, "state": isClose ? "closed" : "stopped",
+                    ])
+                default:
+                    throw ReceiverError.unexpectedRequest(message.type)
+                }
                 continue
             }
 
@@ -297,6 +377,9 @@ public final class ReceiverServer: @unchecked Sendable {
                 if action.microphoneCapability, let microphone {
                     microphoneNotices = MicrophoneNotices(grantCount: microphone.grantCount)
                 }
+                if action.cameraCapability, let camera {
+                    cameraNotices = MicrophoneNotices(grantCount: camera.grantCount)
+                }
                 onEvent(.identified(
                     clientName: configuration.clientLabel ?? message.clientName ?? ""
                 ))
@@ -305,7 +388,8 @@ public final class ReceiverServer: @unchecked Sendable {
                     "session_id": sessionText, "boot_id": bootID, "udp_port": Int(udpPort),
                     "capabilities": [
                         "audio_send": false, "audio_receive": true,
-                        "microphone": action.microphoneCapability, "camera": false,
+                        "microphone": action.microphoneCapability,
+                        "camera": action.cameraCapability,
                         "audio_profiles": [Self.pcmProfile],
                     ],
                     "limits": [
@@ -377,7 +461,7 @@ public final class ReceiverServer: @unchecked Sendable {
                 try? sendResult(tls, id: id, ["state": "closed"])
                 onEvent(.closed)
                 return
-            case .pathValidated, .errorResult, .errorClose, .unknown:
+            case .cameraKeyframeResult, .pathValidated, .errorResult, .errorClose, .unknown:
                 throw ReceiverError.unexpectedRequest(message.type)
             }
         }

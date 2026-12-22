@@ -1,6 +1,7 @@
 import Foundation
 import GhostMediaAppleSecurity
 import GhostMediaProtocolBridge
+import GhostMediaRuntime
 
 /// A connection from the paired client, after the pinned TLS handshake. Use it from one
 /// thread at a time.
@@ -26,6 +27,18 @@ final class SecureConnection: @unchecked Sendable {
 
     /// The TLS session borrows the socket, so it must go first.
     deinit { session = nil }
+
+    /// Returns the client's next bytes, including any that already arrived.
+    func read(count: Int) throws -> Data {
+        while received.count < count { try receive() }
+        defer { received = Data(received.dropFirst(count)) }
+        return Data(received.prefix(count))
+    }
+
+    /// Lets the socket hold about 100 ms of video.
+    func setLowLatency() throws {
+        try requireRuntime(gm_runtime_tcp_set_low_latency(socket.pointer, 65_536), "low latency")
+    }
 
     fileprivate func receive() throws {
         var bytes = [UInt8](repeating: 0, count: 4_096)

@@ -18,6 +18,8 @@ Pause Audio / Start Audio
 <microphone status>
 Mute Microphone / Unmute Microphone
 
+<camera status>
+
 Show Details
 Quit
 ```
@@ -33,6 +35,9 @@ Connection status is a concise, human-readable line, such as:
 `Pause Audio` suppresses audible output while preserving the active
 connection/session when the protocol permits it. It changes to `Start Audio`
 while audio is paused.
+
+The camera line shows only while the owner allows the camera. The app window has the
+permission and, with more than one camera, the choice between them.
 
 While the microphone is live, macOS shows its own indicator, so the GhostMedia icon does not
 change. The menu and window still show the microphone's status. `Mute Microphone`

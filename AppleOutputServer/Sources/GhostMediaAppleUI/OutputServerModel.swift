@@ -66,6 +66,12 @@ public final class OutputServerModel {
         await reportingErrors { try await $0.setMicrophoneAllowed(isAllowed) }
     }
 
+    func setCameraAllowed(_ isAllowed: Bool) async {
+        await reportingErrors { try await $0.setCameraAllowed(isAllowed) }
+    }
+
+    func selectCamera(id: String) { service?.selectCamera(id: id) }
+
     private func restart() async {
         await service?.stop()
         await loadPairing()

@@ -506,3 +506,18 @@ Known limits:
   setting allows. The owner noticed no change in the music.
 - Music dips for about 0.6 s when a recording starts and 0.35 s when it stops, which is the
   fade that hides the restarts.
+
+## Camera - Mac to Windows
+
+Specified in `02-discovery-and-security.md` section 4, `03-control-protocol.md` section 4.7
+and `04-media-protocol.md` section 6.
+
+- [x] Second TLS connection during a session, without disturbing it (loopback).
+- [x] H.264 encoder at 720p and 1080p; its output decodes from the bytes alone.
+- [x] Single-use attach token, permission, withdrawal, camera failure, keyframe requests and a
+  slow network, over real TLS on loopback with a fake camera.
+- [x] Camera permission separate from the microphone's, off by default and remembered.
+- [ ] A real camera, including how long it takes to open and switching between two.
+- [ ] Live picture in a Windows app, and its delay.
+- [ ] Late audio packets compared with the camera on and off.
+- [ ] Unplugging, sleep and Wi-Fi loss while the camera is live.

@@ -9,7 +9,7 @@ import VideoToolbox
 private final class Frames: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [EncodedVideoFrame] = []
-    func add(_ frame: EncodedVideoFrame) { lock.withLock { values.append(frame) } }
+    func add(_ frame: EncodedVideoFrame?) { lock.withLock { frame.map { values.append($0) } } }
     var all: [EncodedVideoFrame] { lock.withLock { values } }
 }
 

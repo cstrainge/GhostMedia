@@ -13,6 +13,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private let output: AppleAudioOutput
     private let sink: PausableSink
     private let microphone: LiveMicrophone?
+    private let camera: LiveCamera?
     @MainActor private lazy var advertisement = OutputServerAdvertisement()
     private let lock = NSLock()
 
@@ -27,9 +28,11 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     /// client is paired yet.
     public init(
         microphone: LiveMicrophone? = nil,
+        camera: LiveCamera? = nil,
         configuration: @escaping @Sendable () throws -> ReceiverConfiguration?
     ) throws {
         self.microphone = microphone
+        self.camera = camera
         self.configuration = configuration
         output = try AppleAudioOutput()
         sink = PausableSink(output)
@@ -46,6 +49,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
             self?.publish()
             logTotals("changed, live: \(self?.microphone?.isRunning ?? false)")
         }
+        camera?.observe { [weak self] in self?.publish() }
         microphone?.observeDeviceChange { [output] isChanging in
             output.setQuiet(isChanging)
             logTotals(isChanging ? "device changing" : "device settled")
@@ -96,7 +100,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
             do {
                 return try ReceiverServer(
                     configuration: configuration, sink: sink, microphone: microphone,
-                    onEvent: { [weak self] in self?.handle($0, generation: generation) }
+                    camera: camera, onEvent: { [weak self] in self?.handle($0, generation: generation) }
                 )
             } catch {
                 guard ContinuousClock.now < deadline else { throw error }
@@ -139,6 +143,8 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     }
 
     public func setMicrophoneMuted(_ isMuted: Bool) { microphone?.setMuted(isMuted) }
+
+    public func selectCamera(id: String) { camera?.select(cameraID: id) }
 
     public func snapshots() -> AsyncStream<OutputServerSnapshot> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
@@ -236,7 +242,10 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
                 bufferedMilliseconds: playout.bufferedMilliseconds
             )
         }
-        return OutputServerSnapshot(state: state, isPaused: sink.isPaused, health: health, microphone: microphone?.status)
+        return OutputServerSnapshot(
+            state: state, isPaused: sink.isPaused, health: health, microphone: microphone?.status,
+            camera: camera?.status
+        )
     }
 }
 #endif

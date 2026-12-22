@@ -51,12 +51,45 @@ public struct MicrophoneStatus: Equatable, Sendable {
     }
 }
 
+public struct CameraStatus: Equatable, Sendable {
+    public struct Choice: Equatable, Identifiable, Sendable {
+        public let id: String
+        public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    /// The owner approved it for the paired client.
+    public let isAllowed: Bool
+    /// An app on the client is using it.
+    public let isLive: Bool
+    public let cameras: [Choice]
+    public let selectedID: String?
+
+    public init(isAllowed: Bool, isLive: Bool, cameras: [Choice], selectedID: String?) {
+        self.isAllowed = isAllowed
+        self.isLive = isLive
+        self.cameras = cameras
+        self.selectedID = selectedID
+    }
+
+    public var statusText: String {
+        if !isAllowed { return "Camera off" }
+        return isLive ? "Camera is live" : "Camera ready"
+    }
+}
+
 public struct OutputServerSnapshot: Equatable, Sendable {
     public let state: OutputServerState
     public let isPaused: Bool
     public let health: OutputServerHealth?
     /// Nil if this service has no microphone.
     public let microphone: MicrophoneStatus?
+    /// Nil if this service has no camera.
+    public let camera: CameraStatus?
     public let capturedAt: ContinuousClock.Instant
 
     public init(
@@ -64,12 +97,14 @@ public struct OutputServerSnapshot: Equatable, Sendable {
         isPaused: Bool = false,
         health: OutputServerHealth? = nil,
         microphone: MicrophoneStatus? = nil,
+        camera: CameraStatus? = nil,
         capturedAt: ContinuousClock.Instant = .now
     ) {
         self.state = state
         self.isPaused = isPaused
         self.health = health
         self.microphone = microphone
+        self.camera = camera
         self.capturedAt = capturedAt
     }
 
@@ -99,6 +134,8 @@ public protocol OutputServerService: Sendable {
     func setPaused(_ isPaused: Bool)
     /// Sends nothing from the microphone. The client cannot override this.
     func setMicrophoneMuted(_ isMuted: Bool)
+    /// Remembers which of this Mac's cameras to use. The client is not told.
+    func selectCamera(id: String)
     /// Yields the current snapshot at once, then every change.
     func snapshots() -> AsyncStream<OutputServerSnapshot>
 }

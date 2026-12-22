@@ -19,6 +19,7 @@ struct PairingView: View {
                 if let name = pairing.pairedLabel, let peerID = pairing.pairedPeerID {
                     idBlock("Paired with \(name)", peerID, canCopy: false)
                     if let microphone = model.snapshot.microphone { microphoneControls(microphone, name) }
+                    if let camera = model.snapshot.camera { cameraControls(camera, name) }
                     Button("Forget This PC…", role: .destructive) { isConfirmingForget = true }
                 } else {
                     entry
@@ -56,6 +57,34 @@ struct PairingView: View {
                     .foregroundStyle(microphone.isLive && !microphone.isMuted ? .red : .secondary)
                     Spacer()
                     Button(microphone.isMuted ? "Unmute" : "Mute") { model.toggleMicrophoneMute() }
+                }
+            }
+        }
+    }
+
+    private func cameraControls(_ camera: CameraStatus, _ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Let \(name) use this Mac's camera", isOn: Binding(
+                get: { camera.isAllowed },
+                set: { isAllowed in Task { await model.setCameraAllowed(isAllowed) } }
+            ))
+            Text("Your Mac's camera is on only while an app on \(name) is using it. You choose "
+                + "this once, and can turn it off at any time.")
+                .font(.callout).foregroundStyle(.secondary)
+            if camera.isAllowed {
+                HStack {
+                    Label(camera.statusText, systemImage: "video.fill")
+                        .foregroundStyle(camera.isLive ? .red : .secondary)
+                    Spacer()
+                    if camera.cameras.count > 1 {
+                        Picker("Camera", selection: Binding(
+                            get: { camera.selectedID ?? "" }, set: { model.selectCamera(id: $0) }
+                        )) {
+                            ForEach(camera.cameras) { Text($0.name).tag($0.id) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
                 }
             }
         }

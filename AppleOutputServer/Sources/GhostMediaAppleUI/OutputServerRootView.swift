@@ -64,7 +64,7 @@ public struct OutputServerRootView: View {
     }
 }
 
-/// The menu in MACOS_UX.md: status, pause, the microphone if allowed, details, and quit.
+/// The menu in MACOS_UX.md: status, pause, the microphone and camera if allowed, details, and quit.
 public struct OutputServerMenu: View {
     private let model: OutputServerModel
     private let showDetails: () -> Void
@@ -90,6 +90,10 @@ public struct OutputServerMenu: View {
             Button(microphone.isMuted ? "Unmute Microphone" : "Mute Microphone") {
                 model.toggleMicrophoneMute()
             }
+        }
+        if let camera = model.snapshot.camera, camera.isAllowed {
+            Divider()
+            Text(camera.statusText)
         }
         Divider()
         Button("Show Details") { showDetails() }

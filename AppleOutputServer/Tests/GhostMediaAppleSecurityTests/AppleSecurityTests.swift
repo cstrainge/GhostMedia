@@ -601,19 +601,35 @@ func microphonePermissionIsSeparateRememberedAndClearedByPairing() throws {
     let store = MemorySecureStore()
     let clients = PairedClientStore(store: store)
     let peer = Data(repeating: 3, count: 32)
-    #expect(throws: PairedClientError.notPaired) { try clients.setMicrophoneAllowed(true) }
+    #expect(throws: PairedClientError.notPaired) { try clients.setAllowed(.provideMicrophone, true) }
     try clients.approve(spkiDigest: peer, label: "PC")
-    #expect(try !clients.isMicrophoneAllowed())
-    try clients.setMicrophoneAllowed(true)
+    #expect(try !clients.isAllowed(.provideMicrophone))
+    try clients.setAllowed(.provideMicrophone, true)
     // A new instance stands for the next launch.
-    #expect(try PairedClientStore(store: store).isMicrophoneAllowed())
+    #expect(try PairedClientStore(store: store).isAllowed(.provideMicrophone))
     #expect(try !AppleTrustStore(store: store).authorizes(peerSPKIDigest: peer, permission: .provideCamera))
-    try clients.setMicrophoneAllowed(false)
-    #expect(try !clients.isMicrophoneAllowed())
+    try clients.setAllowed(.provideMicrophone, false)
+    #expect(try !clients.isAllowed(.provideMicrophone))
     #expect(try clients.current()?.label == "PC")
-    try clients.setMicrophoneAllowed(true)
+    try clients.setAllowed(.provideMicrophone, true)
     try clients.forget()
-    #expect(try !clients.isMicrophoneAllowed())
+    #expect(try !clients.isAllowed(.provideMicrophone))
     try clients.approve(spkiDigest: peer, label: "PC")
-    #expect(try !clients.isMicrophoneAllowed())
+    #expect(try !clients.isAllowed(.provideMicrophone))
+}
+
+@Test
+func cameraAndMicrophonePermissionsDoNotChangeEachOther() throws {
+    let clients = PairedClientStore(store: MemorySecureStore())
+    try clients.approve(spkiDigest: Data(repeating: 3, count: 32), label: "PC")
+    try clients.setAllowed(.provideMicrophone, true)
+    #expect(try !clients.isAllowed(.provideCamera))
+    try clients.setAllowed(.provideCamera, true)
+    #expect(try clients.isAllowed(.provideMicrophone))
+    try clients.setAllowed(.provideMicrophone, false)
+    #expect(try clients.isAllowed(.provideCamera))
+    #expect(try !clients.isAllowed(.provideMicrophone))
+    #expect(try clients.current() != nil)
+    try clients.approve(spkiDigest: Data(repeating: 3, count: 32), label: "PC")
+    #expect(try !clients.isAllowed(.provideCamera))
 }

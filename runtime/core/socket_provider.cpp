@@ -23,6 +23,7 @@ constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -587,6 +588,24 @@ gm_status gm_runtime_tcp_peer_ipv4(const gm_runtime_tcp_socket *socket_handle,
         return GM_INTERNAL;
     }
     *port = ntohs(address.sin_port);
+    return GM_OK;
+}
+
+gm_status gm_runtime_tcp_set_low_latency(gm_runtime_tcp_socket *connection,
+                                         uint32_t send_buffer_bytes) {
+    if (connection == nullptr || connection->value == kInvalidSocket ||
+        send_buffer_bytes == 0u || send_buffer_bytes > INT32_MAX) {
+        return GM_BAD_ARGUMENT;
+    }
+    const int no_delay = 1;
+    const int buffer = static_cast<int>(send_buffer_bytes);
+    if (setsockopt(connection->value, IPPROTO_TCP, TCP_NODELAY,
+                   reinterpret_cast<const char *>(&no_delay), sizeof(no_delay)) != 0 ||
+        setsockopt(connection->value, SOL_SOCKET, SO_SNDBUF,
+                   reinterpret_cast<const char *>(&buffer), sizeof(buffer)) != 0) {
+        set_error("setsockopt", socket_error());
+        return GM_INTERNAL;
+    }
     return GM_OK;
 }
 

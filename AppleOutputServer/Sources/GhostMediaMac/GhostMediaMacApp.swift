@@ -2,6 +2,7 @@ import AppKit
 import GhostMediaAppleCore
 import GhostMediaAppleUI
 import GhostMediaReceiver
+import GhostMediaVideo
 import SwiftUI
 
 @main
@@ -33,7 +34,7 @@ struct GhostMediaMacApp: App {
     }
 
     /// The ghost, faded while nothing is connected; a symbol when paused or failed. macOS shows
-    /// its own indicator while the microphone is live.
+    /// its own indicator while the microphone or camera is live.
     private var menuBarIcon: Image {
         let snapshot = delegate.model.snapshot
         if case .failed = snapshot.state { return Image(systemName: delegate.model.menuBarSymbol) }
@@ -94,9 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             guard CommandLine.arguments.contains("--phase3-test") else {
                 let microphone = LiveMicrophone()
-                let pairing = LocalPairing(microphone: microphone)
+                let camera = LiveCamera(capture: AppleCameraCapture())
+                let pairing = LocalPairing(microphone: microphone, camera: camera)
                 return OutputServerModel(
-                    service: try LiveOutputServer(microphone: microphone) {
+                    service: try LiveOutputServer(microphone: microphone, camera: camera) {
                         try pairing.receiverConfiguration()
                     },
                     pairing: pairing

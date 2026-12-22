@@ -43,6 +43,8 @@ public enum ControlMessageKind: Equatable, Sendable {
     case eventOutputState
     case eventSessionExpiring
     case eventMicrophonePermitted
+    case eventCameraPermitted
+    case requestCameraKeyframe
     case unknown(UInt32)
 }
 
@@ -608,6 +610,10 @@ public enum ProtocolCore {
             return .eventSessionExpiring
         case UInt32(GM_CONTROL_EVENT_MICROPHONE_PERMITTED.rawValue):
             return .eventMicrophonePermitted
+        case UInt32(GM_CONTROL_EVENT_CAMERA_PERMITTED.rawValue):
+            return .eventCameraPermitted
+        case UInt32(GM_CONTROL_REQUEST_CAMERA_KEYFRAME.rawValue):
+            return .requestCameraKeyframe
         default:
             return .unknown(rawKind)
         }
