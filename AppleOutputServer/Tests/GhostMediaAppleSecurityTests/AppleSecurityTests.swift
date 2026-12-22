@@ -595,3 +595,25 @@ func approvingAnotherClientRevokesTheFirst() throws {
     try clients.approve(spkiDigest: second, label: "Laptop")
     #expect(try clients.current()?.spkiDigest == second)
 }
+
+@Test
+func microphonePermissionIsSeparateRememberedAndClearedByPairing() throws {
+    let store = MemorySecureStore()
+    let clients = PairedClientStore(store: store)
+    let peer = Data(repeating: 3, count: 32)
+    #expect(throws: PairedClientError.notPaired) { try clients.setMicrophoneAllowed(true) }
+    try clients.approve(spkiDigest: peer, label: "PC")
+    #expect(try !clients.isMicrophoneAllowed())
+    try clients.setMicrophoneAllowed(true)
+    // A new instance stands for the next launch.
+    #expect(try PairedClientStore(store: store).isMicrophoneAllowed())
+    #expect(try !AppleTrustStore(store: store).authorizes(peerSPKIDigest: peer, permission: .provideCamera))
+    try clients.setMicrophoneAllowed(false)
+    #expect(try !clients.isMicrophoneAllowed())
+    #expect(try clients.current()?.label == "PC")
+    try clients.setMicrophoneAllowed(true)
+    try clients.forget()
+    #expect(try !clients.isMicrophoneAllowed())
+    try clients.approve(spkiDigest: peer, label: "PC")
+    #expect(try !clients.isMicrophoneAllowed())
+}

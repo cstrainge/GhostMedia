@@ -8,6 +8,10 @@ public struct PairedClient: Codable, Equatable, Sendable {
     public let approvedAt: Date
 }
 
+public enum PairedClientError: Error, Equatable, Sendable {
+    case notPaired
+}
+
 /// The one Windows client this Mac accepts. The trust record decides; this entry only
 /// remembers which record is in use and what the user called it.
 public struct PairedClientStore: Sendable {
@@ -40,6 +44,24 @@ public struct PairedClientStore: Sendable {
         if let previous, previous.spkiDigest != spkiDigest {
             try trust.revoke(peerSPKIDigest: previous.spkiDigest)
         }
+    }
+
+    /// False unless the owner approved it for the client that is paired now.
+    public func isMicrophoneAllowed() throws -> Bool {
+        guard let client = try current() else { return false }
+        return try trust.authorizes(
+            peerSPKIDigest: client.spkiDigest, permission: .provideMicrophone
+        )
+    }
+
+    /// Call only for an explicit choice by the owner. Pairing never grants this, and
+    /// pairing again clears it.
+    public func setMicrophoneAllowed(_ isAllowed: Bool) throws {
+        guard let client = try current() else { throw PairedClientError.notPaired }
+        try trust.approve(
+            peerSPKIDigest: client.spkiDigest,
+            permissions: isAllowed ? Self.permissions.union(.provideMicrophone) : Self.permissions
+        )
     }
 
     public func forget() throws {
