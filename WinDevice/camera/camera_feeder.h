@@ -3,8 +3,10 @@
 #include "camera_sink.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -23,8 +25,9 @@ public:
     using Log = std::function<void(const std::string &)>;
 
     // The camera source connects to pipe_name. Tests use another name than the default.
-    explicit CameraFeeder(Log log);
-    CameraFeeder(std::wstring pipe_name, Log log);
+    // Each picture is held back by delay, because the voice takes longer to arrive.
+    CameraFeeder(std::chrono::milliseconds delay, Log log);
+    CameraFeeder(std::wstring pipe_name, std::chrono::milliseconds delay, Log log);
     ~CameraFeeder() override;
     CameraFeeder(const CameraFeeder &) = delete;
     CameraFeeder &operator=(const CameraFeeder &) = delete;
@@ -44,7 +47,14 @@ private:
     bool write(void *pipe, void *io_event, const void *data, uint32_t bytes);
     void count_client(int change);
 
+    struct Picture {
+        std::chrono::steady_clock::time_point due;
+        uint64_t number;
+        std::shared_ptr<const std::vector<uint8_t>> data;
+    };
+
     const std::wstring pipe_name_;
+    const std::chrono::milliseconds delay_;
     const Log log_;
     std::unique_ptr<VideoDecoder> decoder_;
     void *stop_event_;
@@ -53,7 +63,7 @@ private:
 
     std::mutex mutex_; // Guards everything below except threads_.
     std::condition_variable changed_;
-    std::shared_ptr<const std::vector<uint8_t>> latest_;
+    std::deque<Picture> pictures_; // The newest one that is due, then those that are not.
     uint64_t number_ = 0u;
     int clients_ = 0;
     uint64_t uses_ = 0u;

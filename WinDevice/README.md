@@ -127,6 +127,11 @@ The Windows camera service loads that DLL, which only passes on finished picture
 tray app receives and decodes the video, and offers the camera while it runs. The Mac's
 camera is on only while a Windows app uses it, and only with its owner's permission.
 
+The app holds each picture back by 110 ms, because the voice takes that much longer to
+arrive. To measure it again, clap in front of the Mac while `GhostMediaWinSyncRecorder
+<folder> <seconds>` records the camera and microphone on this PC, then compare the times
+in its files.
+
 `GhostMediaWinCameraTests show` offers the camera with a test picture instead. Quit the
 tray app first. `live` also reads it back as an app would.
 

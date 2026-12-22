@@ -25,6 +25,8 @@ using std::chrono::milliseconds;
 using std::chrono::seconds;
 
 constexpr uint16_t kPlayoutTargetMs = 120u; // Rides out ordinary Wi-Fi delays.
+// Measured with 14 claps on 2026-12-22: the voice reached an app 111 ms after the picture.
+constexpr auto kPictureDelay = milliseconds(110);
 constexpr uintmax_t kMaxLogBytes = 2'000'000u;
 
 // Offers the camera to Windows from a thread of its own. That can take seconds, and the
@@ -175,7 +177,7 @@ void Streamer::stream_while_paired() {
     std::unique_ptr<CameraFeeder> camera;
     std::unique_ptr<CameraInWindows> camera_in_windows;
     try {
-        camera = std::make_unique<CameraFeeder>(log);
+        camera = std::make_unique<CameraFeeder>(kPictureDelay, log);
         camera_in_windows = std::make_unique<CameraInWindows>(log);
         config.camera = camera.get();
     } catch (const std::exception &error) {

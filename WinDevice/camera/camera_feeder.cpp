@@ -9,6 +9,7 @@
 
 #include <sddl.h>
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -23,6 +24,7 @@ using std::chrono::milliseconds;
 constexpr DWORD kInstances = 2u;
 constexpr DWORD kWriteTimeoutMs = 1'000u;
 constexpr auto kDisconnectPoll = milliseconds(50);
+constexpr size_t kMaxPictures = 30u; // More would mean that the delay is far too long.
 
 // Only this user and the Windows camera service may use the pipe.
 PSECURITY_DESCRIPTOR make_security() {
@@ -50,10 +52,10 @@ PSECURITY_DESCRIPTOR make_security() {
 
 }
 
-CameraFeeder::CameraFeeder(Log log) : CameraFeeder(kCameraPipeName, std::move(log)) {}
+CameraFeeder::CameraFeeder(milliseconds delay, Log log) : CameraFeeder(kCameraPipeName, delay, std::move(log)) {}
 
-CameraFeeder::CameraFeeder(std::wstring pipe_name, Log log)
-    : pipe_name_(std::move(pipe_name)), log_(std::move(log)), stop_event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+CameraFeeder::CameraFeeder(std::wstring pipe_name, milliseconds delay, Log log)
+    : pipe_name_(std::move(pipe_name)), delay_(delay), log_(std::move(log)), stop_event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
     if (stop_event_ == nullptr) {
         throw std::runtime_error("could not create an event");
     }
@@ -99,7 +101,7 @@ bool CameraFeeder::frame(std::span<const uint8_t> access_unit) {
 void CameraFeeder::end() {
     decoder_.reset();
     const std::lock_guard lock(mutex_);
-    latest_.reset(); // The next app must not see an old picture.
+    pictures_.clear(); // The next app must not see an old picture.
 }
 
 void CameraFeeder::show(std::vector<uint8_t> picture) {
@@ -108,8 +110,11 @@ void CameraFeeder::show(std::vector<uint8_t> picture) {
     }
     {
         const std::lock_guard lock(mutex_);
-        latest_ = std::make_shared<const std::vector<uint8_t>>(std::move(picture));
-        ++number_;
+        const auto now = std::chrono::steady_clock::now();
+        pictures_.push_back({now + delay_, ++number_, std::make_shared<const std::vector<uint8_t>>(std::move(picture))});
+        while (pictures_.size() > kMaxPictures || (pictures_.size() > 1u && pictures_[1].due <= now)) {
+            pictures_.pop_front();
+        }
     }
     ++shown_;
     changed_.notify_all();
@@ -148,13 +153,28 @@ void CameraFeeder::serve_client(void *pipe, void *io_event) {
         std::shared_ptr<const std::vector<uint8_t>> picture;
         {
             std::unique_lock lock(mutex_);
-            changed_.wait_for(lock, kDisconnectPoll, [&] { return closing_ || (latest_ && number_ != sent); });
-            if (closing_) {
-                return;
-            }
-            if (latest_ && number_ != sent) {
-                picture = latest_; // Skips any that this client was too slow for.
-                sent = number_;
+            const auto poll = std::chrono::steady_clock::now() + kDisconnectPoll;
+            for (;;) {
+                if (closing_) {
+                    return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                auto wake = poll;
+                for (const Picture &next : pictures_) {
+                    if (next.number <= sent) {
+                        continue;
+                    }
+                    if (next.due > now) {
+                        wake = std::min(wake, next.due);
+                        break;
+                    }
+                    picture = next.data; // Skips any that this client was too slow for.
+                    sent = next.number;
+                }
+                if (picture || now >= poll) {
+                    break;
+                }
+                changed_.wait_until(lock, wake);
             }
         }
         if (!picture) {

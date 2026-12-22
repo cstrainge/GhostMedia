@@ -234,7 +234,7 @@ void test_source(const std::wstring &path) {
     check(get_class(GUID_NULL, IID_PPV_ARGS(&factory)) == CLASS_E_CLASSNOTAVAILABLE, "another class is refused");
     require(get_class(kCameraSourceId, IID_PPV_ARGS(&factory)), "class factory");
     const std::wstring pipe = L"\\\\.\\pipe\\GhostMediaCameraTest" + std::to_wstring(GetCurrentProcessId());
-    CameraFeeder feeder(pipe, [](const std::string &message) { std::printf("%s\n", message.c_str()); });
+    CameraFeeder feeder(pipe, std::chrono::milliseconds(0), [](const std::string &message) { std::printf("%s\n", message.c_str()); });
     uint64_t last_use = 0u;
     for (const bool video : {false, true, true}) { // The service opens and closes it repeatedly.
         ComPtr<IMFActivate> activate;
@@ -384,11 +384,59 @@ void test_file(const std::filesystem::path &path, uint32_t height, const std::fi
     }
 }
 
+// Every picture must come out in order, once, and late by the chosen delay.
+void test_delay() {
+    const std::wstring pipe = L"\\\\.\\pipe\\GhostMediaCameraDelayTest" + std::to_wstring(GetCurrentProcessId());
+    CameraFeeder feeder(pipe, std::chrono::milliseconds(110), [](const std::string &message) { std::printf("%s\n", message.c_str()); });
+    HANDLE client = INVALID_HANDLE_VALUE;
+    check(wait_until([&] {
+              client = CreateFileW(pipe.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
+              return client != INVALID_HANDLE_VALUE;
+          }),
+          "the pipe opens");
+    constexpr int kPictures = 90;
+    std::vector<Clock::time_point> shown(kPictures);
+    std::thread sender([&] {
+        for (int index = 0; index < kPictures; ++index) {
+            Sleep(33u);
+            shown[static_cast<size_t>(index)] = Clock::now();
+            feeder.show(std::vector<uint8_t>(kCameraPictureBytes, static_cast<uint8_t>(index)));
+        }
+    });
+    const auto read = [&](void *data, size_t size) {
+        for (size_t at = 0u; at < size;) {
+            DWORD done = 0u;
+            if (!ReadFile(client, static_cast<uint8_t *>(data) + at, static_cast<DWORD>(size - at), &done, nullptr)) {
+                return false;
+            }
+            at += done;
+        }
+        return true;
+    };
+    std::vector<uint8_t> picture(kCameraPictureBytes);
+    double least = 1e9;
+    double most = 0.0;
+    int next = 0;
+    CameraPipeHeader header{};
+    while (next < kPictures && read(&header, sizeof(header)) && read(picture.data(), picture.size()) &&
+           picture.front() == next && picture.back() == next) {
+        const double late = std::chrono::duration<double, std::milli>(Clock::now() - shown[static_cast<size_t>(next)]).count();
+        least = std::min(least, late);
+        most = std::max(most, late);
+        ++next;
+    }
+    sender.join();
+    CloseHandle(client);
+    std::printf("%d pictures, %.1f to %.1f ms late\n", next, least, most);
+    check(next == kPictures, "every picture arrives once and in order");
+    check(least >= 109.0 && most < 160.0, "each is late by the delay");
+}
+
 void test_live(double seconds, bool read) {
     const VirtualCamera camera;
     std::printf("the camera is available\n");
     // Like the real app, unless that is already running.
-    CameraFeeder feeder([](const std::string &message) { std::printf("%s\n", message.c_str()); });
+    CameraFeeder feeder(std::chrono::milliseconds(0), [](const std::string &message) { std::printf("%s\n", message.c_str()); });
     const TestVideo playing(feeder);
     if (!read) {
         std::fflush(stdout);
@@ -435,12 +483,14 @@ int wmain(int count, wchar_t **arguments) {
             test_decoder();
         } else if (mode == L"file" && count >= 4) {
             test_file(arguments[2], static_cast<uint32_t>(std::stoul(arguments[3])), count == 5 ? arguments[4] : L"");
+        } else if (mode == L"delay") {
+            test_delay();
         } else if (mode == L"live") {
             test_live(count == 3 ? std::stod(arguments[2]) : 5.0, true);
         } else if (mode == L"show") {
             test_live(count == 3 ? std::stod(arguments[2]) : 600.0, false);
         } else {
-            std::printf("usage: GhostMediaWinCameraTests source <dll> | decoder | file <gmv> <height> [picture] | live [seconds] | show [seconds]\n");
+            std::printf("usage: GhostMediaWinCameraTests source <dll> | decoder | delay | file <gmv> <height> [picture] | live [seconds] | show [seconds]\n");
             return 2;
         }
     } catch (const std::exception &error) {

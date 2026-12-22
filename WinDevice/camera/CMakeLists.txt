@@ -18,6 +18,15 @@ target_link_libraries(GhostMediaWinCameraTests PRIVATE
 target_compile_options(GhostMediaWinCameraTests PRIVATE /W4 /permissive-)
 add_dependencies(GhostMediaWinCameraTests GhostMediaCamera)
 if(GM_BUILD_TESTS)
+    # Measures picture against voice. Run by hand.
+    add_executable(GhostMediaWinSyncRecorder tests/sync_recorder.cpp)
+    target_link_libraries(GhostMediaWinSyncRecorder PRIVATE mf mfplat mfreadwrite mfuuid ole32)
+    target_compile_features(GhostMediaWinSyncRecorder PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(GhostMediaWinSyncRecorder PRIVATE /W4 /permissive-)
+    endif()
+
     add_test(NAME ghostmedia_win_camera_source COMMAND GhostMediaWinCameraTests source $<TARGET_FILE:GhostMediaCamera>)
     add_test(NAME ghostmedia_win_camera_decoder COMMAND GhostMediaWinCameraTests decoder)
+    add_test(NAME ghostmedia_win_camera_delay COMMAND GhostMediaWinCameraTests delay)
 endif()
