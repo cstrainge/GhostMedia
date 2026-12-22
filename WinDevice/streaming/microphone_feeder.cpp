@@ -2,7 +2,9 @@
 
 #include "packet_pacer.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <utility>
 
@@ -30,6 +32,8 @@ MicrophoneFeeder::~MicrophoneFeeder() {
 void MicrophoneFeeder::begin(uint64_t first_timestamp) {
     const std::lock_guard lock(mutex_);
     playout_.begin(first_timestamp, now_ns());
+    began_ = Clock::now();
+    awaiting_first_ = true;
 }
 
 void MicrophoneFeeder::end() {
@@ -39,7 +43,13 @@ void MicrophoneFeeder::end() {
 
 void MicrophoneFeeder::packet(uint64_t timestamp, std::span<const uint8_t> payload) {
     const std::lock_guard lock(mutex_);
+    const uint64_t received = playout_.stats().received;
     playout_.insert(timestamp, payload, now_ns());
+    if (awaiting_first_ && playout_.stats().received != received) {
+        awaiting_first_ = false;
+        log_("first microphone packet after " +
+             std::to_string(std::chrono::duration_cast<milliseconds>(Clock::now() - began_).count()) + " ms");
+    }
 }
 
 MicrophoneStats MicrophoneFeeder::stats() const {
@@ -83,6 +93,11 @@ void MicrophoneFeeder::feed(const MicrophoneOutput &output, uint64_t generation)
             const std::span<const int16_t> audio = playout_.pull(state.queued_frames, now_ns());
             if (!audio.empty()) {
                 output.write(audio);
+                int peak = peak_;
+                for (const int16_t sample : audio) {
+                    peak = (std::max)(peak, std::abs(int{sample}));
+                }
+                peak_ = peak;
             }
         }
         // Skips missed turns instead of catching up in a burst.

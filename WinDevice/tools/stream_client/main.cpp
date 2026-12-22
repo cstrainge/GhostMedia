@@ -12,6 +12,7 @@
 
 #include <charconv>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -40,6 +41,15 @@ constexpr char kPhase3ServerId[] = "01234567-89ab-cdef-0123-456789abcdef";
 
 std::atomic<bool> stop_requested{false};
 
+// Prints one line with the time of day, so it can be compared with the Mac's log.
+void print_line(const std::string &text) {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    char time[16];
+    std::snprintf(time, sizeof(time), "%02u:%02u:%02u.%03u ", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+    std::cout << (time + text + '\n') << std::flush;
+}
+
 // Lowers the level that is sent, for first runs into speakers at unknown volume.
 class QuieterSource final : public AudioSource {
 public:
@@ -60,7 +70,7 @@ private:
 // Prints what changed each second, so a problem can be placed in time.
 class Monitor {
 public:
-    Monitor(std::function<StreamStats()> stats, const LoopbackSource *capture, const MicrophoneFeeder *microphone)
+    Monitor(std::function<StreamStats()> stats, const LoopbackSource *capture, MicrophoneFeeder *microphone)
         : thread_([this, stats = std::move(stats), capture, microphone] { run(stats, capture, microphone); }) {}
     ~Monitor() {
         {
@@ -73,7 +83,7 @@ public:
 
 private:
     void run(const std::function<StreamStats()> &stats, const LoopbackSource *capture,
-             const MicrophoneFeeder *microphone) {
+             MicrophoneFeeder *microphone) {
         StreamStats sent = stats();
         CaptureStats captured = capture == nullptr ? CaptureStats{} : capture->stats();
         MicrophoneStats heard = microphone == nullptr ? MicrophoneStats{} : microphone->stats();
@@ -103,10 +113,10 @@ private:
                         std::to_string(current.early - heard.early) + ", concealed " +
                         std::to_string(current.concealed - heard.concealed) + ", corrections " +
                         std::to_string(current.corrections - heard.corrections) + ", queued " +
-                        std::to_string(current.buffered_frames);
+                        std::to_string(current.buffered_frames) + ", peak " + std::to_string(microphone->take_peak());
                 heard = current;
             }
-            std::cout << (line + '\n') << std::flush;
+            print_line(line);
         }
     }
 
@@ -252,7 +262,7 @@ int main(int argument_count, char **arguments) {
     int exit_code = 0;
     std::unique_ptr<LoopbackSource> system;
     StreamStats stats;
-    const auto log = [](const std::string &message) { std::cout << (message + '\n') << std::flush; };
+    const auto log = [](const std::string &message) { print_line(message); };
     try {
         const PairingStore store = PairingStore::for_current_user();
         RuntimeIdentity client;
