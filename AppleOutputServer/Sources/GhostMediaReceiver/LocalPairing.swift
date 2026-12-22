@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import GhostMediaAppleCore
 import GhostMediaAppleSecurity
@@ -7,10 +8,14 @@ import GhostMediaProtocolBridge
 public final class LocalPairing: PairingService, @unchecked Sendable {
     private let identities: AppleIdentityManager
     private let clients: PairedClientStore
+    private let microphone: LiveMicrophone?
     private let lock = NSLock()
     private var cachedIdentity: AppleOutputIdentity?  // Guarded by lock.
 
-    public init(store: any SecureValueStore = KeychainSecureStore()) {
+    public init(
+        store: any SecureValueStore = KeychainSecureStore(), microphone: LiveMicrophone? = nil
+    ) {
+        self.microphone = microphone
         identities = AppleIdentityManager(store: store)
         clients = PairedClientStore(store: store)
     }
@@ -19,6 +24,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     public func receiverConfiguration(
         tcpPort: UInt16 = 51_837, udpPort: UInt16 = 51_838
     ) throws -> ReceiverConfiguration? {
+        microphone?.setPermitted(try clients.isMicrophoneAllowed())
         guard let client = try clients.current() else { return nil }
         return try ReceiverConfiguration(
             identity: identity(), clientSPKIDigest: client.spkiDigest,
@@ -39,13 +45,29 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     }
 
     public func approve(peerID: String, label: String) async throws {
+        microphone?.setPermitted(false)  // Pairing never grants it.
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
             spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows PC" : name
         )
     }
 
-    public func forget() async throws { try clients.forget() }
+    public func forget() async throws {
+        microphone?.setPermitted(false)
+        try clients.forget()
+    }
+
+    public func setMicrophoneAllowed(_ isAllowed: Bool) async throws {
+        guard isAllowed else {
+            microphone?.setPermitted(false)
+            return try clients.setMicrophoneAllowed(false)
+        }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            throw PairingInputError.microphoneBlocked
+        }
+        try clients.setMicrophoneAllowed(true)
+        microphone?.setPermitted(true)
+    }
 
     private func digest(from text: String) throws -> Data {
         guard let digest = try? ProtocolCore.spkiDigest(forPeerID: text) else {

@@ -6,13 +6,18 @@ GhostMedia ships as a standard signed macOS application. It has a normal app
 window for detailed controls and a menu-bar icon for its everyday controls.
 
 The menu-bar icon reflects connection state at a glance. Its dropdown is kept
-deliberately small and has exactly three conceptual elements:
+deliberately small. It has these elements, and the microphone lines only while the owner
+allows the paired PC to use it:
 
 ```text
 GhostMedia
 <connection status>
 
 Pause Audio / Start Audio
+
+<microphone status>
+Mute Microphone / Unmute Microphone
+
 Quit
 ```
 
@@ -27,6 +32,10 @@ Connection status is a concise, human-readable line, such as:
 `Pause Audio` suppresses audible output while preserving the active
 connection/session when the protocol permits it. It changes to `Start Audio`
 while audio is paused.
+
+While the microphone is live, the menu-bar icon becomes a microphone. `Mute Microphone`
+sends nothing at all, and the PC cannot override it. The app window holds the permission
+itself, which is separate from pairing, off by default, and remembered.
 
 `Quit` stops output, cleanly closes any active session, withdraws discovery,
 and exits the application.

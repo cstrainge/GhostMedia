@@ -18,6 +18,7 @@ struct PairingView: View {
                 Divider()
                 if let name = pairing.pairedLabel, let peerID = pairing.pairedPeerID {
                     idBlock("Paired with \(name)", peerID, canCopy: false)
+                    if let microphone = model.snapshot.microphone { microphoneControls(microphone, name) }
                     Button("Forget This PC…", role: .destructive) { isConfirmingForget = true }
                 } else {
                     entry
@@ -34,6 +35,29 @@ struct PairingView: View {
             Button("Forget", role: .destructive) { Task { await model.forgetClient() } }
         } message: {
             Text("Its audio stops now, and it can't connect again until you pair it again.")
+        }
+    }
+
+    private func microphoneControls(_ microphone: MicrophoneStatus, _ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Let \(name) use this Mac's microphone", isOn: Binding(
+                get: { microphone.isAllowed },
+                set: { isAllowed in Task { await model.setMicrophoneAllowed(isAllowed) } }
+            ))
+            Text("Your Mac listens only while an app on \(name) is recording. You choose this "
+                + "once, and can turn it off at any time.")
+                .font(.callout).foregroundStyle(.secondary)
+            if microphone.isAllowed {
+                HStack {
+                    Label(
+                        microphone.statusText,
+                        systemImage: microphone.isMuted ? "mic.slash.fill" : "mic.fill"
+                    )
+                    .foregroundStyle(microphone.isLive && !microphone.isMuted ? .red : .secondary)
+                    Spacer()
+                    Button(microphone.isMuted ? "Unmute" : "Mute") { model.toggleMicrophoneMute() }
+                }
+            }
         }
     }
 

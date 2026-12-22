@@ -37,6 +37,10 @@ public final class OutputServerModel {
     }
 
     public func togglePause() { service?.setPaused(!snapshot.isPaused) }
+    public func toggleMicrophoneMute() {
+        guard let microphone = snapshot.microphone else { return }
+        service?.setMicrophoneMuted(!microphone.isMuted)
+    }
     public func stop() async { await service?.stop() }
 
     // MARK: - Pairing
@@ -56,6 +60,10 @@ public final class OutputServerModel {
     func forgetClient() async {
         await reportingErrors { try await $0.forget() }
         await restart()
+    }
+
+    func setMicrophoneAllowed(_ isAllowed: Bool) async {
+        await reportingErrors { try await $0.setMicrophoneAllowed(isAllowed) }
     }
 
     private func restart() async {

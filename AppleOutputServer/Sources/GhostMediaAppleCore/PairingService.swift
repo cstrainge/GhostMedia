@@ -21,16 +21,23 @@ public protocol PairingService: Sendable {
     /// Call only after the user has compared and approved the complete ID.
     func approve(peerID: String, label: String) async throws
     func forget() async throws
+    /// Remembers whether the paired client may use this Mac's microphone. Allowing it may
+    /// show the macOS permission prompt; refusing takes effect at once.
+    func setMicrophoneAllowed(_ isAllowed: Bool) async throws
 }
 
 public enum PairingInputError: Error, Equatable, Sendable {
     case invalidPeerID
     case ownPeerID
+    case microphoneBlocked
 
     public var message: String {
         switch self {
         case .invalidPeerID: "That isn't a complete GhostMedia ID. Copy all 52 characters."
         case .ownPeerID: "That's this Mac's own ID. Enter the ID shown on your PC."
+        case .microphoneBlocked:
+            "macOS is blocking the microphone. Allow GhostMedia in System Settings > "
+                + "Privacy & Security > Microphone, then try again."
         }
     }
 }

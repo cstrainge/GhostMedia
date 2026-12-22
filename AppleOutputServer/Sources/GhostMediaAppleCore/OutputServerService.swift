@@ -31,21 +31,45 @@ public struct OutputServerHealth: Equatable, Sendable {
     }
 }
 
+public struct MicrophoneStatus: Equatable, Sendable {
+    /// The owner approved it for the paired client.
+    public let isAllowed: Bool
+    public let isMuted: Bool
+    /// The device is open because an app on the client is recording.
+    public let isLive: Bool
+
+    public init(isAllowed: Bool, isMuted: Bool, isLive: Bool) {
+        self.isAllowed = isAllowed
+        self.isMuted = isMuted
+        self.isLive = isLive
+    }
+
+    public var statusText: String {
+        if !isAllowed { return "Microphone off" }
+        if isMuted { return "Microphone muted" }
+        return isLive ? "Microphone is live" : "Microphone ready"
+    }
+}
+
 public struct OutputServerSnapshot: Equatable, Sendable {
     public let state: OutputServerState
     public let isPaused: Bool
     public let health: OutputServerHealth?
+    /// Nil if this service has no microphone.
+    public let microphone: MicrophoneStatus?
     public let capturedAt: ContinuousClock.Instant
 
     public init(
         state: OutputServerState,
         isPaused: Bool = false,
         health: OutputServerHealth? = nil,
+        microphone: MicrophoneStatus? = nil,
         capturedAt: ContinuousClock.Instant = .now
     ) {
         self.state = state
         self.isPaused = isPaused
         self.health = health
+        self.microphone = microphone
         self.capturedAt = capturedAt
     }
 
@@ -73,6 +97,8 @@ public protocol OutputServerService: Sendable {
     func stop() async
     /// Silences output while keeping any connection alive.
     func setPaused(_ isPaused: Bool)
+    /// Sends nothing from the microphone. The client cannot override this.
+    func setMicrophoneMuted(_ isMuted: Bool)
     /// Yields the current snapshot at once, then every change.
     func snapshots() -> AsyncStream<OutputServerSnapshot>
 }

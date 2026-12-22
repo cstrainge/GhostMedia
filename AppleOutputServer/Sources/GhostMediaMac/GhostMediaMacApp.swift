@@ -24,10 +24,14 @@ struct GhostMediaMacApp: App {
         }
     }
 
-    /// The ghost, faded while nothing is connected; a symbol when paused or failed.
+    /// The ghost, faded while nothing is connected; a symbol when the microphone is live, or
+    /// when paused or failed.
     private var menuBarIcon: Image {
         let snapshot = delegate.model.snapshot
         if case .failed = snapshot.state { return Image(systemName: delegate.model.menuBarSymbol) }
+        if let microphone = snapshot.microphone, microphone.isLive, !microphone.isMuted {
+            return Image(systemName: "mic.fill")
+        }
         if snapshot.isPaused { return Image(systemName: "speaker.slash") }
         let isConnected = switch snapshot.state {
         case .connected, .streaming: true
@@ -75,9 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static func makeModel() -> OutputServerModel {
         do {
             guard CommandLine.arguments.contains("--phase3-test") else {
-                let pairing = LocalPairing()
+                let microphone = LiveMicrophone()
+                let pairing = LocalPairing(microphone: microphone)
                 return OutputServerModel(
-                    service: try LiveOutputServer { try pairing.receiverConfiguration() },
+                    service: try LiveOutputServer(microphone: microphone) {
+                        try pairing.receiverConfiguration()
+                    },
                     pairing: pairing
                 )
             }

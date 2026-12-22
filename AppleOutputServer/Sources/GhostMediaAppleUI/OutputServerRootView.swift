@@ -61,7 +61,7 @@ public struct OutputServerRootView: View {
     }
 }
 
-/// The three-part menu in MACOS_UX.md: status, pause, and quit.
+/// The menu in MACOS_UX.md: status, pause, the microphone if allowed, and quit.
 public struct OutputServerMenu: View {
     private let model: OutputServerModel
     private let quit: () -> Void
@@ -77,6 +77,14 @@ public struct OutputServerMenu: View {
         Divider()
         Button(model.snapshot.isPaused ? "Start Audio" : "Pause Audio") { model.togglePause() }
             .disabled(!model.canControlAudio)
+        if let microphone = model.snapshot.microphone, microphone.isAllowed {
+            Divider()
+            Text(microphone.statusText)
+            Button(microphone.isMuted ? "Unmute Microphone" : "Mute Microphone") {
+                model.toggleMicrophoneMute()
+            }
+            Divider()
+        }
         Button("Quit") { quit() }
     }
 }

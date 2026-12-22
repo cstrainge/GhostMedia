@@ -37,6 +37,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Apps on your paired PC can record from this Mac's microphone, only after you allow it in GhostMedia.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>GhostMedia receives audio from your Windows PC over the local network.</string>
 </dict>

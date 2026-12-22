@@ -9,6 +9,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private let configuration: @Sendable () throws -> ReceiverConfiguration?
     private let output: AppleAudioOutput
     private let sink: PausableSink
+    private let microphone: LiveMicrophone?
     private let lock = NSLock()
 
     // Guarded by lock.
@@ -20,10 +21,15 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
 
     /// `configuration` is evaluated at each start, off the main thread. Nil means that no
     /// client is paired yet.
-    public init(configuration: @escaping @Sendable () throws -> ReceiverConfiguration?) throws {
+    public init(
+        microphone: LiveMicrophone? = nil,
+        configuration: @escaping @Sendable () throws -> ReceiverConfiguration?
+    ) throws {
+        self.microphone = microphone
         self.configuration = configuration
         output = try AppleAudioOutput()
         sink = PausableSink(output)
+        microphone?.observe { [weak self] in self?.publish() }
     }
 
     public func start() async {
@@ -68,7 +74,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         while lock.withLock({ self.generation == generation }) {
             do {
                 return try ReceiverServer(
-                    configuration: configuration, sink: sink,
+                    configuration: configuration, sink: sink, microphone: microphone,
                     onEvent: { [weak self] in self?.handle($0, generation: generation) }
                 )
             } catch {
@@ -97,6 +103,8 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         sink.isPaused = isPaused
         publish()
     }
+
+    public func setMicrophoneMuted(_ isMuted: Bool) { microphone?.setMuted(isMuted) }
 
     public func snapshots() -> AsyncStream<OutputServerSnapshot> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
@@ -193,7 +201,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
                 bufferedMilliseconds: playout.bufferedMilliseconds
             )
         }
-        return OutputServerSnapshot(state: state, isPaused: sink.isPaused, health: health)
+        return OutputServerSnapshot(state: state, isPaused: sink.isPaused, health: health, microphone: microphone?.status)
     }
 }
 #endif
