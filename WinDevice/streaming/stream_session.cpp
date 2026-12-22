@@ -169,6 +169,12 @@ struct StreamSession::Impl {
                 microphone_stopped_by_server(info.reason);
                 continue;
             }
+            if (info.kind == GM_CONTROL_EVENT_MICROPHONE_PERMITTED) {
+                // Lets a recording that was refused or stopped ask once more.
+                microphone_refused.reset();
+                log("the Mac allows its microphone");
+                continue;
+            }
             if (info.kind < GM_CONTROL_EVENT_STREAM_STARTED) {
                 throw std::runtime_error("unexpected response to " + type);
             }
@@ -238,7 +244,7 @@ struct StreamSession::Impl {
                                                  ",\"direction\":\"apple_to_win\"");
         if (started.kind == GM_CONTROL_RESPONSE_ERROR) {
             // A conflict means that the server has not seen the validated path yet, so this
-            // recording can still work. Any other refusal lasts until the next recording.
+            // recording can still work. Any other refusal lasts until the next recording or grant.
             if (std::strcmp(started.error_code, "STATE_CONFLICT") == 0) {
                 microphone_retry_at = Clock::now() + kMicrophoneRetry;
             } else {
@@ -267,7 +273,7 @@ struct StreamSession::Impl {
         log("microphone stopped");
     }
 
-    // Asks again only when the next recording starts.
+    // Asks again only when the next recording starts or the Mac allows it again.
     void microphone_stopped_by_server(const char *reason) {
         if (microphone_started) {
             microphone_started = false;
@@ -293,7 +299,7 @@ struct StreamSession::Impl {
         const auto now = Clock::now();
         const uint64_t recording = config.microphone->recording();
         if (!microphone) {
-            // Tries once in advance, then only when another recording starts.
+            // Tries once in advance, then only after a grant or when another recording starts.
             const bool worth_trying = !microphone_refused || (recording != 0u && recording != *microphone_refused);
             if (now >= microphone_retry_at && worth_trying) {
                 open_microphone(recording);

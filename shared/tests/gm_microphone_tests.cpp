@@ -277,7 +277,17 @@ void test_headers() {
 
 }
 
+void test_permitted_event() {
+    gm_control_message_info info{};
+    check(parse("{\"v\":1,\"type\":\"event.microphone.permitted\"}", &info) == GM_OK &&
+              info.kind == GM_CONTROL_EVENT_MICROPHONE_PERMITTED,
+          "the permitted event parses");
+    check(parse("{\"v\":1,\"type\":\"event.microphone.permitted\",\"stream_id\":2}") == GM_BAD_MESSAGE,
+          "the permitted event has no other fields");
+}
+
 int main() {
+    test_permitted_event();
     test_messages();
     test_negotiation();
     test_permission();

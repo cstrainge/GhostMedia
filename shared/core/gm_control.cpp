@@ -1236,6 +1236,14 @@ gm_status validate_event(const JsonValue &root, const std::string &type, gm_cont
         return GM_OK;
     }
 
+    if (type == "event.microphone.permitted") {
+        if (!object_has_exact_keys(root, {"v", "type"})) {
+            return GM_BAD_MESSAGE;
+        }
+        out_info->kind = GM_CONTROL_EVENT_MICROPHONE_PERMITTED;
+        return GM_OK;
+    }
+
     if (type == "event.session.expiring") {
         const std::string *reason = nullptr;
         if (!object_has_exact_keys(root, {"v", "type", "reason", "deadline_monotonic_ns"}) ||

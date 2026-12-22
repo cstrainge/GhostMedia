@@ -91,7 +91,7 @@ and reconnects by itself whenever the stream ends.
 `--microphone` also feeds the Mac's microphone to **Microphone (GhostMedia)**, which
 needs the driver below. The Mac captures only while an app on this PC records, and only
 if its owner allows it. If the Mac refuses, the client asks again when the next
-recording starts; the speakers keep playing either way.
+recording starts or its owner allows it; the speakers keep playing either way.
 
 The client connects only to the paired Mac. `--phase3-test` selects the public Phase 3
 test identities instead; use that only on a private network.
