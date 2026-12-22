@@ -481,8 +481,8 @@ permission. This was started at the owner's request before the Phase 6 exit chec
   no microphone packets while muted, and the same stream carried on afterwards.
 - [x] Permission withdrawn during a recording. The Mac closed the microphone within about
   10 ms, and the PC received `event.stream.stopped` and no more audio.
-- [ ] Permission restored during a recording brings the microphone back. Implemented
-  on both sides with `event.microphone.permitted`; not yet tried live.
+- [x] Permission restored during a recording brings the microphone back. The PC received
+  one `event.microphone.permitted`, sent one `stream.start`, and had audio 0.82 s later.
 - [ ] Speakers stay free of static when a recording starts or stops. The owner heard some
   twice, short and "glitchy". Both times macOS restarted the speaker hardware twice within
   about 100 ms, but it also did so at other openings and closings where no static was
