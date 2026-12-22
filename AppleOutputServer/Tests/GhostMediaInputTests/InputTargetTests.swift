@@ -35,6 +35,14 @@ private final class Desk: InputTargetEnvironment {
     var homeEdge = InputEdge.left
     var isPointerHeld = false
     var doubleClickInterval = 0.5
+    var pointerPosition: CGPoint?
+    var local = LocalInput()
+    var changes: [Bool] = []
+    func takeLocalInput() -> LocalInput {
+        defer { local = LocalInput() }
+        return local
+    }
+    func controlChanged(isControlled: Bool) { changes.append(isControlled) }
 }
 
 /// A target with a clock and a source that adds up its totals.
@@ -206,6 +214,57 @@ private final class Rig {
     // The counts still arrive, though the pointer stays.
     #expect(rig.recorder.actions.last == .move(position, -50, 0, nil))
     #expect(rig.target.isControlled)
+}
+
+@Test func aHeldPointerStaysWhereTheAppPutIt() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.move(300)
+    // The game centres and hides it.
+    rig.desk.isPointerHeld = true
+    rig.desk.pointerPosition = CGPoint(x: 500, y: 400)
+    for _ in 0..<50 { try rig.move(40, 7) }
+    #expect(rig.recorder.actions.last == .move(CGPoint(x: 500, y: 400), 40, 7, nil))
+    try rig.press(.left, true)
+    #expect(rig.recorder.position == CGPoint(x: 500, y: 400))
+    // It goes on from there when the game lets go.
+    rig.desk.isPointerHeld = false
+    try rig.move(10)
+    #expect(abs(rig.recorder.position.x - 500) < 30 && rig.recorder.position.x > 500)
+}
+
+@Test func anAppMovingTheFreePointerIsNoticedAfterAPause() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.move(10)
+    rig.desk.pointerPosition = CGPoint(x: 700, y: 600)
+    try rig.move(1)
+    #expect(rig.recorder.position.x < 100)
+    try rig.move(1, after: 0.1)
+    #expect(abs(rig.recorder.position.x - 700) < 5)
+}
+
+@Test func localUseIsNoticedWithoutAMessage() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.desk.local = LocalInput(movement: 30)
+    #expect(rig.target.tick(at: rig.now + 0.02).isEmpty)
+    rig.desk.local = LocalInput(movement: 30)
+    #expect(rig.target.tick(at: rig.now + 0.04).map(\.event) == [.leave(.localInput)])
+    rig.number = 3
+    try rig.enter()
+    rig.desk.local = LocalInput(isPressed: true)
+    #expect(rig.target.tick(at: rig.now + 0.02).map(\.event) == [.leave(.localInput)])
+    #expect(rig.desk.changes == [true, false, true, false])
+}
+
+@Test func roundTripsAreMeasured() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.now += 0.03
+    _ = try rig.send(.aliveReply(microseconds: 100_010_000))
+    #expect(rig.target.roundTrips.count == 1)
+    #expect(abs(rig.target.roundTrips.longest - 0.02) < 0.001)
 }
 
 @Test func anAppPlacingThePointerIsNotAPush() throws {
@@ -405,7 +464,7 @@ func everyEdgeMapsWholeAndBack(edge: InputEdge) throws {
 
 @Test func buildsMacEventsWithoutPostingThem() throws {
     var events: [CGEvent] = []
-    let mac = MacInputEvents(isScrollingNatural: false) { events.append($0) }
+    let mac = MacInputEvents(isScrollingNatural: { false }) { events.append($0) }
     let point = CGPoint(x: 100, y: 50)
     mac.move(to: point, countsX: -7, countsY: 9, held: nil)
     mac.move(to: point, countsX: 1, countsY: 0, held: .right)

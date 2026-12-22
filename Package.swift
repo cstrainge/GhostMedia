@@ -84,8 +84,13 @@ let package = Package(
             path: "AppleOutputServer/Sources/GhostMediaVideo"
         ),
         .target(
+            name: "GhostMediaCursor",
+            path: "AppleOutputServer/Sources/GhostMediaCursor",
+            linkerSettings: [.linkedFramework("CoreGraphics")]
+        ),
+        .target(
             name: "GhostMediaInput",
-            dependencies: ["GhostMediaProtocolBridge"],
+            dependencies: ["GhostMediaCursor", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaInput"
         ),
         .target(
@@ -108,6 +113,11 @@ let package = Package(
             path: "AppleOutputServer/Sources/GhostMediaAudioProbe"
         ),
         .executableTarget(
+            name: "GhostMediaPointerProbe",
+            dependencies: ["GhostMediaInput", "GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Sources/GhostMediaPointerProbe"
+        ),
+        .executableTarget(
             name: "GhostMediaAppleHarness",
             dependencies: ["GhostMediaProtocolBridge", "GhostMediaAppleSecurity"],
             path: "AppleOutputServer/Sources/GhostMediaAppleHarness"
@@ -115,7 +125,8 @@ let package = Package(
         .executableTarget(
             name: "GhostMediaMac",
             dependencies: [
-                "GhostMediaAppleCore", "GhostMediaAppleUI", "GhostMediaReceiver", "GhostMediaVideo",
+                "GhostMediaAppleCore", "GhostMediaAppleUI", "GhostMediaInput", "GhostMediaReceiver",
+                "GhostMediaVideo",
             ],
             path: "AppleOutputServer/Sources/GhostMediaMac"
         ),

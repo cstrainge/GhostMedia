@@ -98,7 +98,8 @@ struct PairingView: View {
                 set: { isAllowed in Task { await model.setControlAllowed(isAllowed) } }
             ))
             Text("Anyone using the client can then do almost anything on this Mac. Use this Mac's "
-                + "own mouse or keyboard to take control back.")
+                + "own mouse or keyboard to take control back. This window ignores the client's "
+                + "clicks.")
                 .font(.callout).foregroundStyle(.secondary)
             if control.isAllowed {
                 Label(control.statusText, systemImage: "cursorarrow")

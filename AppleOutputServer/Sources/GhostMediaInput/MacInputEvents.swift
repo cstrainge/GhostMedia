@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 import GhostMediaProtocolBridge
 
-/// Builds the macOS events for injected input and hands them to `post`. It never posts one
-/// itself, so tests can look at them without moving the pointer.
+/// Builds the macOS events for injected input and hands them to `post`, so tests can look at
+/// them without moving the pointer.
 public final class MacInputEvents: InputInjector {
     /// Marks our own events, so that this computer never forwards or reacts to them.
     public static let marker: Int64 = 0x474D_494E
@@ -12,11 +12,25 @@ public final class MacInputEvents: InputInjector {
     private static let pointsPerNotch = 48.0
 
     private let source: CGEventSource?
-    private let isScrollingNatural: Bool
+    private let isScrollingNatural: () -> Bool
     private let post: (CGEvent) -> Void
     private var scrollRemainder = CGVector.zero
 
-    public init(isScrollingNatural: Bool, post: @escaping (CGEvent) -> Void) {
+    /// Posts to this Mac, with its owner's scrolling direction. Needs Accessibility.
+    public static func live() -> MacInputEvents {
+        MacInputEvents(isScrollingNatural: {
+            UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
+        }) { $0.post(tap: .cghidEventTap) }
+    }
+
+    /// Whether an event came from here.
+    public static func isInjected(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == marker
+    }
+
+    public init(
+        isScrollingNatural: @escaping () -> Bool, post: @escaping (CGEvent) -> Void
+    ) {
         source = CGEventSource(stateID: .hidSystemState)
         self.isScrollingNatural = isScrollingNatural
         self.post = post
@@ -63,7 +77,7 @@ public final class MacInputEvents: InputInjector {
 
     public func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint) {
         // macOS counts leftward as positive, the opposite of the protocol.
-        let direction = isScrollingNatural ? -1.0 : 1.0
+        let direction = isScrollingNatural() ? -1.0 : 1.0
         let scale = direction * Self.pointsPerNotch / 120
         scrollRemainder.dy += Double(vertical) * scale
         scrollRemainder.dx -= Double(horizontal) * scale

@@ -203,8 +203,8 @@ moved. This must work in both directions, as if the mouse were attached to the t
   because games let go of the pointer and ignore the mouse when they lose it.
 - Apps that read the raw mouse get the counts unchanged. The curve affects only the
   visible pointer.
-- macOS has no supported way to ask whether another app holds the pointer. Where it can
-  only be guessed, the shortcut that keeps control on one computer is the real protection.
+- macOS has no supported way to ask whether another app holds the pointer. The target takes a
+  hidden pointer to mean that it is held. Where it can only be guessed, the shortcut that keeps control on one computer is the real protection.
 - While an app on the target holds the pointer, the target does not look for the edge, so
   a fast turn in a game cannot send control home. The shortcut still works.
 - While an app on the source holds or confines the pointer, or fills the screen, the
@@ -284,6 +284,16 @@ even if its network or user-interface thread is blocked.
   has not been measured; that needs the game to count what it receives.
 - **Windows target:** an ordinary app cannot type into administrators' windows, the lock
   screen or permission prompts. This stays a documented limit.
+- **macOS target:** tested on 2026-12-22 on macOS 27.0.1 with `GhostMediaPointerProbe`.
+  - A window received every count in full, with the pointer free and while it was held as
+    winit holds it for games: 200 moves at 125 per second, 500 at 1000 per second, and 50 at
+    once. macOS merged some moves and added their counts.
+  - A position sent while an app holds the pointer still moves it. The pointer could leave
+    the game's window, and the next click would land elsewhere. So while the pointer is
+    hidden the target sends the place where it already is, and looks for no edge.
+  - Another process can see within 20 ms that the pointer is hidden, but only through a call
+    that macOS has deprecated (`CGCursorIsVisible`).
+  - Buttons, double clicks, dragging and scrolling arrived as sent.
 - **macOS:** both roles need permission from the user in System Settings. Secure input,
   used for password fields, can hide the Mac's keyboard from the source role.
 - **Security software:** intercepting keys resembles a keylogger. Test with Microsoft
