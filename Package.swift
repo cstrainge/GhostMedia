@@ -84,6 +84,11 @@ let package = Package(
             path: "AppleOutputServer/Sources/GhostMediaVideo"
         ),
         .target(
+            name: "GhostMediaInput",
+            dependencies: ["GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Sources/GhostMediaInput"
+        ),
+        .target(
             name: "GhostMediaReceiver",
             dependencies: [
                 "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
@@ -140,6 +145,11 @@ let package = Package(
             name: "GhostMediaVideoTests",
             dependencies: ["GhostMediaVideo"],
             path: "AppleOutputServer/Tests/GhostMediaVideoTests"
+        ),
+        .testTarget(
+            name: "GhostMediaInputTests",
+            dependencies: ["GhostMediaInput", "GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Tests/GhostMediaInputTests"
         ),
         .testTarget(
             name: "GhostMediaReceiverTests",

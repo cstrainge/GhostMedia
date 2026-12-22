@@ -1,0 +1,302 @@
+import CoreGraphics
+import GhostMediaProtocolBridge
+
+/// What the target does to this computer. Nothing else in this module touches it.
+public protocol InputInjector: AnyObject {
+    /// Moves the pointer. The counts are the mouse's own movement, for apps that hold the
+    /// pointer; the position is where the visible pointer belongs. `held` is the button
+    /// pressed first among those still down.
+    func move(to position: CGPoint, countsX: Int32, countsY: Int32, held: InputButton?)
+    func button(_ button: InputButton, isDown: Bool, at position: CGPoint, clickCount: Int)
+    /// 120 is one notch, away from the user or rightward.
+    func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint)
+}
+
+/// What the target has to know about this computer. It is asked again for every event, so
+/// each answer must be quick.
+public protocol InputTargetEnvironment: AnyObject {
+    /// The owner lets this peer control the computer.
+    var isControlAllowed: Bool { get }
+    var isLocked: Bool { get }
+    /// Nil while input cannot be injected, for example without Accessibility.
+    var layout: ScreenLayout? { get }
+    /// The edge of this computer that leads to the peer.
+    var homeEdge: InputEdge { get }
+    /// An app seems to be holding or hiding the pointer, so an edge means nothing.
+    var isPointerHeld: Bool { get }
+    var doubleClickInterval: Double { get }
+}
+
+/// Everything marked for tuning in docs/12. Times are in seconds.
+public struct InputTargetTuning: Sendable {
+    public var arrivalInset: CGFloat = 80
+    /// Going home is possible once the pointer is this far from the edge, or after the
+    /// delay, so that someone who changes their mind at once is not stuck.
+    public var clearDistance: CGFloat = 120
+    public var clearDelay = 0.5
+    public var pushCounts = 40.0
+    public var pushWindow = 0.15
+    public var aliveInterval = 0.25
+    public var timeout = 1.0
+    /// Movement of this computer's own mouse that takes control back.
+    public var localCounts = 40.0
+    public var localWindow = 0.5
+    public var clickDistance: CGFloat = 5
+    public var curve = PointerCurve()
+
+    public init() {}
+}
+
+public enum InputTargetError: Error, Equatable, Sendable {
+    /// The control number did not rise, or belongs to this side.
+    case invalidControlNumber
+    /// A message that only this side may send.
+    case unexpectedMessage
+}
+
+/// Lets a peer control this computer's pointer: decides what to inject, when control ends,
+/// and what has to be released. It has no thread, clock or connection of its own. Use it
+/// from one thread and pass the time from one monotonic clock.
+///
+/// Each call returns the messages to send, in order. After an error, or when the connection
+/// ends, call `stop()`.
+public final class InputTarget {
+    private struct Control {
+        let number: UInt32
+        var totals = InputTotals()
+        var position: CGPoint
+        let began: Double
+        var lastReceived: Double
+        var lastAlive: Double
+        var lastMove: Double
+        var mayGoHome = false
+        var held: [InputButton] = []
+        var push = Push()
+        var localMovement = Push()
+        var lastClick: Click?
+    }
+
+    /// Movement added up over a short window.
+    private struct Push {
+        private var samples: [(time: Double, counts: Double)] = []
+
+        mutating func add(_ counts: Double, at now: Double, window: Double) -> Double {
+            samples.append((now, counts))
+            samples.removeAll { now - $0.time > window }
+            return samples.reduce(0) { $0 + $1.counts }
+        }
+
+        mutating func reset() { samples.removeAll() }
+    }
+
+    private struct Click {
+        let button: InputButton
+        let time: Double
+        let position: CGPoint
+        let count: Int
+    }
+
+    private let injector: InputInjector
+    private let environment: InputTargetEnvironment
+    private let tuning: InputTargetTuning
+    /// 1 when the peer is the client, whose control numbers are odd.
+    private let peerParity: UInt32
+    private var lastControl: UInt32 = 0
+    private var control: Control?
+
+    public init(
+        injector: InputInjector, environment: InputTargetEnvironment, peerIsClient: Bool,
+        tuning: InputTargetTuning = .init()
+    ) {
+        self.injector = injector
+        self.environment = environment
+        self.tuning = tuning
+        peerParity = peerIsClient ? 1 : 0
+    }
+
+    public var isControlled: Bool { control != nil }
+
+    public func receive(_ message: InputMessage, at now: Double) throws -> [InputMessage] {
+        // Check the time first: a message that arrives too late must not revive control.
+        var replies = tick(at: now)
+        if case .enter(_, let position) = message.event {
+            return replies + (try enter(message.control, position: position, at: now))
+        }
+        switch message.event {
+        case .accept, .refuse: throw InputTargetError.unexpectedMessage
+        default: break
+        }
+        guard control?.number == message.control else { return replies }
+        control?.lastReceived = now
+        switch message.event {
+        case .move(let totals):
+            replies += move(to: totals, at: now, mayGoHome: true)
+        case .button(let button, let isDown, let totals):
+            _ = move(to: totals, at: now, mayGoHome: false)
+            press(button, isDown: isDown, at: now)
+        case .wheel(let vertical, let horizontal, let totals):
+            _ = move(to: totals, at: now, mayGoHome: false)
+            if let position = control?.position {
+                injector.scroll(vertical: vertical, horizontal: horizontal, at: position)
+            }
+        case .leave:
+            stop()
+        case .alive(let microseconds):
+            replies.append(
+                InputMessage(
+                    control: message.control, event: .aliveReply(microseconds: microseconds)))
+        case .key, .aliveReply, .enter, .accept, .refuse:
+            // Version 1 has no keyboard yet.
+            break
+        }
+        return replies
+    }
+
+    /// Call at least every 50 ms during control. It keeps the connection alive and ends
+    /// control when the peer goes quiet, permission is withdrawn or the computer locks.
+    public func tick(at now: Double) -> [InputMessage] {
+        guard let current = control else { return [] }
+        if now - current.lastReceived >= tuning.timeout {
+            stop()
+            return []
+        }
+        if !environment.isControlAllowed { return end(.permission) }
+        if environment.isLocked { return end(.locked) }
+        guard let layout = environment.layout else { return end(.ending) }
+        control?.position = layout.nearestPoint(to: current.position)
+        guard now - current.lastAlive >= tuning.aliveInterval else { return [] }
+        control?.lastAlive = now
+        let microseconds = UInt64(max(now, 0) * 1_000_000)
+        return [InputMessage(control: current.number, event: .alive(microseconds: microseconds))]
+    }
+
+    /// Releases everything held and ends control, telling the peer why.
+    public func end(_ reason: InputLeaveReason) -> [InputMessage] {
+        guard let number = control?.number else { return [] }
+        stop()
+        return [InputMessage(control: number, event: .leave(reason))]
+    }
+
+    /// Releases everything held and ends control without a message.
+    public func stop() {
+        guard let ended = control else { return }
+        control = nil
+        for button in ended.held.reversed() {
+            injector.button(button, isDown: false, at: ended.position, clickCount: 1)
+        }
+    }
+
+    /// Someone moved this computer's own mouse. A bumped desk is not enough to take over.
+    public func localMouseMoved(x: Double, y: Double, at now: Double) -> [InputMessage] {
+        let moved =
+            control?.localMovement.add(hypot(x, y), at: now, window: tuning.localWindow) ?? 0
+        return moved >= tuning.localCounts ? end(.localInput) : []
+    }
+
+    /// Someone used a key or button of this computer.
+    public func localKeyOrButtonPressed() -> [InputMessage] { end(.localInput) }
+
+    /// An app put the pointer somewhere, as games do when they centre it. That is not the
+    /// user's movement, so it never counts toward going home.
+    public func pointerWasPlaced(at position: CGPoint) {
+        guard let layout = environment.layout else { return }
+        control?.position = layout.nearestPoint(to: position)
+        control?.push.reset()
+    }
+
+    private func enter(
+        _ number: UInt32, position: UInt16, at now: Double
+    ) throws -> [InputMessage] {
+        guard number > lastControl, number % 2 == peerParity else {
+            throw InputTargetError.invalidControlNumber
+        }
+        lastControl = number
+        // The peer starts again only when it no longer has the earlier control.
+        stop()
+        func refuse(_ reason: InputRefusal) -> [InputMessage] {
+            [InputMessage(control: number, event: .refuse(reason))]
+        }
+        guard environment.isControlAllowed else { return refuse(.permission) }
+        guard !environment.isLocked else { return refuse(.locked) }
+        guard let layout = environment.layout else { return refuse(.unavailable) }
+        let arrival = layout.arrival(
+            through: environment.homeEdge, position: position, inset: tuning.arrivalInset)
+        control = Control(
+            number: number, position: arrival, began: now, lastReceived: now, lastAlive: now,
+            lastMove: now)
+        injector.move(to: arrival, countsX: 0, countsY: 0, held: nil)
+        return [InputMessage(control: number, event: .accept)]
+    }
+
+    private func move(
+        to totals: InputTotals, at now: Double, mayGoHome: Bool
+    ) -> [InputMessage] {
+        guard var current = control, let layout = environment.layout else { return [] }
+        let countsX = totals.x &- current.totals.x
+        let countsY = totals.y &- current.totals.y
+        guard countsX != 0 || countsY != 0 else { return [] }
+        let counts = CGVector(dx: Double(countsX), dy: Double(countsY))
+        let edge = environment.homeEdge
+        let wasAtEdge = layout.distance(from: current.position, to: edge).map { $0 < 1 } ?? false
+        let isHeld = environment.isPointerHeld
+        current.totals = totals
+        if !isHeld {
+            current.position = layout.moving(
+                current.position,
+                by: tuning.curve.points(counts: counts, interval: now - current.lastMove))
+        }
+        current.lastMove = now
+        injector.move(
+            to: current.position, countsX: countsX, countsY: countsY, held: current.held.first)
+
+        let distance = layout.distance(from: current.position, to: edge)
+        if now - current.began >= tuning.clearDelay
+            || distance.map({ $0 >= tuning.clearDistance }) ?? true
+        {
+            current.mayGoHome = true
+        }
+        let outward: Double =
+            switch edge {
+            case .left: -counts.dx
+            case .right: counts.dx
+            case .top: -counts.dy
+            case .bottom: counts.dy
+            }
+        // Only movement made while already at the edge is a push. The movement that got the
+        // pointer there does not count, so a fast flick stops at the edge.
+        var pushed = 0.0
+        if mayGoHome, current.mayGoHome, !isHeld, current.held.isEmpty, wasAtEdge, outward > 0,
+            distance.map({ $0 < 1 }) ?? false
+        {
+            pushed = current.push.add(outward, at: now, window: tuning.pushWindow)
+        } else {
+            current.push.reset()
+        }
+        control = current
+        guard pushed >= tuning.pushCounts else { return [] }
+        return end(.edge(position: layout.position(of: current.position, along: edge)))
+    }
+
+    private func press(_ button: InputButton, isDown: Bool, at now: Double) {
+        guard var current = control, current.held.contains(button) != isDown else { return }
+        if isDown {
+            var count = 1
+            if let last = current.lastClick, last.button == button,
+                now - last.time <= environment.doubleClickInterval,
+                hypot(
+                    last.position.x - current.position.x, last.position.y - current.position.y)
+                    <= tuning.clickDistance
+            {
+                count = last.count + 1
+            }
+            current.lastClick = Click(
+                button: button, time: now, position: current.position, count: count)
+            current.held.append(button)
+        } else {
+            current.held.removeAll { $0 == button }
+        }
+        control = current
+        let count = current.lastClick.map { $0.button == button ? $0.count : 1 } ?? 1
+        injector.button(button, isDown: isDown, at: current.position, clickCount: count)
+    }
+}

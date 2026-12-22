@@ -1,0 +1,436 @@
+import CoreGraphics
+import Foundation
+import GhostMediaProtocolBridge
+import Testing
+
+@testable import GhostMediaInput
+
+private final class Recorder: InputInjector {
+    enum Action: Equatable {
+        case move(CGPoint, Int32, Int32, InputButton?)
+        case button(InputButton, Bool, Int)
+        case scroll(Int32, Int32)
+    }
+    var actions: [Action] = []
+    var position = CGPoint.zero
+    func move(to position: CGPoint, countsX: Int32, countsY: Int32, held: InputButton?) {
+        self.position = position
+        actions.append(.move(position, countsX, countsY, held))
+    }
+    func button(_ button: InputButton, isDown: Bool, at position: CGPoint, clickCount: Int) {
+        actions.append(.button(button, isDown, clickCount))
+    }
+    func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint) {
+        actions.append(.scroll(vertical, horizontal))
+    }
+    var releases: [Action] {
+        actions.filter { if case .button(_, false, _) = $0 { true } else { false } }
+    }
+}
+
+private final class Desk: InputTargetEnvironment {
+    var isControlAllowed = true
+    var isLocked = false
+    var layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
+    var homeEdge = InputEdge.left
+    var isPointerHeld = false
+    var doubleClickInterval = 0.5
+}
+
+/// A target with a clock and a source that adds up its totals.
+private final class Rig {
+    let recorder = Recorder()
+    let desk = Desk()
+    let target: InputTarget
+    var now = 100.0
+    var totals = InputTotals()
+    var number: UInt32 = 1
+
+    init() {
+        target = InputTarget(injector: recorder, environment: desk, peerIsClient: true)
+    }
+    func send(_ event: InputEvent, control: UInt32? = nil) throws -> [InputEvent] {
+        try target.receive(InputMessage(control: control ?? number, event: event), at: now)
+            .map(\.event)
+    }
+    @discardableResult
+    func enter(position: UInt16 = 32768) throws -> [InputEvent] {
+        totals = InputTotals()
+        return try send(.enter(edge: .right, position: position))
+    }
+    /// Without `alive` messages, which the timing tests check.
+    @discardableResult
+    func move(_ x: Int32, _ y: Int32 = 0, after: Double = 0.01) throws -> [InputEvent] {
+        now += after
+        totals.x &+= x
+        totals.y &+= y
+        return try send(.move(totals)).filter { if case .alive = $0 { false } else { true } }
+    }
+    @discardableResult
+    func press(_ button: InputButton, _ isDown: Bool) throws -> [InputEvent] {
+        now += 0.01
+        return try send(.button(button, isDown: isDown, totals))
+    }
+    /// Leaves the pointer pinned at the left edge with no push counted.
+    func reachEdge() throws {
+        try move(200, after: 0.6)
+        for _ in 0..<20 where recorder.position.x > 0 { try move(-100) }
+        #expect(recorder.position.x == 0)
+        now += 0.2
+    }
+}
+
+@Test func arrivesWellInsideTheScreen() throws {
+    let rig = Rig()
+    #expect(try rig.enter() == [.accept])
+    #expect(rig.recorder.position.x == 80)
+    #expect(abs(rig.recorder.position.y - 399.5) < 0.1)
+    #expect(rig.target.isControlled)
+}
+
+@Test func refusesWithTheReason() throws {
+    let rig = Rig()
+    rig.desk.isControlAllowed = false
+    #expect(try rig.enter() == [.refuse(.permission)])
+    rig.desk.isControlAllowed = true
+    rig.desk.isLocked = true
+    rig.number = 3
+    #expect(try rig.enter() == [.refuse(.locked)])
+    rig.desk.isLocked = false
+    rig.desk.layout = nil
+    rig.number = 5
+    #expect(try rig.enter() == [.refuse(.unavailable)])
+    #expect(rig.recorder.actions.isEmpty)
+    #expect(try rig.move(10).isEmpty)
+    #expect(rig.recorder.actions.isEmpty)
+}
+
+@Test func controlNumbersMustRiseAndBelongToThePeer() throws {
+    let rig = Rig()
+    rig.number = 5
+    try rig.enter()
+    for bad: UInt32 in [5, 3, 6] {
+        #expect(throws: InputTargetError.invalidControlNumber) {
+            try rig.send(.enter(edge: .right, position: 0), control: bad)
+        }
+    }
+    #expect(throws: InputTargetError.unexpectedMessage) { try rig.send(.accept) }
+}
+
+@Test func countsArriveUnchangedAndWrap() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.move(.max)
+    rig.recorder.actions = []
+    try rig.move(7, -3)
+    guard case .move(_, 7, -3, nil) = rig.recorder.actions.last else {
+        Issue.record("wrong counts: \(rig.recorder.actions)")
+        return
+    }
+}
+
+@Test func oldControlIsIgnored() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.number = 3
+    try rig.enter()
+    let before = rig.recorder.actions
+    #expect(try rig.send(.move(InputTotals(x: 50)), control: 1).isEmpty)
+    #expect(try rig.send(.leave(.shortcut), control: 1).isEmpty)
+    #expect(rig.recorder.actions == before)
+    #expect(rig.target.isControlled)
+}
+
+@Test func aDeliberatePushGoesHome() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.reachEdge()
+    #expect(try rig.move(-20).isEmpty)
+    guard case .leave(.edge(let position)) = try rig.move(-20).last else {
+        Issue.record("did not go home")
+        return
+    }
+    #expect(abs(Int(position) - 32768) < 100)
+    #expect(!rig.target.isControlled)
+}
+
+@Test func aSlowOrBrokenPushDoesNot() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.reachEdge()
+    for _ in 0..<20 { #expect(try rig.move(-20, after: 0.16).isEmpty) }
+    #expect(try rig.move(-30, after: 0.2).isEmpty)
+    try rig.move(5)
+    try rig.move(-10)
+    #expect(try rig.move(-30).isEmpty)
+    #expect(rig.target.isControlled)
+}
+
+@Test func aFastFlickStopsAtTheEdge() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.move(300, after: 0.6)
+    #expect(try rig.move(-3000).isEmpty)
+    #expect(rig.recorder.position.x == 0)
+    #expect(rig.target.isControlled)
+}
+
+@Test func cannotBounceStraightBackButIsNotStuck() throws {
+    let rig = Rig()
+    try rig.enter()
+    // Arrives and is pushed straight back, for less than half a second.
+    for _ in 0..<40 { #expect(try rig.move(-50).isEmpty) }
+    #expect(rig.recorder.position.x == 0)
+    // The same person keeps pushing, and gets home soon after.
+    var replies: [InputEvent] = []
+    for _ in 0..<15 where replies.isEmpty { replies = try rig.move(-50) }
+    #expect(!rig.target.isControlled)
+}
+
+@Test func aHeldButtonOrPointerNeverGoesHome() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.reachEdge()
+    try rig.press(.left, true)
+    for _ in 0..<10 { #expect(try rig.move(-50).isEmpty) }
+    guard case .move(_, -50, 0, .left) = rig.recorder.actions.last else {
+        Issue.record("not a drag")
+        return
+    }
+    try rig.press(.left, false)
+    rig.desk.isPointerHeld = true
+    let position = rig.recorder.position
+    for _ in 0..<10 { #expect(try rig.move(-50).isEmpty) }
+    // The counts still arrive, though the pointer stays.
+    #expect(rig.recorder.actions.last == .move(position, -50, 0, nil))
+    #expect(rig.target.isControlled)
+}
+
+@Test func anAppPlacingThePointerIsNotAPush() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.reachEdge()
+    #expect(try rig.move(-30).isEmpty)
+    rig.target.pointerWasPlaced(at: CGPoint(x: 0, y: 400))
+    #expect(try rig.move(-30).isEmpty)
+    #expect(rig.target.isControlled)
+}
+
+@Test func aClickLandsAfterItsMovement() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.recorder.actions = []
+    rig.now += 0.01
+    _ = try rig.send(.button(.right, isDown: true, InputTotals(x: 30)))
+    #expect(rig.recorder.actions.count == 2)
+    guard case .move(_, 30, 0, nil) = rig.recorder.actions[0] else {
+        Issue.record("no movement first")
+        return
+    }
+    #expect(rig.recorder.actions[1] == .button(.right, true, 1))
+}
+
+@Test func countsClicks() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.recorder.actions = []
+    for _ in 0..<2 {
+        try rig.press(.left, true)
+        try rig.press(.left, false)
+    }
+    try rig.press(.right, true)
+    try rig.press(.right, false)
+    rig.now += 0.4
+    try rig.move(100)
+    try rig.press(.left, true)
+    let counts = rig.recorder.actions.compactMap {
+        if case .button(_, _, let count) = $0 { count } else { nil }
+    }
+    #expect(counts == [1, 1, 2, 2, 1, 1, 1])
+}
+
+@Test func repeatedButtonStatesAreIgnored() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.recorder.actions = []
+    try rig.press(.left, false)
+    try rig.press(.left, true)
+    try rig.press(.left, true)
+    #expect(rig.recorder.actions == [.button(.left, true, 1)])
+}
+
+/// Section 7: each way control can end, with two buttons held.
+@Test(arguments: [
+    "leave", "silence", "permission", "lock", "screens", "key", "mouse", "connection", "enter",
+])
+func releasesEverythingWhenControlEnds(cause: String) throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.press(.left, true)
+    try rig.press(.back, true)
+    #expect(rig.recorder.releases.isEmpty)
+    var sent: [InputEvent] = []
+    var expected: [InputEvent] = []
+    var isStillControlled = false
+    switch cause {
+    case "leave": sent = try rig.send(.leave(.shortcut))
+    case "silence":
+        sent = rig.target.tick(at: rig.now + 1).map(\.event)
+    case "permission":
+        rig.desk.isControlAllowed = false
+        sent = try rig.move(10)
+        expected = [.leave(.permission)]
+        guard case .button = rig.recorder.actions.last else {
+            Issue.record("moved without permission")
+            return
+        }
+    case "lock":
+        rig.desk.isLocked = true
+        sent = rig.target.tick(at: rig.now).map(\.event)
+        expected = [.leave(.locked)]
+    case "screens":
+        rig.desk.layout = nil
+        sent = rig.target.tick(at: rig.now).map(\.event)
+        expected = [.leave(.ending)]
+    case "key":
+        sent = rig.target.localKeyOrButtonPressed().map(\.event)
+        expected = [.leave(.localInput)]
+    case "mouse":
+        #expect(rig.target.localMouseMoved(x: 20, y: 0, at: rig.now).isEmpty)
+        sent = rig.target.localMouseMoved(x: 0, y: 20, at: rig.now + 0.1).map(\.event)
+        expected = [.leave(.localInput)]
+    case "connection": rig.target.stop()
+    default:
+        rig.number = 3
+        sent = try rig.enter()
+        expected = [.accept]
+        isStillControlled = true
+    }
+    #expect(sent == expected)
+    #expect(rig.recorder.releases == [.button(.back, false, 1), .button(.left, false, 1)])
+    #expect(rig.target.isControlled == isStillControlled)
+    let after = rig.recorder.actions.count
+    rig.target.stop()
+    #expect(rig.recorder.actions.count == after)
+}
+
+@Test func aBumpedDeskKeepsControl() throws {
+    let rig = Rig()
+    try rig.enter()
+    for step in 0..<20 {
+        let time = rig.now + Double(step) * 0.6
+        #expect(rig.target.localMouseMoved(x: 30, y: 0, at: time).isEmpty)
+    }
+}
+
+@Test func aLateMessageDoesNotReviveControl() throws {
+    let rig = Rig()
+    try rig.enter()
+    let before = rig.recorder.actions
+    #expect(try rig.move(10, after: 1.5).isEmpty)
+    #expect(rig.recorder.actions == before)
+    #expect(!rig.target.isControlled)
+}
+
+@Test func aliveIsSentAndAnswered() throws {
+    let rig = Rig()
+    #expect(rig.target.tick(at: 1).isEmpty)
+    try rig.enter()
+    #expect(rig.target.tick(at: rig.now + 0.2).isEmpty)
+    #expect(
+        rig.target.tick(at: rig.now + 0.25).map(\.event) == [.alive(microseconds: 100_250_000)])
+    #expect(rig.target.tick(at: rig.now + 0.3).isEmpty)
+    #expect(try rig.send(.alive(microseconds: 42)) == [.aliveReply(microseconds: 42)])
+}
+
+@Test func theOutermostScreenLeadsHome() throws {
+    let layout = try #require(
+        ScreenLayout(screens: [
+            CGRect(x: 0, y: 0, width: 1000, height: 800),
+            CGRect(x: -500, y: 200, width: 500, height: 400),
+        ]))
+    let arrival = layout.arrival(through: .left, position: 0, inset: 80)
+    #expect(arrival == CGPoint(x: -420, y: 200))
+    // From the first screen the second is open, except where there is no screen beside it.
+    #expect(
+        layout.moving(CGPoint(x: 5, y: 300), by: CGVector(dx: -10, dy: 0))
+            == CGPoint(x: -5, y: 300))
+    #expect(
+        layout.moving(CGPoint(x: 5, y: 100), by: CGVector(dx: -10, dy: 0))
+            == CGPoint(x: 0, y: 100))
+    #expect(layout.distance(from: CGPoint(x: 0, y: 100), to: .left) == nil)
+    #expect(ScreenLayout(screens: [.zero]) == nil)
+}
+
+@Test(arguments: InputEdge.allCases)
+func everyEdgeMapsWholeAndBack(edge: InputEdge) throws {
+    let layout = try #require(
+        ScreenLayout(screens: [CGRect(x: 10, y: 20, width: 1512, height: 982)]))
+    for position: UInt16 in [0, 1, 20000, 65535] {
+        let point = layout.arrival(through: edge, position: position, inset: 80)
+        #expect(layout.position(of: point, along: edge) == position)
+        #expect(try #require(layout.distance(from: point, to: edge)) == 80)
+    }
+}
+
+@Test func everyMessageSurvivesTheWire() throws {
+    let totals = InputTotals(x: .min, y: .max)
+    var events: [InputEvent] = [
+        .enter(edge: .bottom, position: 65535), .accept, .refuse(.unavailable), .move(totals),
+        .wheel(vertical: -120, horizontal: 12000, totals),
+        .key(usagePage: 7, usage: 0xE3, isDown: true), .leave(.edge(position: 9)),
+        .leave(.shortcut), .leave(.localInput), .leave(.permission), .leave(.locked),
+        .leave(.tooLate), .leave(.ending), .alive(microseconds: .max),
+        .aliveReply(microseconds: 1),
+    ]
+    events += InputButton.allCases.map { .button($0, isDown: true, totals) }
+    var sender = InputMessageCodec()
+    var receiver = InputMessageCodec()
+    for event in events {
+        let message = InputMessage(control: 7, event: event)
+        #expect(try receiver.decode(try sender.encode(message)) == message)
+    }
+    #expect(throws: InputStreamError.malformed) {
+        try sender.encode(InputMessage(control: 0, event: .accept))
+    }
+    let skipped = try sender.encode(InputMessage(control: 7, event: .accept))
+    let next = try sender.encode(InputMessage(control: 7, event: .accept))
+    #expect(throws: InputStreamError.outOfSequence) { try receiver.decode(next) }
+    #expect(throws: Never.self) { try receiver.decode(skipped) }
+    #expect(throws: InputStreamError.outOfSequence) { try receiver.decode(skipped) }
+    #expect(throws: InputStreamError.malformed) { try receiver.decode(Data(count: 31)) }
+}
+
+@Test func buildsMacEventsWithoutPostingThem() throws {
+    var events: [CGEvent] = []
+    let mac = MacInputEvents(isScrollingNatural: false) { events.append($0) }
+    let point = CGPoint(x: 100, y: 50)
+    mac.move(to: point, countsX: -7, countsY: 9, held: nil)
+    mac.move(to: point, countsX: 1, countsY: 0, held: .right)
+    mac.button(.back, isDown: true, at: point, clickCount: 1)
+    mac.button(.left, isDown: false, at: point, clickCount: 2)
+    mac.scroll(vertical: 120, horizontal: 120, at: point)
+    #expect(
+        events.map(\.type) == [
+            .mouseMoved, .rightMouseDragged, .otherMouseDown, .leftMouseUp, .scrollWheel,
+        ])
+    #expect(events.allSatisfy { $0.location == point })
+    #expect(
+        events.allSatisfy {
+            $0.getIntegerValueField(.eventSourceUserData) == MacInputEvents.marker
+        })
+    #expect(events[0].getIntegerValueField(.mouseEventDeltaX) == -7)
+    #expect(events[0].getIntegerValueField(.mouseEventDeltaY) == 9)
+    #expect(events[2].getIntegerValueField(.mouseEventButtonNumber) == 3)
+    #expect(events[3].getIntegerValueField(.mouseEventClickState) == 2)
+    #expect(events[4].getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 48)
+    #expect(events[4].getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == -48)
+
+    // Small steps add up instead of being lost.
+    events = []
+    for _ in 0..<120 { mac.scroll(vertical: 1, horizontal: 0, at: point) }
+    let total = events.reduce(0) {
+        $0 + $1.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+    }
+    #expect((47...48).contains(total))
+}
