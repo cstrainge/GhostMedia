@@ -1,6 +1,8 @@
-// Streams a test tone or this PC's audio to an Apple output server until Ctrl+C.
+// Streams a test tone or this PC's audio to an Apple output server until Ctrl+C, and
+// optionally the Mac's microphone back.
 
 #include "loopback_source.h"
+#include "microphone_feeder.h"
 #include "pairing_store.h"
 #include "stream_supervisor.h"
 
@@ -58,8 +60,8 @@ private:
 // Prints what changed each second, so a problem can be placed in time.
 class Monitor {
 public:
-    Monitor(std::function<StreamStats()> stats, const LoopbackSource *capture)
-        : thread_([this, stats = std::move(stats), capture] { run(stats, capture); }) {}
+    Monitor(std::function<StreamStats()> stats, const LoopbackSource *capture, const MicrophoneFeeder *microphone)
+        : thread_([this, stats = std::move(stats), capture, microphone] { run(stats, capture, microphone); }) {}
     ~Monitor() {
         {
             const std::lock_guard lock(mutex_);
@@ -70,9 +72,11 @@ public:
     }
 
 private:
-    void run(const std::function<StreamStats()> &stats, const LoopbackSource *capture) {
+    void run(const std::function<StreamStats()> &stats, const LoopbackSource *capture,
+             const MicrophoneFeeder *microphone) {
         StreamStats sent = stats();
         CaptureStats captured = capture == nullptr ? CaptureStats{} : capture->stats();
+        MicrophoneStats heard = microphone == nullptr ? MicrophoneStats{} : microphone->stats();
         std::unique_lock lock(mutex_);
         for (int second = 1; !wake_.wait_for(lock, std::chrono::seconds(1), [&] { return done_; }); ++second) {
             const StreamStats now = stats();
@@ -91,6 +95,15 @@ private:
                         std::to_string(current.adjusted_packets - captured.adjusted_packets) + ", dropped " +
                         std::to_string(current.frames_dropped - captured.frames_dropped);
                 captured = current;
+            }
+            if (microphone != nullptr && microphone->recording() != 0u) {
+                const MicrophoneStats current = microphone->stats();
+                line += "; microphone received " + std::to_string(current.received - heard.received) + ", late " +
+                        std::to_string(current.stale - heard.stale) + ", concealed " +
+                        std::to_string(current.concealed - heard.concealed) + ", corrections " +
+                        std::to_string(current.corrections - heard.corrections) + ", queued " +
+                        std::to_string(current.buffered_frames);
+                heard = current;
             }
             std::cout << (line + '\n') << std::flush;
         }
@@ -114,10 +127,12 @@ void print_usage() {
     std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> [--phase3-test]\n"
                  "           [--source tone|system] [--seconds <1..86400>] [--udp-port <1..65535>]\n"
                  "           [--playout-target-ms <15..120>] [--volume <0..100>] [--rekey-seconds <20..1680>]\n"
-                 "           [--monitor]\n"
+                 "           [--microphone] [--monitor]\n"
                  "Without --seconds it runs until Ctrl+C and reconnects whenever the stream ends.\n"
                  "--volume scales the samples that are sent, in percent.\n"
                  "--rekey-seconds replaces the media keys more often than every 28 minutes, for tests.\n"
+                 "--microphone feeds the Mac's microphone to Microphone (GhostMedia) while an app\n"
+                 "records from it, if the Mac allows that.\n"
                  "--monitor prints a line of statistics every second.\n"
                  "--playout-target-ms sets the receiver's buffer; larger rides out more network delay.\n"
                  "--source system sends what this PC is playing; the default is a 440 Hz tone.\n"
@@ -189,6 +204,7 @@ int main(int argument_count, char **arguments) {
     bool phase3_test = false;
     bool system_audio = false;
     bool monitor = false;
+    bool use_microphone = false;
     uint32_t volume_percent = 100u;
     try {
         for (int index = 1; index < argument_count; ++index) {
@@ -198,6 +214,8 @@ int main(int argument_count, char **arguments) {
                 phase3_test = true;
             } else if (argument == "--volume" && remaining >= 1) {
                 volume_percent = parse_number(arguments[++index], 0u, 100u);
+            } else if (argument == "--microphone") {
+                use_microphone = true;
             } else if (argument == "--monitor") {
                 monitor = true;
             } else if (argument == "--connect" && remaining >= 2) {
@@ -261,6 +279,12 @@ int main(int argument_count, char **arguments) {
         if (system_audio) {
             system = std::make_unique<LoopbackSource>(log);
         }
+        std::unique_ptr<MicrophoneFeeder> microphone;
+        if (use_microphone) {
+            microphone = std::make_unique<MicrophoneFeeder>([] { return std::make_unique<MicrophoneDevice>(); },
+                                                            config.playout_target_ms, log);
+            config.microphone = microphone.get();
+        }
         ToneSource tone;
         QuieterSource source(system_audio ? static_cast<AudioSource &>(*system) : tone, volume_percent);
         const std::string started = std::string("streaming ") + (system_audio ? "system audio" : "a 440 Hz tone") +
@@ -269,7 +293,7 @@ int main(int argument_count, char **arguments) {
             const auto read = [&streamer] { return streamer.stats(); };
             try {
                 const std::unique_ptr<Monitor> statistics =
-                    monitor ? std::make_unique<Monitor>(read, system.get()) : nullptr;
+                    monitor ? std::make_unique<Monitor>(read, system.get(), microphone.get()) : nullptr;
                 run();
             } catch (...) {
                 stats = read();

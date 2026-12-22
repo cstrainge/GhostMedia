@@ -1035,6 +1035,7 @@ gm_status validate_error(const JsonValue &root, gm_control_message_info *out_inf
         return GM_BAD_MESSAGE;
     }
     (void)retryable;
+    copy_string_field(out_info->error_code, sizeof(out_info->error_code), *code);
     out_info->kind = GM_CONTROL_RESPONSE_ERROR;
     return GM_OK;
 }

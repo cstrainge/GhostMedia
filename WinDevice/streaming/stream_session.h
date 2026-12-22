@@ -2,6 +2,7 @@
 
 #include "audio_source.h"
 #include "media_crypto.h"
+#include "microphone_feeder.h"
 
 #include <atomic>
 #include <chrono>
@@ -23,6 +24,8 @@ struct StreamConfig {
     std::function<bool(const std::string &)> accept_server_id;
     const gm_runtime_identity *identity = nullptr;
     SpkiDigest server_digest{};
+    // Offers to receive the Mac's microphone when set. Must outlive the session.
+    MicrophoneSink *microphone = nullptr;
 
     // Protocol timings from docs/03 and docs/04. Tests shorten them.
     std::chrono::milliseconds path_refresh_interval{20'000};

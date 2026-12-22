@@ -1,15 +1,11 @@
 #include "stream_session.h"
 
+#include "media_channel.h"
 #include "packet_pacer.h"
-
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 
 #include <algorithm>
 #include <condition_variable>
 #include <cstring>
-#include <deque>
 #include <exception>
 #include <mutex>
 #include <optional>
@@ -32,10 +28,10 @@ constexpr auto kPacketInterval = milliseconds(5);
 constexpr auto kSendFreshness = milliseconds(GM_SEND_FRESHNESS_MS);
 constexpr uint64_t kDiscontinuityPackets = 120u / 5u;
 constexpr uint32_t kMaxConsecutiveSendFailures = 200u;
-constexpr size_t kChallengeBytes = 12u;
-constexpr size_t kMaxChallengeAttempts = 3u;
-constexpr size_t kMaxChallengesPerMinute = 8u;
-constexpr auto kOldEpochGrace = milliseconds(GM_REKEY_GRACE_MS);
+// How soon to try the microphone again after a refusal that should be temporary, and
+// after its UDP path stopped answering.
+constexpr auto kMicrophoneRetry = milliseconds(250);
+constexpr auto kMicrophoneReopen = std::chrono::seconds(10);
 
 struct Destroy {
     void operator()(gm_runtime_tcp_socket *value) const { gm_runtime_tcp_socket_destroy(value); }
@@ -83,34 +79,6 @@ void raise_to(std::atomic<uint32_t> &target, uint32_t value) {
 }
 
 struct StreamSession::Impl {
-    using Challenge = std::array<uint8_t, kChallengeBytes>;
-    struct SentChallenge {
-        Challenge value;
-        Clock::time_point at;
-    };
-
-    // One generation of media keys.
-    struct Epoch {
-        Epoch() {
-            replay.struct_size = sizeof(replay);
-            (void)gm_replay_window_init(&replay);
-        }
-        ~Epoch() {
-            SecureZeroMemory(&forward, sizeof(forward));
-            SecureZeroMemory(&reverse, sizeof(reverse));
-        }
-        Epoch(const Epoch &) = delete;
-        Epoch &operator=(const Epoch &) = delete;
-
-        uint32_t id = 0u;
-        gm_directional_keys forward{};
-        gm_directional_keys reverse{};
-        // Belongs to the control thread until a segment starts, then to that segment's
-        // sender thread until it is joined.
-        uint64_t next_sequence = 0u;
-        gm_replay_window replay{}; // Receiver thread only.
-    };
-    using EpochPtr = std::shared_ptr<Epoch>;
     enum class SegmentEnd { stopped, discontinuity, path_lost, send_failed };
 
     Impl(StreamConfig stream_config, Log stream_log)
@@ -120,7 +88,12 @@ struct StreamSession::Impl {
         }
     }
 
-    ~Impl() { stop_receiver(); }
+    ~Impl() {
+        stop_receiver();
+        if (microphone_started) {
+            config.microphone->end();
+        }
+    }
 
     // Control: used only by the thread calling connect() and run().
 
@@ -168,6 +141,15 @@ struct StreamSession::Impl {
     }
 
     gm_control_message_info request(const std::string &type, const std::string &fields) {
+        const gm_control_message_info info = request_or_error(type, fields);
+        if (info.kind == GM_CONTROL_RESPONSE_ERROR) {
+            throw std::runtime_error("server refused " + type + ": " + info.error_code);
+        }
+        return info;
+    }
+
+    // Returns an error response to this request instead of throwing.
+    gm_control_message_info request_or_error(const std::string &type, const std::string &fields) {
         send_request("\"type\":\"" + type + "\"" + (fields.empty() ? "" : "," + fields));
         for (int count = 0; count < 16; ++count) {
             const gm_control_message_info info = receive_message();
@@ -175,10 +157,17 @@ struct StreamSession::Impl {
                 return info;
             }
             if (info.kind == GM_CONTROL_RESPONSE_ERROR) {
-                throw std::runtime_error("server refused " + type);
+                if (info.id == last_request_id) {
+                    return info;
+                }
+                throw std::runtime_error("server refused " + type + ": " + info.error_code);
             }
             if (info.kind == GM_CONTROL_EVENT_STREAM_STOPPED) {
-                throw std::runtime_error(std::string("server stopped the stream: ") + info.reason);
+                if (!microphone || info.stream_id != microphone->stream_id()) {
+                    throw std::runtime_error(std::string("server stopped the stream: ") + info.reason);
+                }
+                microphone_stopped_by_server(info.reason);
+                continue;
             }
             if (info.kind < GM_CONTROL_EVENT_STREAM_STARTED) {
                 throw std::runtime_error("unexpected response to " + type);
@@ -188,144 +177,140 @@ struct StreamSession::Impl {
         throw std::runtime_error("too many events before the response to " + type);
     }
 
-    // Media keys.
-
-    EpochPtr make_epoch(uint32_t id) {
-        const auto created = std::make_shared<Epoch>();
-        created->id = id;
-        created->forward = derive_stream_keys(tls.get(), session_id, stream_id, GM_MEDIA_DIRECTION_WIN_TO_APPLE, id,
-                                            client_digest, config.server_digest);
-        created->reverse = derive_stream_keys(tls.get(), session_id, stream_id, GM_MEDIA_DIRECTION_APPLE_TO_WIN, id,
-                                            config.server_digest, client_digest);
-        // The sequence must never wrap, so redraw the rare values near the top.
-        do {
-            require_runtime(gm_runtime_random_bytes(gm_mut_bytes{
-                                reinterpret_cast<uint8_t *>(&created->next_sequence), sizeof(created->next_sequence)}),
-                            "initial sequence");
-        } while (created->next_sequence > UINT64_MAX - UINT32_MAX);
-        return created;
-    }
-
-    // Agrees new keys with the server. The sender thread then proves the UDP path
-    // under them and switches; see adopt_next_epoch().
-    void begin_rekey() {
-        uint32_t id = 0u;
-        {
-            std::lock_guard lock(path_mutex);
-            if (next_epoch) {
-                return; // Still switching to the last one.
-            }
-            id = epoch->id + 1u;
+    // Agrees new keys with the server. The channel then proves the UDP path under them
+    // before it uses them.
+    void rekey_if_due(MediaChannel &channel) {
+        if (Clock::now() - channel.keys_installed() < config.rekey_interval) {
+            return;
         }
-        const auto agreed = request("stream.rekey", "\"stream_id\":" + std::to_string(stream_id) +
-                                                        ",\"key_epoch\":" + std::to_string(id));
-        if (std::strcmp(agreed.state, "rekeying") != 0 || agreed.key_epoch != id) {
+        const std::optional<uint32_t> epoch = channel.next_key_epoch();
+        if (!epoch) {
+            return; // Still switching to the last one.
+        }
+        const auto agreed = request("stream.rekey", "\"stream_id\":" + std::to_string(channel.stream_id()) +
+                                                        ",\"key_epoch\":" + std::to_string(*epoch));
+        if (std::strcmp(agreed.state, "rekeying") != 0 || agreed.key_epoch != *epoch) {
             throw std::runtime_error("server did not accept new media keys");
         }
-        const EpochPtr created = make_epoch(id);
-        epoch_started = Clock::now();
-        std::lock_guard lock(path_mutex);
-        next_epoch = created;
-        next_epoch_valid = false;
-        outstanding.clear();
-        refresh_started = epoch_started;
-        refresh_attempts = 0u;
+        channel.install_keys(*epoch);
     }
 
-    // Returns the epoch to send with, moving to new keys once the path accepts them.
-    EpochPtr adopt_next_epoch() {
-        std::lock_guard lock(path_mutex);
-        if (next_epoch && next_epoch_valid) {
-            old_epoch = std::exchange(epoch, std::exchange(next_epoch, nullptr));
-            old_epoch_expires = Clock::now() + kOldEpochGrace;
-            ++rekeys;
+    // The microphone. Nothing here may end the speaker stream unless the session itself
+    // has failed.
+
+    void open_microphone(uint64_t recording) {
+        microphone_refused = recording;
+        const auto opened = request_or_error(
+            "stream.open", "\"kind\":\"audio\",\"direction\":\"apple_to_win\",\"profile\":{\"codec\":\"pcm_s16le\","
+                           "\"sample_rate_hz\":48000,\"channels\":1,\"channel_layout\":\"mono\",\"frames_per_packet\":240}");
+        if (opened.kind == GM_CONTROL_RESPONSE_ERROR) {
+            report_microphone(std::string("the Mac did not open its microphone: ") + opened.error_code);
+            return;
         }
-        return epoch;
-    }
-
-    EpochPtr find_epoch(uint32_t id) {
-        std::lock_guard lock(path_mutex);
-        if (old_epoch && Clock::now() >= old_epoch_expires) {
-            old_epoch.reset();
+        if (opened.stream_id == 0u || opened.stream_id == speakers->stream_id() || opened.key_epoch == 0u ||
+            opened.profile.channels != 1u) {
+            throw std::runtime_error("server opened an invalid microphone stream");
         }
-        for (const EpochPtr &known : {epoch, next_epoch, old_epoch}) {
-            if (known && known->id == id) {
-                return known;
-            }
+        microphone_refused.reset();
+        microphone = std::make_shared<MediaChannel>(link, opened.stream_id, GM_MEDIA_DIRECTION_APPLE_TO_WIN,
+                                                    opened.key_epoch);
+        const std::lock_guard lock(microphone_mutex);
+        incoming_microphone = microphone;
+    }
+
+    void close_microphone() {
+        if (!microphone) {
+            return;
         }
-        return nullptr;
-    }
-
-    // Outgoing media.
-
-    gm_status send_media(Epoch &keys, uint32_t kind, uint64_t timestamp, gm_bytes payload) {
-        gm_media_header header{};
-        header.kind = kind;
-        header.direction = GM_MEDIA_DIRECTION_WIN_TO_APPLE;
-        std::memcpy(header.session_id, session_id.data(), session_id.size());
-        header.stream_id = stream_id;
-        header.key_epoch = keys.id;
-        header.sequence = keys.next_sequence++;
-        header.media_timestamp = timestamp;
-        const std::vector<uint8_t> datagram = seal_datagram(
-            header, payload, kind == GM_MEDIA_KIND_AUDIO ? keys.forward.media_key : keys.forward.path_key);
-        return gm_runtime_udp_send_to(udp.get(), config.host.c_str(), server_udp_port,
-                                      gm_bytes{datagram.data(), datagram.size()});
-    }
-
-    void send_challenge() {
-        const auto now = Clock::now();
-        Challenge value{};
-        require_runtime(gm_runtime_random_bytes(gm_mut_bytes{value.data(), value.size()}), "path randomness");
-        EpochPtr keys;
+        stop_microphone();
+        (void)request_or_error("stream.close", "\"stream_id\":" + std::to_string(microphone->stream_id()));
         {
-            std::lock_guard lock(path_mutex);
-            keys = next_epoch ? next_epoch : epoch;
-            while (!recent_challenges.empty() && now - recent_challenges.front() >= std::chrono::minutes(1)) {
-                recent_challenges.pop_front();
-            }
-            if (recent_challenges.size() >= kMaxChallengesPerMinute) {
-                return;
-            }
-            recent_challenges.push_back(now);
-            outstanding.push_back({value, now});
+            const std::lock_guard lock(microphone_mutex);
+            incoming_microphone.reset();
         }
-        // A lost challenge looks the same as a failed send; the retry covers both.
-        (void)send_media(*keys, GM_MEDIA_KIND_PATH_CHALLENGE, 0u, gm_bytes{value.data(), value.size()});
+        microphone.reset();
     }
 
-    // Drives one validation round without blocking. Returns false once it has failed.
-    bool poll_path_refresh(Clock::time_point now) {
-        std::unique_lock lock(path_mutex);
-        if (!refresh_started) {
-            if (now - last_validated < config.path_refresh_interval) {
-                return true;
+    void start_microphone(uint64_t recording) {
+        const auto started =
+            request_or_error("stream.start", "\"stream_id\":" + std::to_string(microphone->stream_id()) +
+                                                 ",\"direction\":\"apple_to_win\"");
+        if (started.kind == GM_CONTROL_RESPONSE_ERROR) {
+            // A conflict means that the server has not seen the validated path yet, so this
+            // recording can still work. Any other refusal lasts until the next recording.
+            if (std::strcmp(started.error_code, "STATE_CONFLICT") == 0) {
+                microphone_retry_at = Clock::now() + kMicrophoneRetry;
+            } else {
+                microphone_refused = recording;
+                report_microphone(std::string("the Mac did not start its microphone: ") + started.error_code);
             }
-            refresh_started = now;
-            refresh_attempts = 0u;
+            return;
         }
-        if (now - *refresh_started >= config.path_deadline) {
-            return false;
+        if (std::strcmp(started.state, "started") != 0 || started.first_media_timestamp[0] == '\0') {
+            throw std::runtime_error("server did not start the microphone correctly");
         }
-        const bool due = refresh_attempts < kMaxChallengeAttempts &&
-                         now >= *refresh_started + refresh_attempts * config.path_retry_interval;
-        if (due) {
-            ++refresh_attempts;
-            lock.unlock();
-            send_challenge();
-        }
-        return true;
+        microphone_problem.clear();
+        microphone_started = true;
+        config.microphone->begin(std::stoull(started.first_media_timestamp));
+        log("microphone started");
     }
 
-    void validate_initial_path() {
-        for (;;) {
-            if (!poll_path_refresh(Clock::now())) {
-                throw std::runtime_error("no valid reply on the UDP path");
+    void stop_microphone() {
+        if (!microphone_started) {
+            return;
+        }
+        microphone_started = false;
+        config.microphone->end();
+        (void)request_or_error("stream.stop", "\"stream_id\":" + std::to_string(microphone->stream_id()));
+        log("microphone stopped");
+    }
+
+    // Asks again only when the next recording starts.
+    void microphone_stopped_by_server(const char *reason) {
+        if (microphone_started) {
+            microphone_started = false;
+            config.microphone->end();
+            microphone_refused = config.microphone->recording();
+        }
+        log(std::string("the Mac stopped its microphone: ") + reason);
+    }
+
+    void report_microphone(const std::string &problem) {
+        if (problem != microphone_problem) {
+            log(problem);
+            microphone_problem = problem;
+        }
+    }
+
+    // Follows what local apps record. Called often by the control thread; every request
+    // finishes before the next, so a rekey and a start never overlap.
+    void drive_microphone() {
+        if (!microphone_offered) {
+            return;
+        }
+        const auto now = Clock::now();
+        const uint64_t recording = config.microphone->recording();
+        if (!microphone) {
+            // Tries once in advance, then only when another recording starts.
+            const bool worth_trying = !microphone_refused || (recording != 0u && recording != *microphone_refused);
+            if (now >= microphone_retry_at && worth_trying) {
+                open_microphone(recording);
             }
-            std::unique_lock lock(path_mutex);
-            if (path_changed.wait_for(lock, milliseconds(20), [&] { return paths_validated != 0u; })) {
-                return;
-            }
+            return;
+        }
+        if (!microphone->poll_path(now)) {
+            report_microphone("the microphone's UDP path stopped answering; reopening it");
+            close_microphone();
+            microphone_retry_at = now + kMicrophoneReopen;
+            return;
+        }
+        (void)microphone->adopt_keys();
+        rekey_if_due(*microphone);
+        if (microphone_started && recording == 0u) {
+            stop_microphone();
+        } else if (!microphone_started && recording != 0u && microphone_refused != recording &&
+                   now >= microphone_retry_at && microphone->ready()) {
+            start_microphone(recording);
         }
     }
 
@@ -354,59 +339,30 @@ struct StreamSession::Impl {
             const gm_bytes datagram{buffer.data(), size};
             gm_media_header header{};
             header.struct_size = sizeof(header);
-            if (gm_media_decode_header(datagram, &header) != GM_OK ||
-                header.direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN || header.stream_id != stream_id ||
-                std::memcmp(header.session_id, session_id.data(), session_id.size()) != 0) {
+            if (gm_media_decode_header(datagram, &header) != GM_OK) {
                 continue;
             }
-            const bool is_path = header.kind == GM_MEDIA_KIND_PATH_RESPONSE;
-            if (!is_path && header.kind != GM_MEDIA_KIND_FEEDBACK) {
+            if (header.stream_id == speakers->stream_id()) {
+                if (const auto key_epoch = speakers->open(datagram, header, payload)) {
+                    accept_feedback(payload, *key_epoch);
+                }
                 continue;
             }
-            const EpochPtr keys = find_epoch(header.key_epoch);
-            uint32_t replay_result = 0u;
-            if (!keys ||
-                !open_datagram(datagram, header, is_path ? keys->reverse.path_key : keys->reverse.media_key,
-                               payload) ||
-                gm_replay_window_accept(&keys->replay, header.sequence, &replay_result) != GM_OK ||
-                replay_result != GM_REPLAY_ACCEPTED) {
-                continue;
+            std::shared_ptr<MediaChannel> channel;
+            {
+                const std::lock_guard lock(microphone_mutex);
+                channel = incoming_microphone;
             }
-            if (is_path) {
-                accept_path_response(payload, *keys);
-            } else {
-                accept_feedback(payload, *keys);
+            if (channel && header.stream_id == channel->stream_id() && channel->open(datagram, header, payload)) {
+                config.microphone->packet(header.media_timestamp, payload);
             }
         }
     }
 
-    void accept_path_response(const std::vector<uint8_t> &payload, const Epoch &keys) {
-        const auto now = Clock::now();
-        std::lock_guard lock(path_mutex);
-        if (&keys != (next_epoch ? next_epoch : epoch).get()) {
-            return; // Only the newest keys can validate the path.
-        }
-        std::erase_if(outstanding, [&](const SentChallenge &sent) {
-            return now - sent.at >= config.path_deadline;
-        });
-        const auto match = std::find_if(outstanding.begin(), outstanding.end(), [&](const SentChallenge &sent) {
-            return std::equal(sent.value.begin(), sent.value.end(), payload.begin(), payload.end());
-        });
-        if (match == outstanding.end()) {
-            return;
-        }
-        outstanding.erase(match);
-        last_validated = now;
-        refresh_started.reset();
-        next_epoch_valid = next_epoch != nullptr;
-        ++paths_validated;
-        path_changed.notify_all();
-    }
-
-    void accept_feedback(const std::vector<uint8_t> &payload, const Epoch &keys) {
+    void accept_feedback(const std::vector<uint8_t> &payload, uint32_t key_epoch) {
         // Telemetry only: it must never change what is sent (docs/04 section 3).
-        if (payload.size() != GM_FEEDBACK_PAYLOAD_BYTES || read_u32_be(payload.data()) != stream_id ||
-            read_u32_be(payload.data() + 4u) != keys.id) {
+        if (payload.size() != GM_FEEDBACK_PAYLOAD_BYTES || read_u32_be(payload.data()) != speakers->stream_id() ||
+            read_u32_be(payload.data() + 4u) != key_epoch) {
             return;
         }
         ++feedback_received;
@@ -459,12 +415,12 @@ struct StreamSession::Impl {
                 payload[sample * 2u] = static_cast<uint8_t>(value & 0xffu);
                 payload[sample * 2u + 1u] = static_cast<uint8_t>(value >> 8u);
             }
-            if (!poll_path_refresh(now)) {
+            if (!speakers->poll_path(now)) {
                 return SegmentEnd::path_lost;
             }
-            const EpochPtr keys = adopt_next_epoch();
-            if (send_media(*keys, GM_MEDIA_KIND_AUDIO, next_timestamp,
-                           gm_bytes{payload.data(), payload.size()}) == GM_OK) {
+            const MediaChannel::EpochPtr keys = speakers->adopt_keys();
+            if (speakers->send(*keys, GM_MEDIA_KIND_AUDIO, next_timestamp,
+                               gm_bytes{payload.data(), payload.size()}) == GM_OK) {
                 ++packets_sent;
                 consecutive_failures = 0u;
             } else {
@@ -491,7 +447,7 @@ struct StreamSession::Impl {
     // Runs one start..stop transaction while keeping the control session alive.
     SegmentEnd run_segment(AudioSource &source, const std::atomic<bool> &stop,
                            std::optional<Clock::time_point> run_deadline) {
-        const std::string stream = "\"stream_id\":" + std::to_string(stream_id);
+        const std::string stream = "\"stream_id\":" + std::to_string(speakers->stream_id());
         if (std::strcmp(request("stream.start", stream + ",\"first_media_timestamp\":\"" +
                                                     std::to_string(next_timestamp) + "\"").state,
                         "started") != 0) {
@@ -543,9 +499,8 @@ struct StreamSession::Impl {
                     continue;
                 }
                 warn_if_feedback_missing(started);
-                if (now - epoch_started >= config.rekey_interval) {
-                    begin_rekey();
-                }
+                rekey_if_due(*speakers);
+                drive_microphone();
                 if (now >= next_ping) {
                     const std::string token = "ping-" + std::to_string(last_request_id + 1u);
                     if (token != request("ping", "\"token\":\"" + token + "\"").token) {
@@ -565,7 +520,8 @@ struct StreamSession::Impl {
     }
 
     void close_session() {
-        (void)request("stream.close", "\"stream_id\":" + std::to_string(stream_id));
+        close_microphone();
+        (void)request("stream.close", "\"stream_id\":" + std::to_string(speakers->stream_id()));
         try {
             (void)request("session.close", "");
         } catch (const std::exception &) {
@@ -581,33 +537,28 @@ struct StreamSession::Impl {
     std::unique_ptr<gm_runtime_udp_socket, Destroy> udp;
     uint32_t last_request_id = 0u;
 
-    SessionId session_id{};
-    uint32_t stream_id = 0u;
+    MediaLink link;
     uint16_t server_udp_port = 0u;
-    SpkiDigest client_digest{};
-    Clock::time_point epoch_started{}; // Control thread only.
+    std::unique_ptr<MediaChannel> speakers;
+    std::atomic<const MediaChannel *> speakers_for_stats{nullptr}; // stats() can run during connect().
     uint64_t next_timestamp = GM_AUDIO_SAMPLE_RATE_HZ;
     bool feedback_missing = false;
 
-    std::mutex path_mutex; // Guards everything down to last_validated.
-    EpochPtr epoch;
-    EpochPtr next_epoch; // Agreed with the server, but not yet used for audio.
-    EpochPtr old_epoch;  // Still accepted from the server for a short time.
-    Clock::time_point old_epoch_expires{};
-    bool next_epoch_valid = false;
-    std::condition_variable path_changed;
-    std::vector<SentChallenge> outstanding;
-    std::deque<Clock::time_point> recent_challenges;
-    std::optional<Clock::time_point> refresh_started;
-    size_t refresh_attempts = 0u;
-    Clock::time_point last_validated{};
-    std::atomic<uint64_t> paths_validated{0u};
+    // Control thread only.
+    bool microphone_offered = false;
+    std::shared_ptr<MediaChannel> microphone;
+    bool microphone_started = false;
+    std::optional<uint64_t> microphone_refused; // The recording that the Mac refused, or 0.
+    Clock::time_point microphone_retry_at{};
+    std::string microphone_problem;
+
+    std::mutex microphone_mutex;
+    std::shared_ptr<MediaChannel> incoming_microphone; // The receiver thread's view of it.
 
     std::atomic<uint64_t> packets_sent{0u};
     std::atomic<uint64_t> packets_skipped{0u};
     std::atomic<uint64_t> send_failures{0u};
     std::atomic<uint64_t> restarts{0u};
-    std::atomic<uint64_t> rekeys{0u};
     std::atomic<uint64_t> feedback_received{0u};
     std::atomic<uint64_t> late_over_2ms{0u};
     std::atomic<uint32_t> max_late_us{0u};
@@ -649,13 +600,14 @@ void StreamSession::connect() {
 
     const auto hello = self.request(
         "session.hello", "\"role\":\"win-client\",\"client_name\":\"" + escape_json(self.config.client_name) +
-                             "\",\"versions\":[1]," + udp_port);
+                             "\",\"versions\":[1]," + udp_port +
+                             (self.config.microphone != nullptr ? ",\"microphone\":true" : ""));
     const bool expected = self.config.accept_server_id ? self.config.accept_server_id(hello.server_id)
                                                        : self.config.expected_server_id == hello.server_id;
     if (std::strcmp(hello.role, "apple-output-server") != 0 || !expected) {
         throw std::runtime_error("connected to an unexpected server");
     }
-    self.session_id = decode_session_id(hello.session_id);
+    self.microphone_offered = self.config.microphone != nullptr && hello.microphone != 0u;
     self.server_udp_port = static_cast<uint16_t>(hello.udp_port);
 
     const auto bound = self.request(
@@ -672,17 +624,30 @@ void StreamSession::connect() {
     if (std::strcmp(opened.path_state, "probing") != 0 || opened.stream_id == 0u || opened.key_epoch == 0u) {
         throw std::runtime_error("server did not open the stream");
     }
-    self.stream_id = opened.stream_id;
 
+    MediaLink &link = self.link;
+    link.tls = tls;
+    link.udp = udp;
+    link.host = self.config.host;
+    link.port = self.server_udp_port;
+    link.session_id = decode_session_id(hello.session_id);
     require_runtime(gm_runtime_identity_spki_sha256(
-                        self.config.identity, gm_mut_bytes{self.client_digest.data(), self.client_digest.size()}),
+                        self.config.identity, gm_mut_bytes{link.client_digest.data(), link.client_digest.size()}),
                     "client identity");
-    self.epoch = self.make_epoch(opened.key_epoch);
-    self.epoch_started = Clock::now();
+    link.server_digest = self.config.server_digest;
+    link.refresh_interval = self.config.path_refresh_interval;
+    link.retry_interval = self.config.path_retry_interval;
+    link.deadline = self.config.path_deadline;
+    self.speakers = std::make_unique<MediaChannel>(link, opened.stream_id, GM_MEDIA_DIRECTION_WIN_TO_APPLE,
+                                                   opened.key_epoch);
+    self.speakers_for_stats = self.speakers.get();
 
     self.receiver = std::thread([&self] { self.receive_loop(); });
-    self.refresh_started = Clock::now();
-    self.validate_initial_path();
+    do {
+        if (!self.speakers->poll_path(Clock::now())) {
+            throw std::runtime_error("no valid reply on the UDP path");
+        }
+    } while (!self.speakers->wait_until_validated(milliseconds(20)));
     self.log("connected; UDP path validated from local port " + std::to_string(local_port));
 }
 
@@ -716,8 +681,10 @@ StreamStats StreamSession::stats() const {
     stats.packets_skipped = self.packets_skipped;
     stats.send_failures = self.send_failures;
     stats.restarts = self.restarts;
-    stats.rekeys = self.rekeys;
-    stats.paths_validated = self.paths_validated;
+    if (const MediaChannel *speakers = self.speakers_for_stats) {
+        stats.rekeys = speakers->rekeys();
+        stats.paths_validated = speakers->paths_validated();
+    }
     stats.feedback_received = self.feedback_received;
     stats.late_over_2ms = self.late_over_2ms;
     stats.max_late_us = self.max_late_us;
