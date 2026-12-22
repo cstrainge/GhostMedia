@@ -77,6 +77,9 @@ private:
             const StreamStats now = stats();
             std::string line = std::to_string(second) + " s: sent " + std::to_string(now.packets_sent - sent.packets_sent) +
                                ", skipped " + std::to_string(now.packets_skipped - sent.packets_skipped);
+            if (now.rekeys != sent.rekeys) {
+                line += ", media keys replaced";
+            }
             sent = now;
             if (capture != nullptr) {
                 const CaptureStats current = capture->stats();
