@@ -479,10 +479,10 @@ permission. This was started at the owner's request before the Phase 6 exit chec
 - [x] The microphone closes when the recording stops on Windows.
 - [ ] Mute and unmute during a recording.
 - [ ] Permission withdrawn during a recording.
-- [ ] Echo removal with music playing. Promising: in a 14 s recording, the PC-side peak was
-  about -54 dBFS for 3 s with music and apparently no speech, against -13 to -5 dBFS with
-  speech. The Mac's built-in speakers were at volume 54, read just afterwards.
-  Still to do: the owner's listening check, a longer run, and a louder one.
+- [x] Echo removal with music playing, at speaker volume 54 on the Mac's built-in speakers.
+  The owner heard no music in a 14 s recording. The PC-side peak was about -54 dBFS for 3 s
+  with music and apparently no speech, against -13 to -5 dBFS with speech.
+- [ ] Echo removal at high volume, over a longer run, and with other speakers.
 - [ ] Input-device change, sleep, and Wi-Fi loss during a recording.
 
 Known limits:
@@ -490,4 +490,4 @@ Known limits:
 - Opening the microphone takes 0.8 to 0.9 s, nearly all of it in macOS voice processing,
   so speech in that time is lost.
 - macOS turns other audio down by 4 dB while the microphone is open, the least that Apple's
-  setting allows.
+  setting allows. The owner noticed no change in the music.
