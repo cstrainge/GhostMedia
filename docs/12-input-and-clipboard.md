@@ -121,7 +121,24 @@ even if its network or user-interface thread is blocked.
 - **Security software:** intercepting keys resembles a keylogger. Test with Microsoft
   Defender before any release, and never ask users to weaken it.
 
-## 10. Order of work
+## 10. Virtual keyboard and mouse drivers
+
+The owner has agreed to drivers where they help. Injection sits behind one interface on
+each platform, so a driver can replace the ordinary method without a protocol change.
+
+- **Windows target:** a virtual HID keyboard and mouse should reach administrators' windows
+  and permission prompts, which an ordinary app cannot. It is the main candidate, for
+  step 4 below. Whether to allow it on the lock screen is a separate decision, because
+  section 6 ends control when a computer locks.
+- **macOS target:** a virtual HID device needs a system extension and an entitlement from
+  Apple. Use it only if ordinary injection proves inadequate.
+- **Sources:** no driver is planned. A filter in the path of the real keyboard and mouse
+  could leave the computer without either if it failed.
+
+A driver must accept input only from the GhostMedia app, and release everything when the
+app stops. It must never be a way for other programs to type with raised privileges.
+
+## 11. Order of work
 
 1. Pointer, buttons and scrolling from Windows to macOS, with section 6 complete.
 2. Keyboard from Windows to macOS.
