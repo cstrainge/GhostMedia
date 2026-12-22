@@ -1,24 +1,23 @@
 # WinDevice
 
-Windows implementation home: persistent virtual audio driver, user-mode streaming
-service, and Windows configuration support. No implementation is included yet.
+The Windows side of GhostMedia: the tray app, the virtual speakers and microphone, the
+camera, pairing and the installer. The protocol is described in [docs](../docs/README.md).
 
-Start with the [protocol design](../docs/README.md) and the
-[driver/service boundary](../docs/06-windows-driver-boundary.md).
+| Folder | Contents |
+| --- | --- |
+| `app/` | `GhostMedia.exe`, the tray app that people run |
+| `streaming/` | Sound, microphone and video connections to the Mac |
+| `driver/` | Virtual speakers and microphone |
+| `camera/` | Virtual camera and video decoding |
+| `pairing/` | This PC's identity and its paired server |
+| `installer/` | The `.msi` |
+| `tools/` | Command-line programs for pairing and testing |
+| `service/` | A placeholder that nothing uses; the tray app does the work |
 
-## Current scaffold
+`GhostMediaRuntime` in `../runtime` holds the encryption, TLS and socket code that both
+platforms use, and `gm_core` in `../shared` the message formats and rules.
 
-The initial Windows userspace target is `GhostMediaStreamSvc` under `service/`.
-It links the shared `gm_core` static library and currently acts as a console
-starter for the future service host. The WaveRT driver project is intentionally
-not scaffolded yet; the protocol core and userspace vertical slice should build
-and pass tests before WDK driver work begins.
-
-`GhostMediaRuntime` under `runtime/` is the cross-platform userspace provider used
-by Windows and Apple. It owns OpenSSL 3 AES-256-GCM, Ed25519/X.509, pinned mutual
-TLS 1.3, exporters, and portable socket I/O while relying on `gm_core` for wire
-layout, replay, epoch, policy, and exporter-context validation. Windows protected
-Production identity/trust persistence and service orchestration remain separate work.
+## Build and test
 
 The Windows preset uses vcpkg manifest mode through `VCPKG_ROOT`. Visual Studio's
 bundled vcpkg is sufficient:
@@ -28,14 +27,12 @@ $env:VCPKG_ROOT = "C:\Program Files\Microsoft Visual Studio\18\Community\VC\vcpk
 cmake --preset windows-msvc
 ```
 
-Phase 2 local smoke:
-
 ```powershell
-$ctest = "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe"
-& $ctest --preset windows-msvc -R '^(gm_phase2_vectors_tests|runtime_security_tests)$' --output-on-failure
+cmake --build --preset windows-msvc
+ctest --preset windows-msvc
 ```
 
-## First Mac interop probe
+## Early interoperability probe
 
 `GhostMediaWinControlProbe` under `tools/control_probe/` is the Windows-side
 command-line harness for first Mac communication tests. It uses `gm_core` to build
@@ -100,8 +97,8 @@ test identities instead; use that only on a private network.
 
 `app/` builds `GhostMedia.exe`, which does the same as
 `GhostMediaStreamClient --source system --microphone` without a terminal. Its icon next
-to the clock shows the state; its menu has **Start when I sign in**, **Open log** and
-**Quit**. Pair first, then install it for the current user, without an administrator:
+to the clock shows the state; its menu has **Start when I sign in**,
+**Pair with a server**, **Open log** and **Quit**. Pair first, then install it for the current user, without an administrator:
 
 ```powershell
 cmake --build --preset windows-msvc --config Release --target GhostMediaApp
