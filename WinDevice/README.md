@@ -118,4 +118,5 @@ PowerShell:
 
 Setup trusts a test certificate on that PC and turns on Windows test-signing mode,
 which needs Secure Boot to be off. The clock and buffer arithmetic is checked by the `win_driver_render_clock`
-CTest.
+CTest. With the driver installed, `GhostMediaWinEndpointTests [seconds]` plays a tone
+into the endpoint, captures it back and checks the samples and the clock.
