@@ -483,12 +483,11 @@ permission. This was started at the owner's request before the Phase 6 exit chec
   10 ms, and the PC received `event.stream.stopped` and no more audio.
 - [x] Permission restored during a recording brings the microphone back. The PC received
   one `event.microphone.permitted`, sent one `stream.start`, and had audio 0.82 s later.
-- [ ] Speakers stay free of static when a recording starts or stops. The owner heard some
-  twice, short and "glitchy". Both times macOS restarted the speaker hardware twice within
-  about 100 ms, but it also did so at other openings and closings where no static was
-  reported, so the cause is not proven. The output now fades around every opening and
-  closing. Since then the owner heard none at six in a row, five of them with repeated
-  restarts, all inside the fade. More recordings are needed before closing this.
+- [x] Speakers stay free of static when a recording starts or stops. The owner heard some
+  twice, short and "glitchy". macOS restarts the speaker hardware, often several times,
+  whenever the microphone opens or closes. The output now fades around each change. After
+  that the owner heard none in 18 starts and stops with music, 14 of them with repeated
+  restarts, all inside the fade.
 - [x] Echo removal with music playing, at speaker volume 54 on the Mac's built-in speakers.
   The owner heard no music in a 14 s recording. The PC-side peak was about -54 dBFS for 3 s
   with music and apparently no speech, against -13 to -5 dBFS with speech.
@@ -501,3 +500,5 @@ Known limits:
   so speech in that time is lost.
 - macOS turns other audio down by 4 dB while the microphone is open, the least that Apple's
   setting allows. The owner noticed no change in the music.
+- Music dips for about 0.6 s when a recording starts and 0.35 s when it stops, which is the
+  fade that hides the restarts.
