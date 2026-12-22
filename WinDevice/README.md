@@ -110,7 +110,10 @@ device, run `GhostMediaWinCaptureTests device`, which plays a near-silent tone.
 
 `driver/` contains the GhostMedia output device: a 48 kHz stereo 16-bit WaveRT
 render endpoint with no hardware behind it. Windows shows it as **Speakers
-(GhostMedia)**. It keeps real time by itself and never waits for the network. For
+(GhostMedia)**. It also contains **Microphone (GhostMedia)**, a 48 kHz mono recording
+endpoint. `MicrophoneDevice` in `streaming/` supplies its audio through the driver's
+properties in `driver/microphone_interface.h`; it records silence when nothing is
+supplied. For now any local program can supply it. It keeps real time by itself and never waits for the network. For
 now `GhostMediaStreamClient --source system` captures its audio through WASAPI
 loopback when it is the default output; the private bridge in
 `docs/06-windows-driver-boundary.md` is not implemented yet.
@@ -135,4 +138,5 @@ PowerShell:
 Setup trusts a test certificate on that PC and turns on Windows test-signing mode,
 which needs Secure Boot to be off. The clock and buffer arithmetic is checked by the `win_driver_render_clock`
 CTest. With the driver installed, `GhostMediaWinEndpointTests [seconds]` plays a tone
-into the endpoint, captures it back and checks the samples and the clock.
+into the endpoint, captures it back and checks the samples and the clock, and
+`GhostMediaWinEndpointTests microphone [seconds]` checks the microphone the same way.

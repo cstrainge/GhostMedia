@@ -1,13 +1,14 @@
 #pragma once
 
-// Arithmetic for the endpoint's render clock. It has no kernel dependencies, so
+// Arithmetic for the endpoints' clocks. It has no kernel dependencies, so
 // user-mode tests can check it.
 namespace ghostmedia::driver {
 
 inline constexpr unsigned long kSampleRate = 48'000u;
-inline constexpr unsigned long kChannels = 2u;
+inline constexpr unsigned long kSpeakerChannels = 2u;
+inline constexpr unsigned long kMicrophoneChannels = 1u;
 inline constexpr unsigned long kBitsPerSample = 16u;
-inline constexpr unsigned long kBytesPerFrame = kChannels * kBitsPerSample / 8u;
+inline constexpr unsigned long kBytesPerSample = kBitsPerSample / 8u;
 
 // Counts frames from the total running time, so rounding never accumulates.
 class RenderClock {
@@ -53,13 +54,14 @@ private:
 
 // Rounds a requested buffer down so every notification period is whole frames.
 // Returns zero if the request cannot be met.
-inline unsigned long usable_buffer_bytes(unsigned long requested, unsigned long notifications) {
-    constexpr unsigned long kMaxBytes = 2u * kSampleRate * kBytesPerFrame; // 2 s
+inline unsigned long usable_buffer_bytes(unsigned long requested, unsigned long notifications,
+                                         unsigned long bytes_per_frame) {
+    const unsigned long max_bytes = 2u * kSampleRate * bytes_per_frame; // 2 s
     if (notifications == 0u || notifications > 16u) {
         return 0u;
     }
-    const unsigned long limited = requested > kMaxBytes ? kMaxBytes : requested;
-    return limited - limited % (notifications * kBytesPerFrame);
+    const unsigned long limited = requested > max_bytes ? max_bytes : requested;
+    return limited - limited % (notifications * bytes_per_frame);
 }
 
 }

@@ -1,11 +1,11 @@
-; GhostMedia virtual speakers.
+; GhostMedia virtual speakers and microphone.
 
 [Version]
 Signature   = "$WINDOWS NT$"
 Class       = MEDIA
 ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider    = %Provider%
-DriverVer   = 12/22/2026,0.1.0.0
+DriverVer   = 12/22/2026,0.2.0.0
 CatalogFile = GhostMediaAudio.cat
 PnpLockdown = 1
 
@@ -49,6 +49,11 @@ AddInterface = %KSCATEGORY_RENDER%,   "WaveSpeaker",     GhostMedia.Wave
 AddInterface = %KSCATEGORY_REALTIME%, "WaveSpeaker",     GhostMedia.Wave
 AddInterface = %KSCATEGORY_AUDIO%,    "TopologySpeaker", GhostMedia.Topology
 AddInterface = %KSCATEGORY_TOPOLOGY%, "TopologySpeaker", GhostMedia.Topology
+AddInterface = %KSCATEGORY_AUDIO%,    "WaveMicrophone",     GhostMedia.Wave
+AddInterface = %KSCATEGORY_CAPTURE%,  "WaveMicrophone",     GhostMedia.Wave
+AddInterface = %KSCATEGORY_REALTIME%, "WaveMicrophone",     GhostMedia.Wave
+AddInterface = %KSCATEGORY_AUDIO%,    "TopologyMicrophone", GhostMedia.Topology
+AddInterface = %KSCATEGORY_TOPOLOGY%, "TopologyMicrophone", GhostMedia.Topology
 
 [GhostMedia.Wave]
 AddReg = GhostMedia.Wave.AddReg
@@ -85,6 +90,7 @@ ServiceName = "GhostMedia virtual audio device"
 ProxyClsid          = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO    = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_RENDER   = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE  = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_REALTIME = "{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
 KSCATEGORY_TOPOLOGY = "{DDA54A40-1E4C-11D1-A050-405705C10000}"
 KSNODETYPE_ANY      = "{00000000-0000-0000-0000-000000000000}"

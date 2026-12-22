@@ -1,4 +1,5 @@
-// The topology filter only tells Windows that the wave filter leads to speakers.
+// The topology filters only tell Windows which wave filter leads to speakers and which
+// comes from a microphone.
 #include "driver.h"
 
 namespace {
@@ -11,7 +12,7 @@ KSDATARANGE analog_range = {
 
 PKSDATARANGE analog_ranges[] = {&analog_range};
 
-PCPIN_DESCRIPTOR pins[] = {
+PCPIN_DESCRIPTOR speaker_pins[] = {
     {0, 0, 0, nullptr,
      {0, nullptr, 0, nullptr, ARRAYSIZE(analog_ranges), analog_ranges,
       KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE, &KSCATEGORY_AUDIO, nullptr, {0}}},
@@ -20,20 +21,43 @@ PCPIN_DESCRIPTOR pins[] = {
       KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE, &KSNODETYPE_SPEAKER, nullptr, {0}}},
 };
 
-PCCONNECTION_DESCRIPTOR connections[] = {
-    {PCFILTER_NODE, kTopologyPinWave, PCFILTER_NODE, kTopologyPinSpeaker}};
+PCCONNECTION_DESCRIPTOR speaker_connections[] = {
+    {PCFILTER_NODE, kTopologyPinWave, PCFILTER_NODE, kTopologyPinDevice}};
 
-PCFILTER_DESCRIPTOR description = {
+PCFILTER_DESCRIPTOR speaker_description = {
     0, nullptr,
-    sizeof(PCPIN_DESCRIPTOR), ARRAYSIZE(pins), pins,
+    sizeof(PCPIN_DESCRIPTOR), ARRAYSIZE(speaker_pins), speaker_pins,
     sizeof(PCNODE_DESCRIPTOR), 0, nullptr,
-    ARRAYSIZE(connections), connections,
+    ARRAYSIZE(speaker_connections), speaker_connections,
+    0, nullptr};
+
+PCPIN_DESCRIPTOR microphone_pins[] = {
+    {0, 0, 0, nullptr,
+     {0, nullptr, 0, nullptr, ARRAYSIZE(analog_ranges), analog_ranges,
+      KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE, &KSCATEGORY_AUDIO, nullptr, {0}}},
+    {0, 0, 0, nullptr,
+     {0, nullptr, 0, nullptr, ARRAYSIZE(analog_ranges), analog_ranges,
+      KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE, &KSNODETYPE_MICROPHONE, nullptr, {0}}},
+};
+
+PCCONNECTION_DESCRIPTOR microphone_connections[] = {
+    {PCFILTER_NODE, kTopologyPinDevice, PCFILTER_NODE, kTopologyPinWave}};
+
+PCFILTER_DESCRIPTOR microphone_description = {
+    0, nullptr,
+    sizeof(PCPIN_DESCRIPTOR), ARRAYSIZE(microphone_pins), microphone_pins,
+    sizeof(PCNODE_DESCRIPTOR), 0, nullptr,
+    ARRAYSIZE(microphone_connections), microphone_connections,
     0, nullptr};
 
 class TopologyMiniport final : public RefCounted<IMiniportTopology> {
 public:
+    explicit TopologyMiniport(PCFILTER_DESCRIPTOR &description) : description_(description) {}
     STDMETHODIMP_(NTSTATUS) QueryInterface(REFIID interface_id, PVOID *object) override;
     IMP_IMiniportTopology;
+
+private:
+    PCFILTER_DESCRIPTOR &description_;
 };
 
 STDMETHODIMP_(NTSTATUS) TopologyMiniport::QueryInterface(REFIID interface_id, PVOID *object) {
@@ -48,7 +72,7 @@ STDMETHODIMP_(NTSTATUS) TopologyMiniport::QueryInterface(REFIID interface_id, PV
 }
 
 STDMETHODIMP_(NTSTATUS) TopologyMiniport::GetDescription(PPCFILTER_DESCRIPTOR *filter) {
-    *filter = &description;
+    *filter = &description_;
     return STATUS_SUCCESS;
 }
 
@@ -61,13 +85,21 @@ STDMETHODIMP_(NTSTATUS) TopologyMiniport::Init(PUNKNOWN, PRESOURCELIST, PPORTTOP
     return STATUS_SUCCESS;
 }
 
-}
-
-NTSTATUS create_topology_miniport(PUNKNOWN *miniport) {
-    auto *created = new (kPoolTag) TopologyMiniport();
+NTSTATUS create(PCFILTER_DESCRIPTOR &description, PUNKNOWN *miniport) {
+    auto *created = new (kPoolTag) TopologyMiniport(description);
     if (created == nullptr) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     *miniport = static_cast<PMINIPORTTOPOLOGY>(created);
     return STATUS_SUCCESS;
+}
+
+}
+
+NTSTATUS create_speaker_topology(PUNKNOWN *miniport) {
+    return create(speaker_description, miniport);
+}
+
+NTSTATUS create_microphone_topology(PUNKNOWN *miniport) {
+    return create(microphone_description, miniport);
 }

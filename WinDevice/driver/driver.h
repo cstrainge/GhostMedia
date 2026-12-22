@@ -31,10 +31,12 @@ private:
     volatile LONG references_ = 1;
 };
 
-// Pin numbers of the two filters. The wave filter's bridge pin is wired to the
-// topology filter's wave pin.
-enum : ULONG { kWavePinRender = 0u, kWavePinBridge = 1u };
-enum : ULONG { kTopologyPinWave = 0u, kTopologyPinSpeaker = 1u };
+// Pin numbers. Each endpoint has a wave filter, whose bridge pin is wired to the wave
+// pin of its topology filter.
+enum : ULONG { kWavePinStream = 0u, kWavePinBridge = 1u };
+enum : ULONG { kTopologyPinWave = 0u, kTopologyPinDevice = 1u };
 
-NTSTATUS create_wave_miniport(PUNKNOWN *miniport);
-NTSTATUS create_topology_miniport(PUNKNOWN *miniport);
+NTSTATUS create_speaker_wave(PUNKNOWN *miniport);
+NTSTATUS create_speaker_topology(PUNKNOWN *miniport);
+NTSTATUS create_microphone_wave(PUNKNOWN *miniport);
+NTSTATUS create_microphone_topology(PUNKNOWN *miniport);

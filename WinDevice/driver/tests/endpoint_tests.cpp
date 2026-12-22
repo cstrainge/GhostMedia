@@ -1,6 +1,8 @@
-// Plays a tone into the installed GhostMedia endpoint and captures it back, checking
-// the signal and the endpoint's clock. Needs the driver, so it is run by hand:
-//   GhostMediaWinEndpointTests [seconds]
+// Checks the installed GhostMedia endpoints. Needs the driver, so it is run by hand:
+//   GhostMediaWinEndpointTests [seconds]             plays a tone and captures it back
+//   GhostMediaWinEndpointTests microphone [seconds]  supplies a tone and records it; silent
+#include "microphone_device.h"
+
 #include <windows.h>
 
 #include <initguid.h>
@@ -13,6 +15,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +24,8 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -37,12 +42,12 @@ void require(HRESULT result, const char *what) {
     }
 }
 
-ComPtr<IMMDevice> find_endpoint() {
+ComPtr<IMMDevice> find_endpoint(EDataFlow flow) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     require(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)),
             "device enumerator");
     ComPtr<IMMDeviceCollection> devices;
-    require(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices), "device list");
+    require(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &devices), "device list");
     UINT count = 0u;
     require(devices->GetCount(&count), "device count");
     for (UINT index = 0u; index < count; ++index) {
@@ -64,7 +69,7 @@ ComPtr<IMMDevice> find_endpoint() {
 }
 
 int run(int seconds) {
-    const ComPtr<IMMDevice> device = find_endpoint();
+    const ComPtr<IMMDevice> device = find_endpoint(eRender);
     WAVEFORMATEX format{WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 384000, 8, 32, 0};
     constexpr DWORD kConvert = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     const HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -182,15 +187,138 @@ int run(int seconds) {
     return passed ? 0 : 1;
 }
 
+struct Recording {
+    std::vector<float> samples;
+    uint32_t discontinuities = 0u;
+};
+
+// Records from the microphone endpoint as an ordinary app would.
+Recording record(int milliseconds) {
+    const ComPtr<IMMDevice> device = find_endpoint(eCapture);
+    WAVEFORMATEX format{WAVE_FORMAT_IEEE_FLOAT, 1, 48000, 192000, 4, 32, 0};
+    ComPtr<IAudioClient> recorder;
+    ComPtr<IAudioCaptureClient> input;
+    const HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    require(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &recorder), "open the microphone");
+    require(recorder->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                 0, 0, &format, nullptr), "start recording");
+    require(recorder->SetEventHandle(ready), "recording event");
+    require(recorder->GetService(IID_PPV_ARGS(&input)), "recording buffer");
+    Recording result;
+    require(recorder->Start(), "run recording");
+    const ULONGLONG began = GetTickCount64();
+    while (GetTickCount64() - began < static_cast<ULONGLONG>(milliseconds)) {
+        WaitForSingleObject(ready, 200);
+        UINT32 available = 0u;
+        while (SUCCEEDED(input->GetNextPacketSize(&available)) && available != 0u) {
+            BYTE *data = nullptr;
+            UINT32 frames = 0u;
+            DWORD flags = 0u;
+            require(input->GetBuffer(&data, &frames, &flags, nullptr, nullptr), "get recorded audio");
+            if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0u && !result.samples.empty()) {
+                ++result.discontinuities;
+            }
+            const auto *samples = reinterpret_cast<const float *>(data);
+            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0u) {
+                result.samples.insert(result.samples.end(), frames, 0.0f);
+            } else {
+                result.samples.insert(result.samples.end(), samples, samples + frames);
+            }
+            require(input->ReleaseBuffer(frames), "release recorded audio");
+        }
+    }
+    recorder->Stop();
+    CloseHandle(ready);
+    return result;
+}
+
+float peak_of(const std::vector<float> &samples) {
+    float peak = 0.0f;
+    for (const float sample : samples) {
+        peak = (std::max)(peak, std::abs(sample));
+    }
+    return peak;
+}
+
+int run_microphone(int seconds) {
+    using ghostmedia::win::MicrophoneDevice;
+    const MicrophoneDevice microphone;
+    const auto before = microphone.state();
+    if (before.recording) {
+        throw std::runtime_error("another app is recording from the GhostMedia microphone");
+    }
+    const std::vector<int16_t> loud(480u, int16_t{16'000});
+    microphone.write(loud);
+    const bool ignored = microphone.state().queued_frames == 0u;
+    const Recording quiet = record(1000);
+
+    // Keeps about 20 ms queued, as the network side will.
+    std::atomic<bool> stop{false};
+    std::atomic<bool> failed{false};
+    std::thread supplier([&] {
+        try {
+            uint64_t supplied = 0u;
+            while (!stop) {
+                const auto state = microphone.state();
+                if (state.recording && state.queued_frames < 960u) {
+                    std::vector<int16_t> samples(960u - state.queued_frames);
+                    for (int16_t &sample : samples) {
+                        sample = static_cast<int16_t>(
+                            std::lround(8192.0 * std::sin(kToneStep * static_cast<double>(supplied++ % 48u))));
+                    }
+                    microphone.write(samples);
+                }
+                Sleep(2);
+            }
+        } catch (const std::exception &error) {
+            std::cerr << error.what() << '\n';
+            failed = true;
+        }
+    });
+    Recording tone;
+    try {
+        tone = record(seconds * 1000);
+    } catch (...) {
+        stop = true;
+        supplier.join();
+        throw;
+    }
+    stop = true;
+    supplier.join();
+    const auto after = microphone.state();
+
+    size_t broken = 0u;
+    for (size_t frame = 24'000u; frame < tone.samples.size(); ++frame) {
+        broken += std::abs(tone.samples[frame] - tone.samples[frame - 48u]) > 0.001f ? 1u : 0u;
+    }
+    const float quiet_peak = peak_of(quiet.samples);
+    const float tone_peak = peak_of(tone.samples);
+    std::cout << "unfed peak " << quiet_peak << "; recorded " << tone.samples.size() << " frames, peak " << tone_peak
+              << ", broken samples " << broken << ", discontinuities " << tone.discontinuities << ", recordings "
+              << after.recordings - before.recordings << ", dropped " << after.dropped_frames - before.dropped_frames
+              << '\n';
+    // The user's microphone level scales the tone, so its exact height is not checked.
+    const bool passed = ignored && !failed && quiet_peak < 0.001f && quiet.samples.size() > 40'000u &&
+                        tone.samples.size() > static_cast<size_t>(seconds) * 47'000u - 5'000u && tone_peak > 0.02f &&
+                        broken == 0u && tone.discontinuities == 0u && !after.recording &&
+                        after.recordings == before.recordings + 2u && after.dropped_frames == before.dropped_frames;
+    std::cout << (passed ? "PASS" : "FAIL") << '\n';
+    return passed ? 0 : 1;
+}
+
 }
 
 int main(int argc, char **argv) {
-    const int seconds = argc > 1 ? std::clamp(std::atoi(argv[1]), 3, 3600) : 10;
+    const bool microphone = argc > 1 && std::string_view(argv[1]) == "microphone";
+    const char *length = argc > (microphone ? 2 : 1) ? argv[microphone ? 2 : 1] : "10";
+    const int seconds = std::clamp(std::atoi(length), 3, 3600);
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     int result = 1;
     try {
         require(initialized, "COM");
-        result = run(seconds);
+        result = microphone ? run_microphone(seconds) : run(seconds);
     } catch (const std::exception &error) {
         std::cerr << "FAIL: " << error.what() << '\n';
     }

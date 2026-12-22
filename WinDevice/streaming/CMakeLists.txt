@@ -2,6 +2,7 @@ add_library(GhostMediaWinStreaming STATIC
     capture_queue.cpp
     loopback_source.cpp
     media_crypto.cpp
+    microphone_device.cpp
     packet_pacer.cpp
     stream_session.cpp
     stream_supervisor.cpp
@@ -14,6 +15,7 @@ target_link_libraries(GhostMediaWinStreaming
         GhostMedia::Runtime
     PRIVATE
         avrt
+        cfgmgr32
         ole32)
 target_compile_features(GhostMediaWinStreaming PUBLIC cxx_std_20)
 

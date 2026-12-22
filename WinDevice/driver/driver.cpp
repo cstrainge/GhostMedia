@@ -1,4 +1,4 @@
-// GhostMedia virtual speakers: a render endpoint with no hardware behind it. It
+// GhostMedia virtual speakers and microphone, with no hardware behind them. The driver
 // contains no networking; see docs/06-windows-driver-boundary.md.
 #include <initguid.h>
 
@@ -24,7 +24,7 @@ void __cdecl operator delete(void *memory, ULONG) {
 
 namespace {
 
-constexpr ULONG kMaxSubdevices = 2u;
+constexpr ULONG kMaxSubdevices = 4u;
 
 using CreateMiniport = NTSTATUS (*)(PUNKNOWN *);
 
@@ -54,17 +54,28 @@ NTSTATUS install_subdevice(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resour
     return status;
 }
 
-NTSTATUS start_device(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) {
+struct Endpoint {
+    PCWSTR topology_name;
+    CreateMiniport create_topology;
+    PCWSTR wave_name;
+    CreateMiniport create_wave;
+    bool capture;
+};
+
+NTSTATUS install_endpoint(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources, const Endpoint &endpoint) {
     PUNKNOWN topology = nullptr;
     PUNKNOWN wave = nullptr;
-    NTSTATUS status = install_subdevice(device, irp, resources, L"TopologySpeaker", CLSID_PortTopology,
-                                        create_topology_miniport, &topology);
+    NTSTATUS status = install_subdevice(device, irp, resources, endpoint.topology_name, CLSID_PortTopology,
+                                        endpoint.create_topology, &topology);
     if (NT_SUCCESS(status)) {
-        status = install_subdevice(device, irp, resources, L"WaveSpeaker", CLSID_PortWaveRT,
-                                   create_wave_miniport, &wave);
+        status = install_subdevice(device, irp, resources, endpoint.wave_name, CLSID_PortWaveRT,
+                                   endpoint.create_wave, &wave);
     }
     if (NT_SUCCESS(status)) {
-        status = PcRegisterPhysicalConnection(device, wave, kWavePinBridge, topology, kTopologyPinWave);
+        // Connections run in the direction of the audio.
+        status = endpoint.capture
+                     ? PcRegisterPhysicalConnection(device, topology, kTopologyPinWave, wave, kWavePinBridge)
+                     : PcRegisterPhysicalConnection(device, wave, kWavePinBridge, topology, kTopologyPinWave);
     }
     if (wave != nullptr) {
         wave->Release();
@@ -73,6 +84,18 @@ NTSTATUS start_device(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) 
         topology->Release();
     }
     return status;
+}
+
+NTSTATUS start_device(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) {
+    const NTSTATUS status = install_endpoint(
+        device, irp, resources,
+        {L"TopologySpeaker", create_speaker_topology, L"WaveSpeaker", create_speaker_wave, false});
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    return install_endpoint(
+        device, irp, resources,
+        {L"TopologyMicrophone", create_microphone_topology, L"WaveMicrophone", create_microphone_wave, true});
 }
 
 DRIVER_ADD_DEVICE add_device;
