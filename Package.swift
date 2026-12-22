@@ -74,7 +74,7 @@ let package = Package(
         ),
         .target(
             name: "GhostMediaAudio",
-            dependencies: ["GhostMediaAudioRealtime"],
+            dependencies: ["GhostMediaAudioRealtime", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaAudio"
         ),
         .executableTarget(

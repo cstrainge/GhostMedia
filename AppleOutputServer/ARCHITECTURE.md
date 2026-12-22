@@ -87,8 +87,9 @@ callback runs no Swift and never allocates, locks, logs, or waits.
 `GhostMediaAudio` owns `AppleAudioOutput`, the macOS adapter that plays through the
 system-default output and reopens when that device or its sample rate changes. Each
 route has an epoch and sample rate; writes for an earlier epoch are rejected, so the
-producer must reprime. The jitter buffer, resampler, and network receiver are not
-connected yet.
+producer must reprime. `PlayoutEngine` runs on one worker: it pulls from the shared
+jitter buffer, resamples to the device rate with a drift correction of at most 300
+ppm, and tops up the ring. The network receiver is not connected yet.
 
 `GhostMediaAudioProbe` plays a local tone or silence through `AppleAudioOutput` and
 prints its counters.
@@ -97,7 +98,7 @@ prints its counters.
 
 | Target | Responsibility | Expected portability |
 | --- | --- | --- |
-| `GhostMediaAudio` (extend) | Jitter buffer, drift resampler, and iOS output adapter | Shared primitives; separate macOS/iOS output adapters |
+| `GhostMediaAudio` (extend) | iOS output adapter | Shared primitives; separate macOS/iOS output adapters |
 | `GhostMediaDiagnostics` | Typed local metrics and privacy-safe support data | macOS and iOS |
 
 The package graph points toward the shared contracts and protocol bridge. Platform

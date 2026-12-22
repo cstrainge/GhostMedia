@@ -4,47 +4,13 @@ import CoreAudio
 import Foundation
 import GhostMediaAudioRealtime
 
-/// The route currently being played. Writers must produce audio at `sampleRate` and
-/// pass `epoch` back with each write, so audio made for an old route is never played
-/// on a new one.
-public struct AudioOutputRoute: Equatable, Sendable {
-    public let epoch: UInt64
-    public let sampleRate: Double
-    /// Device, stream, safety-offset and device-buffer latency reported by Core Audio,
-    /// or nil if any part of it is unavailable.
-    public let deviceLatencyFrames: Int?
-}
-
-public enum AudioOutputState: Equatable, Sendable {
-    case stopped
-    case running(AudioOutputRoute)
-    /// Started, but there is no usable output. Playback resumes on a route change.
-    case unavailable(AudioOutputError)
-}
-
-public enum AudioOutputError: Error, Equatable, Sendable {
-    case noDefaultDevice
-    case unsupportedSampleRate(Double)
-    case componentUnavailable
-    case ringAllocationFailed
-    case coreAudio(operation: String, status: OSStatus)
-}
-
-public enum AudioWriteResult: Equatable, Sendable {
-    case written
-    /// The route changed or stopped. Discard this audio and reprime on the new route.
-    case staleRoute
-    /// The block has an odd sample count or is longer than the ring.
-    case invalidBlock
-}
-
 /// Plays interleaved stereo float audio on the macOS system-default output, following
 /// changes to the default device and its sample rate. It exposes no device list and no
 /// way to choose a device.
 ///
 /// `lock` guards the route and the ring's producer side. The real-time callback never
 /// takes it. Audio unit work happens on `queue`.
-public final class AppleAudioOutput: @unchecked Sendable {
+public final class AppleAudioOutput: PlayoutSink, @unchecked Sendable {
     public static let ringMilliseconds = 100
     static let supportedSampleRates = 8_000.0...384_000.0
 
@@ -81,6 +47,9 @@ public final class AppleAudioOutput: @unchecked Sendable {
     }
 
     public var state: AudioOutputState { lock.withLock { currentState } }
+    public var route: AudioOutputRoute? {
+        if case .running(let route) = state { route } else { nil }
+    }
     public var bufferedFrames: Int { ring.bufferedFrames }
     public var statistics: AudioOutputStatistics { ring.statistics }
 
@@ -181,6 +150,9 @@ public final class AppleAudioOutput: @unchecked Sendable {
             let route = AudioOutputRoute(
                 epoch: nextEpoch,
                 sampleRate: rate,
+                deviceBufferFrames: Int(try property(
+                    device, kAudioDevicePropertyBufferFrameSize, initial: UInt32(0)
+                )),
                 deviceLatencyFrames: latencyFrames(of: device)
             )
             nextEpoch += 1
