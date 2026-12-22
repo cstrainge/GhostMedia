@@ -43,7 +43,7 @@ permission and, with more than one camera, the choice between them.
 
 The control line shows only while the owner lets the client control this Mac. The switch is in
 the app window, off by default, and needs GhostMedia to be allowed under Accessibility. The
-window ignores clicks that come from the client, so the client cannot change permissions.
+window ignores clicks and keys that come from the client, so the client cannot change permissions.
 
 While the microphone is live, macOS shows its own indicator, so the GhostMedia icon does not
 change. The menu and window still show the microphone's status. `Mute Microphone`

@@ -61,6 +61,9 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         return isHidden
     }
     public var doubleClickInterval: Double { NSEvent.doubleClickInterval }
+    public var keyRepeat: (delay: Double, interval: Double) {
+        (NSEvent.keyRepeatDelay, NSEvent.keyRepeatInterval)
+    }
     public var pointerPosition: CGPoint? { CGEvent(source: nil)?.location }
 
     public func controlChanged(isControlled: Bool) {
@@ -76,8 +79,10 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
     public func takeLocalInput() -> LocalInput {
         var input = watcher.take()
         lock.withLock {
+            // The count may include our own keys, so it is only for when they cannot be told
+            // apart. Then the first key ends control, which is annoying but safe.
             let count = Self.keyPresses
-            if count != keyCount { input.isPressed = true }
+            if count != keyCount, !watcher.seesKeys { input.isPressed = true }
             keyCount = count
             let now = Self.now
             if now - wokeAt > 20 { stayAwake(at: now) }
@@ -142,7 +147,8 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
 }
 
-/// Notices this Mac's own mouse and trackpad while the client is in control. It only looks on.
+/// Notices this Mac's own mouse, trackpad and keyboard while the client is in control. It only
+/// looks on, and never at which key.
 private final class LocalMouseWatcher: @unchecked Sendable {
     private let lock = NSLock()
 
@@ -151,6 +157,9 @@ private final class LocalMouseWatcher: @unchecked Sendable {
     private var isStarted = false
     private var isWatching = false
     private var input = LocalInput()
+
+    /// Whether it is running and macOS lets it see keys. Needs Accessibility or Input Monitoring.
+    var seesKeys: Bool { lock.withLock { tap != nil } && CGPreflightListenEventAccess() }
 
     func take() -> LocalInput {
         lock.withLock {
@@ -177,7 +186,7 @@ private final class LocalMouseWatcher: @unchecked Sendable {
     private func run() {
         let types: [CGEventType] = [
             .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-            .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .flagsChanged,
         ]
         let created = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
@@ -207,7 +216,8 @@ private final class LocalMouseWatcher: @unchecked Sendable {
             case .tapDisabledByTimeout, .tapDisabledByUserInput:
                 if let tap { CGEvent.tapEnable(tap: tap, enable: isWatching) }
             case _ where MacInputEvents.isInjected(event): break
-            case .leftMouseDown, .rightMouseDown, .otherMouseDown: input.isPressed = true
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .flagsChanged:
+                input.isPressed = true
             default:
                 input.movement += hypot(
                     event.getDoubleValueField(.mouseEventDeltaX),

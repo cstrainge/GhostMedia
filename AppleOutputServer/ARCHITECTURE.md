@@ -18,6 +18,7 @@ Each target depends on those to its right, where the names leave out `GhostMedia
 | Target | Depends on |
 | --- | --- |
 | `GhostMediaMac`, the app | `AppleUI`, `Receiver`, `Input`, `Video`, `AppleCore` |
+| `GhostMediaInputGuard`, a helper | `Input`, `ProtocolBridge` |
 | `GhostMediaReceiver` | `Audio`, `Video`, `Input`, `AppleSecurity`, `ProtocolBridge`, `Runtime`, `AppleCore` |
 | `GhostMediaAppleUI` | `AppleCore` |
 | `GhostMediaAudio` | `AudioRealtime`, `ProtocolBridge` |
@@ -75,10 +76,12 @@ ppm, and tops up the ring. `AppleMicrophoneCapture` records the microphone.
 
 `GhostMediaVideo` captures the camera and encodes it as H.264.
 
-`GhostMediaInput` lets the client control the pointer. `InputTarget` decides what to do and
+`GhostMediaInput` lets the client control the pointer and keyboard. `InputTarget` decides what to do and
 what to release, without a thread, clock or connection of its own. `MacInputEvents` builds and
 posts the macOS events, and `MacInputDesk` watches the screens, the lock and this Mac's own
-mouse and keyboard. `PointerPicture` notices a game that hides the pointer behind an empty
+mouse and keyboard. `MacKey` turns HID usages into macOS keys. `GuardedInput`
+tells `GhostMediaInputGuard`, a separate process that the app starts, what is held, so that it
+can release it if the app crashes. `PointerPicture` notices a game that hides the pointer behind an empty
 picture. `GhostMediaCursor` makes one C call that Swift cannot make.
 
 `GhostMediaReceiver` is the live server that the app runs through `LiveOutputServer`.

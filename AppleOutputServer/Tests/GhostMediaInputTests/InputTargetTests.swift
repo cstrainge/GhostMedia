@@ -10,6 +10,7 @@ private final class Recorder: InputInjector {
         case move(CGPoint, Int32, Int32, InputButton?)
         case button(InputButton, Bool, Int)
         case scroll(Int32, Int32)
+        case key(MacKey, Bool, Bool)
     }
     var actions: [Action] = []
     var position = CGPoint.zero
@@ -22,6 +23,12 @@ private final class Recorder: InputInjector {
     }
     func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint) {
         actions.append(.scroll(vertical, horizontal))
+    }
+    func key(_ key: MacKey, isDown: Bool, isRepeat: Bool) {
+        actions.append(.key(key, isDown, isRepeat))
+    }
+    var keys: [Action] {
+        actions.filter { if case .key = $0 { true } else { false } }
     }
     var releases: [Action] {
         actions.filter { if case .button(_, false, _) = $0 { true } else { false } }
@@ -41,6 +48,8 @@ private final class Desk: InputTargetEnvironment {
         return isPointerHeld
     }
     var doubleClickInterval = 0.5
+    var keyRepeat = (delay: 0.5, interval: 0.05)
+    var swapsCommandAndControl = true
     var pointerPosition: CGPoint?
     var local = LocalInput()
     var changes: [Bool] = []
@@ -86,6 +95,11 @@ private final class Rig {
     func press(_ button: InputButton, _ isDown: Bool) throws -> [InputEvent] {
         now += 0.01
         return try send(.button(button, isDown: isDown, totals))
+    }
+    @discardableResult
+    func key(_ usage: UInt32, _ isDown: Bool, page: UInt32 = 7) throws -> [InputEvent] {
+        now += 0.01
+        return try send(.key(usagePage: page, usage: usage, isDown: isDown))
     }
     /// Leaves the pointer pinned at the left edge with no push counted.
     func reachEdge() throws {
@@ -515,4 +529,112 @@ func everyEdgeMapsWholeAndBack(edge: InputEdge) throws {
         $0 + $1.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
     }
     #expect((47...48).contains(total))
+}
+
+private let a = MacKey.ordinary(0), command = MacKey.modifier(.leftCommand)
+
+@Test func keysAreReleasedHoweverControlEnds() throws {
+    let endings: [(Rig) throws -> Void] = [
+        { _ = try $0.send(.leave(.ending)) },
+        { $0.now += 1.1; _ = $0.target.tick(at: $0.now) },
+        { $0.desk.isControlAllowed = false; _ = $0.target.tick(at: $0.now) },
+        { $0.desk.isLocked = true; _ = $0.target.tick(at: $0.now) },
+        { $0.desk.layout = nil; _ = $0.target.tick(at: $0.now) },
+        { $0.desk.local.isPressed = true; _ = $0.target.tick(at: $0.now) },
+        { $0.desk.local.movement = 100; _ = $0.target.tick(at: $0.now) },
+        { $0.target.stop() },
+        { $0.number = 3; try $0.enter() },
+    ]
+    for end in endings {
+        let rig = Rig()
+        try rig.enter()
+        try rig.key(0xE0, true)
+        try rig.key(0x04, true)
+        try rig.press(.left, true)
+        rig.recorder.actions = []
+        try end(rig)
+        #expect(rig.recorder.keys == [.key(a, false, false), .key(command, false, false)])
+        #expect(rig.recorder.releases.count == 1)
+    }
+}
+
+@Test func goingHomeWithAKeyHeldReleasesIt() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.reachEdge()
+    try rig.key(0x1A, true)
+    for _ in 0..<10 where rig.target.isControlled { try rig.move(-50) }
+    #expect(!rig.target.isControlled)
+    #expect(rig.recorder.keys.last == .key(.ordinary(0x0D), false, false))
+    // A late release is of an old control, so nothing happens.
+    let before = rig.recorder.actions
+    try rig.key(0x1A, false)
+    #expect(rig.recorder.actions == before)
+}
+
+@Test func onlyKeysThatWentDownComeUpAndOnlyOnce() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.key(0x04, false)
+    try rig.key(0x04, true)
+    try rig.key(0x04, true)
+    try rig.key(0x04, false)
+    try rig.key(0x04, false)
+    #expect(rig.recorder.keys == [.key(a, true, false), .key(a, false, false)])
+    rig.recorder.actions = []
+    try rig.key(0xFFFF, true)  // Unknown keys and pages.
+    try rig.key(0x04, true, page: 0x0C)
+    try rig.key(0x04, true, page: 1)
+    #expect(rig.recorder.keys.isEmpty)
+}
+
+@Test func theLastKeyRepeatsAtThisMacsRate() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.key(0x05, true)
+    try rig.key(0x04, true)
+    try rig.key(0xE1, true)
+    rig.recorder.actions = []
+    // The peer says something every 10 ms. The delay is 0.5 s, then there is one each 0.05 s.
+    for _ in 0..<99 {
+        rig.now += 0.01
+        _ = try rig.send(.move(rig.totals))
+    }
+    #expect((9...11).contains(rig.recorder.keys.count))
+    #expect(rig.recorder.keys.allSatisfy { $0 == .key(a, true, true) })
+    try rig.key(0x04, false)
+    rig.recorder.actions = []
+    for _ in 0..<99 {
+        rig.now += 0.01
+        _ = try rig.send(.move(rig.totals))
+    }
+    #expect(rig.recorder.keys.isEmpty)
+}
+
+@Test func aStalledConnectionDoesNotKeepTyping() throws {
+    let rig = Rig()
+    rig.desk.keyRepeat = (0.1, 0.05)
+    try rig.enter()
+    try rig.key(0x04, true)
+    for _ in 0..<45 {
+        rig.now += 0.02
+        _ = rig.target.tick(at: rig.now)
+    }
+    let count = rig.recorder.keys.count
+    #expect((4...7).contains(count))
+    // Nothing is made up for when it comes back with the release.
+    try rig.key(0x04, false)
+    #expect(rig.recorder.keys.count == count + 1)
+    #expect(rig.recorder.keys.last == .key(a, false, false))
+}
+
+@Test func aSettingChangedWhileAKeyIsHeldReleasesWhatWasPressed() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.key(0xE0, true)
+    rig.desk.swapsCommandAndControl = false
+    try rig.key(0xE0, false)
+    #expect(rig.recorder.keys == [.key(command, true, false), .key(command, false, false)])
+    try rig.key(0xE0, true)
+    #expect(rig.recorder.keys.last == .key(.modifier(.leftControl), true, false))
 }

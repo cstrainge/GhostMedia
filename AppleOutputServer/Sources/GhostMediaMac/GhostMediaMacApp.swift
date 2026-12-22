@@ -69,17 +69,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = makeModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Self.ignoreInjectedClicks()
+        Self.ignoreInjectedInput()
         // The service belongs to the app, not to a window that can be closed.
         Task { await model.run() }
         if Self.wasOpenedAtLogin { NSApplication.shared.windows.first { $0.canBecomeMain }?.close() }
     }
 
     /// The window holds the permissions, so a client in control must not reach it.
-    private static func ignoreInjectedClicks() {
+    private static func ignoreInjectedInput() {
         NSEvent.addLocalMonitorForEvents(matching: [
             .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
             .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+            .keyDown, .keyUp, .flagsChanged,
         ]) { event in
             event.cgEvent.map(MacInputEvents.isInjected) ?? false ? nil : event
         }
@@ -109,7 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let microphone = LiveMicrophone()
                 let camera = LiveCamera(capture: AppleCameraCapture())
                 let input = LiveInput(
-                    injector: MacInputEvents.live(), environment: MacInputDesk(),
+                    injector: GuardedInput(
+                        MacInputEvents.live(),
+                        helper: Bundle.main.url(forAuxiliaryExecutable: "GhostMediaInputGuard")),
+                    environment: MacInputDesk(),
                     requestAccess: MacInputDesk.requestAccess)
                 let pairing = LocalPairing(microphone: microphone, camera: camera, input: input)
                 return OutputServerModel(

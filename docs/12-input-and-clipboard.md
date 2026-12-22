@@ -65,11 +65,13 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
   nothing and a click always lands where the source meant it to.
 - The echoed timestamp measures the delay without any clock being shared.
 - Keys are physical keys, so the target's own keyboard layout decides the character. The
-  target creates key repeat itself, with its own user's settings, and counts clicks.
+  target creates key repeat itself, with its own user's settings, and counts clicks. It stops
+  repeating when it has heard nothing for 0.35 s, so a stalled connection does not type.
 - Each side needs its own table between HID usages and the platform's key codes. Left and
   right modifiers stay separate. Media keys are sent; Fn is not. Caps Lock is sent as a
   key press, and its state is not synchronised in version 1.
-- Command and Control are swapped between Windows and macOS by default. It is a setting.
+- Command and Control are swapped between Windows and macOS by default. The target does it, so
+  the source sends the physical key. It is to become a setting.
 - The source sends movement without its own acceleration. Section 6 says how the target
   applies it.
 - An event with an old control number is discarded.

@@ -12,9 +12,10 @@ sign_identity="${GM_SIGN_IDENTITY:--}"
 version="$(plutil -extract version-string raw "$repo_root/vcpkg.json")"
 
 build=(xcrun swift build --package-path "$repo_root" --scratch-path "$scratch_path"
-    --configuration release --product GhostMediaMac)
-"${build[@]}"
-bin_path="$("${build[@]}" --show-bin-path)"
+    --configuration release --product)
+"${build[@]}" GhostMediaMac
+"${build[@]}" GhostMediaInputGuard
+bin_path="$("${build[@]}" GhostMediaMac --show-bin-path)"
 
 mkdir -p "$dist_path"
 stage="$(mktemp -d "$dist_path/.macos-app.XXXXXX")"
@@ -22,7 +23,8 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/GhostMedia.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp "$bin_path/GhostMediaMac" "$app/Contents/MacOS/GhostMedia"
-strip -S "$app/Contents/MacOS/GhostMedia"  # Debug symbols name this Mac's folders.
+cp "$bin_path/GhostMediaInputGuard" "$app/Contents/MacOS/"
+strip -S "$app"/Contents/MacOS/*  # Debug symbols name this Mac's folders.
 cp -R "$bin_path/OpenSSL.framework" "$app/Contents/Frameworks/"
 iconutil -c icns "$repo_root/assets/icon/GhostMedia.iconset" \
     -o "$app/Contents/Resources/GhostMedia.icns"
@@ -60,6 +62,8 @@ for key in CFBundleShortVersionString CFBundleVersion; do
 done
 install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/GhostMedia"
 codesign --force --sign "$sign_identity" "$app/Contents/Frameworks/OpenSSL.framework"
+codesign --force --sign "$sign_identity" --identifier com.ghostmedia.output-server.input-guard \
+    "$app/Contents/MacOS/GhostMediaInputGuard"
 codesign --force --sign "$sign_identity" "$app"
 codesign --verify --strict --deep "$app"
 

@@ -43,9 +43,10 @@ enter each computer's ID on the other, compare all 52 characters, and approve on
 Pairing allows sound only. The microphone and the camera each have their own switch, off by
 default. macOS also asks for each one the first time.
 
-Letting the PC's mouse control the Mac is in development. It has its own switch, also off by
+Letting the PC's mouse and keyboard control the Mac is in development. It has its own switch, also off by
 default, and macOS needs GhostMedia to be allowed under Accessibility. Using the Mac's own
-mouse or keyboard takes control back, and GhostMedia's window ignores the PC's clicks.
+mouse or keyboard takes control back, and GhostMedia's window ignores the PC's clicks
+and keys. The PC's Control key works as Command, and its Windows key as Control.
 
 Identity and trust are stored in the login keychain. That keeps them encrypted and out of
 iCloud, but a backup or Mac migration can copy them. The data-protection keychain that
@@ -54,14 +55,15 @@ profile.
 
 ## Ports
 
-The app listens on TCP 51837 for control, video and mouse input, and on UDP 51838 for audio, on every IPv4
+The app listens on TCP 51837 for control, video and input, and on UDP 51838 for audio, on every IPv4
 interface. It announces itself with Bonjour as `_ghostmedia._tcp`.
 
 ## Known gaps
 
 - It does not react to losing a network interface, or end a session after 12 hours.
 - `status.get` is always refused.
-- If the app crashes while the PC holds a mouse button, that button can stay down on the Mac.
+- If the app crashes while the PC holds a key or button, `GhostMediaInputGuard` lets go of it.
+  Whether macOS still allows that once the app is gone has not been tested.
 - It serves one PC at a time, over IPv4 only.
 
 ## Logs

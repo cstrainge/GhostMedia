@@ -93,7 +93,7 @@ struct PairingView: View {
 
     private func controlControls(_ control: ControlStatus) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Let this client control this Mac with its mouse", isOn: Binding(
+            Toggle("Let this client control this Mac with its mouse and keyboard", isOn: Binding(
                 get: { control.isAllowed },
                 set: { isAllowed in Task { await model.setControlAllowed(isAllowed) } }
             ))

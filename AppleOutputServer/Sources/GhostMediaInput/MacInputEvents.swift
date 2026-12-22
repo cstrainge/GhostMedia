@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import GhostMediaProtocolBridge
@@ -15,12 +16,15 @@ public final class MacInputEvents: InputInjector {
     private let isScrollingNatural: () -> Bool
     private let post: (CGEvent) -> Void
     private var scrollRemainder = CGVector.zero
+    private let capsLock: (isOn: () -> Bool, toggle: () -> Void)
+    private var modifiers: [MacKey.Modifier] = []
 
     /// Posts to this Mac, with its owner's scrolling direction. Needs Accessibility.
     public static func live() -> MacInputEvents {
-        MacInputEvents(isScrollingNatural: {
+        let capsLock = CapsLock()
+        return MacInputEvents(isScrollingNatural: {
             UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
-        }) { $0.post(tap: .cghidEventTap) }
+        }, capsLock: ({ capsLock.isOn }, { capsLock.toggle() })) { $0.post(tap: .cghidEventTap) }
     }
 
     /// Whether an event came from here.
@@ -29,8 +33,11 @@ public final class MacInputEvents: InputInjector {
     }
 
     public init(
-        isScrollingNatural: @escaping () -> Bool, post: @escaping (CGEvent) -> Void
+        isScrollingNatural: @escaping () -> Bool,
+        capsLock: (isOn: () -> Bool, toggle: () -> Void) = ({ false }, {}),
+        post: @escaping (CGEvent) -> Void
     ) {
+        self.capsLock = capsLock
         source = CGEventSource(stateID: .hidSystemState)
         self.isScrollingNatural = isScrollingNatural
         self.post = post
@@ -95,7 +102,49 @@ public final class MacInputEvents: InputInjector {
         send(event)
     }
 
-    private func send(_ event: CGEvent) {
+    public func key(_ key: MacKey, isDown: Bool, isRepeat: Bool) {
+        switch key {
+        case .ordinary(let code):
+            guard let event = keyboardEvent(code, isDown: isDown) else { return }
+            event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
+            // macOS marks arrows, function keys and the keypad by itself.
+            send(event, keeping: [.maskNumericPad, .maskSecondaryFn, .maskHelp])
+        case .modifier(let modifier):
+            modifiers.removeAll { $0 == modifier }
+            if isDown { modifiers.append(modifier) }
+            guard let event = keyboardEvent(modifier.rawValue, isDown: isDown) else { return }
+            event.type = .flagsChanged
+            send(event)
+        case .capsLock:
+            // macOS changes the state on the press.
+            if isDown { capsLock.toggle() }
+            guard let event = keyboardEvent(0x39, isDown: isDown) else { return }
+            event.type = .flagsChanged
+            send(event)
+        case .media(let type):
+            let state = isDown ? 0xA : 0xB
+            let event = NSEvent.otherEvent(
+                with: .systemDefined, location: .zero,
+                modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                subtype: 8,  // A media key.
+                data1: type << 16 | state << 8 | (isRepeat ? 1 : 0), data2: -1)?.cgEvent
+            guard let event else { return }
+            event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
+            post(event)
+        }
+    }
+
+    private func keyboardEvent(_ code: CGKeyCode, isDown: Bool) -> CGEvent? {
+        CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown)
+    }
+
+    /// Clicks and scrolls carry the held modifiers too, as they do from a real keyboard.
+    private func send(_ event: CGEvent, keeping kept: CGEventFlags = []) {
+        var flags = event.flags.intersection(kept).union(.maskNonCoalesced)
+        for modifier in modifiers { flags.formUnion(modifier.flags) }
+        if capsLock.isOn() { flags.formUnion(.maskAlphaShift) }
+        event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
         post(event)
     }

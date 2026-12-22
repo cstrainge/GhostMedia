@@ -12,6 +12,7 @@ private final class Recorder: InputInjector, InputTargetEnvironment, @unchecked 
     enum Action: Equatable {
         case move(Int32, Int32)
         case button(InputButton, Bool)
+        case key(MacKey, Bool)
         case scroll(Int32)
     }
     private let lock = NSLock()
@@ -26,6 +27,7 @@ private final class Recorder: InputInjector, InputTargetEnvironment, @unchecked 
         add(.button(button, isDown))
     }
     func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint) { add(.scroll(vertical)) }
+    func key(_ key: MacKey, isDown: Bool, isRepeat: Bool) { add(.key(key, isDown)) }
 
     let isLocked = false
     let layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
@@ -129,18 +131,21 @@ private final class Rig {
             + Data(hexBytes(token)))
         return Wire(tls)
     }
-    /// A connection in control with the left button held.
+    /// A connection in control with the left button and a key held.
     func holdingLeft() throws -> Wire {
         _ = try open()
         let wire = try attach(token: start())
         try wire.send(1, .enter(edge: .right, position: 100))
         #expect(try wire.next() == .accept)
         try wire.send(1, .button(.left, isDown: true, InputTotals(x: 5)))
-        #expect(eventually { recorder.actions.last == .button(.left, true) })
+        try wire.send(1, .key(usagePage: 7, usage: 0x04, isDown: true))
+        #expect(eventually { recorder.actions.last == .key(.ordinary(0), true) })
         #expect(eventually { input.status.isControlling })
         return wire
     }
-    var isReleased: Bool { eventually { recorder.actions.last == .button(.left, false) } }
+    var isReleased: Bool { eventually {
+        recorder.actions.suffix(2) == [.button(.left, false), .key(.ordinary(0), false)]
+    } }
 }
 
 @Test
@@ -213,7 +218,8 @@ func controlNeedsTheOwnersPermission() throws {
     try wire.send(3, .enter(edge: .right, position: 0))
     #expect(try wire.next() == .accept)
     try wire.send(3, .button(.left, isDown: true, InputTotals()))
-    #expect(eventually { rig.recorder.actions.last == .button(.left, true) })
+    try wire.send(3, .key(usagePage: 7, usage: 0x04, isDown: true))
+    #expect(eventually { rig.recorder.actions.last == .key(.ordinary(0), true) })
     rig.input.setPermitted(false)
     #expect(try wire.next() == .leave(.permission))
     #expect(rig.isReleased)
@@ -221,9 +227,9 @@ func controlNeedsTheOwnersPermission() throws {
     #expect(try wire.next() == .refuse(.permission))
 }
 
-/// Each way a connection can end, with a button held.
+/// Each way a connection can end, with a button and a key held.
 @Test(arguments: ["silence", "lost", "malformed", "stop", "close", "restart", "session", "quit"])
-func aHeldButtonIsReleasedWhenTheConnectionEnds(cause: String) throws {
+func everythingHeldIsReleasedWhenTheConnectionEnds(cause: String) throws {
     let rig = try Rig()
     var wire: Wire? = try rig.holdingLeft()
     let began = ContinuousClock.now
@@ -238,7 +244,7 @@ func aHeldButtonIsReleasedWhenTheConnectionEnds(cause: String) throws {
     default:
         rig.server.cancel()
         // The app may exit as soon as this returns.
-        #expect(rig.recorder.actions.last == .button(.left, false))
+        #expect(rig.recorder.actions.last == .key(.ordinary(0), false))
     }
     #expect(rig.isReleased)
     let took = ContinuousClock.now - began

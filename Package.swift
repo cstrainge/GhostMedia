@@ -113,6 +113,11 @@ let package = Package(
             path: "AppleOutputServer/Sources/GhostMediaAudioProbe"
         ),
         .executableTarget(
+            name: "GhostMediaInputGuard",
+            dependencies: ["GhostMediaInput", "GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Sources/GhostMediaInputGuard"
+        ),
+        .executableTarget(
             name: "GhostMediaPointerProbe",
             dependencies: ["GhostMediaInput", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaPointerProbe"
@@ -160,7 +165,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GhostMediaInputTests",
-            dependencies: ["GhostMediaInput", "GhostMediaProtocolBridge"],
+            dependencies: ["GhostMediaInput", "GhostMediaInputGuard", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Tests/GhostMediaInputTests"
         ),
         .testTarget(

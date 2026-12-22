@@ -10,6 +10,7 @@ public protocol InputInjector: AnyObject {
     func button(_ button: InputButton, isDown: Bool, at position: CGPoint, clickCount: Int)
     /// 120 is one notch, away from the user or rightward.
     func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint)
+    func key(_ key: MacKey, isDown: Bool, isRepeat: Bool)
 }
 
 /// What the target has to know about this computer. It is asked again for every event, so
@@ -26,6 +27,10 @@ public protocol InputTargetEnvironment: AnyObject {
     /// Looks again now, which takes longer. Used only before going home through the edge.
     func checkPointerHeld() -> Bool
     var doubleClickInterval: Double { get }
+    /// How long a key is held before it repeats, and the time between repeats, in seconds.
+    var keyRepeat: (delay: Double, interval: Double) { get }
+    /// The peer's Control key works as Command here, and its Windows key as Control.
+    var swapsCommandAndControl: Bool { get }
     /// Where the pointer really is, or nil if unknown.
     var pointerPosition: CGPoint? { get }
     /// What this computer's own mouse and keyboard did since the last call.
@@ -36,6 +41,8 @@ public protocol InputTargetEnvironment: AnyObject {
 
 extension InputTargetEnvironment {
     public var pointerPosition: CGPoint? { nil }
+    public var keyRepeat: (delay: Double, interval: Double) { (0.5, 0.05) }
+    public var swapsCommandAndControl: Bool { true }
     public func takeLocalInput() -> LocalInput { LocalInput() }
     public func controlChanged(isControlled: Bool) {}
 }
@@ -81,6 +88,9 @@ public struct InputTargetTuning: Sendable {
     public var clickDistance: CGFloat = 5
     /// After this long without a move, look where the pointer really is.
     public var pointerCheckDelay = 0.05
+    /// Keys stop repeating when the peer has been quiet for this long. Its `alive` comes more
+    /// often, so by then the release may be stuck on the way.
+    public var repeatSilence = 0.35
     public var curve = PointerCurve()
 
     public init() {}
@@ -93,7 +103,7 @@ public enum InputTargetError: Error, Equatable, Sendable {
     case unexpectedMessage
 }
 
-/// Lets a peer control this computer's pointer: decides what to inject, when control ends,
+/// Lets a peer control this computer's pointer and keyboard: decides what to inject, when control ends,
 /// and what has to be released. It has no thread, clock or connection of its own. Use it
 /// from one thread and pass the time from one monotonic clock.
 ///
@@ -110,9 +120,23 @@ public final class InputTarget {
         var lastMove: Double
         var mayGoHome = false
         var held: [InputButton] = []
+        var keys: [HeldKey] = []
+        var repeating: Repeat?
         var push = Push()
         var localMovement = Push()
         var lastClick: Click?
+    }
+
+    /// What was pressed for a usage, so that the same is released if a setting changes.
+    private struct HeldKey {
+        let usagePage: UInt32
+        let usage: UInt32
+        let key: MacKey
+    }
+
+    private struct Repeat {
+        let key: MacKey
+        var next: Double
     }
 
     /// Movement added up over a short window.
@@ -194,8 +218,9 @@ public final class InputTarget {
         case .aliveReply(let microseconds):
             let taken = now - Double(microseconds) / 1_000_000
             if taken >= 0, taken < 60 { roundTrips.add(taken) }
-        case .key, .enter, .accept, .refuse:
-            // Version 1 has no keyboard yet.
+        case .key(let usagePage, let usage, let isDown):
+            press(usagePage: usagePage, usage: usage, isDown: isDown, at: now)
+        case .enter, .accept, .refuse:
             break
         }
         return replies
@@ -219,6 +244,7 @@ public final class InputTarget {
         }
         guard let layout = environment.layout else { return end(.ending) }
         control?.position = layout.nearestPoint(to: current.position)
+        repeatKey(at: now)
         guard now - current.lastAlive >= tuning.aliveInterval else { return [] }
         control?.lastAlive = now
         let microseconds = UInt64(max(now, 0) * 1_000_000)
@@ -238,6 +264,9 @@ public final class InputTarget {
         control = nil
         for button in ended.held.reversed() {
             injector.button(button, isDown: false, at: ended.position, clickCount: 1)
+        }
+        for held in ended.keys.reversed() {
+            injector.key(held.key, isDown: false, isRepeat: false)
         }
         environment.controlChanged(isControlled: false)
     }
@@ -357,6 +386,43 @@ public final class InputTarget {
             hypot(actual.x - current.position.x, actual.y - current.position.y) > 2
         else { return }
         pointerWasPlaced(at: actual)
+    }
+
+    private func press(usagePage: UInt32, usage: UInt32, isDown: Bool, at now: Double) {
+        guard var current = control else { return }
+        let index = current.keys.firstIndex { $0.usagePage == usagePage && $0.usage == usage }
+        let key: MacKey
+        if isDown {
+            guard index == nil,
+                let pressed = MacKey(
+                    usagePage: usagePage, usage: usage,
+                    swapsCommandAndControl: environment.swapsCommandAndControl)
+            else { return }
+            key = pressed
+            current.keys.append(HeldKey(usagePage: usagePage, usage: usage, key: key))
+            if key.isRepeating {
+                current.repeating = Repeat(key: key, next: now + environment.keyRepeat.delay)
+            }
+        } else {
+            guard let index else { return }
+            key = current.keys.remove(at: index).key
+            if current.repeating?.key == key { current.repeating = nil }
+        }
+        control = current
+        injector.key(key, isDown: isDown, isRepeat: false)
+    }
+
+    /// Repeats only the key pressed last, as a keyboard does.
+    private func repeatKey(at now: Double) {
+        guard var current = control, var repeating = current.repeating, now >= repeating.next
+        else { return }
+        let isQuiet = now - current.lastReceived >= tuning.repeatSilence
+        // Keep the average rate, but never make up for a longer gap with a burst.
+        let interval = max(environment.keyRepeat.interval, 0.01)
+        repeating.next = max(repeating.next + interval, now - interval)
+        current.repeating = repeating
+        control = current
+        if !isQuiet { injector.key(repeating.key, isDown: true, isRepeat: true) }
     }
 
     private func press(_ button: InputButton, isDown: Bool, at now: Double) {
