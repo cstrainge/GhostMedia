@@ -100,17 +100,28 @@ private final class Decoder {
             let row = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
             result.size = (CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image))
             result.values = points.map { Int(base[$0.y * row + $0.x]) }
+            let chroma = CVPixelBufferGetBaseAddressOfPlane(image, 1)!
+                .assumingMemoryBound(to: UInt8.self)
+            let chromaRow = CVPixelBufferGetBytesPerRowOfPlane(image, 1)
+            result.colors = points.map {
+                let at = $0.y / 2 * chromaRow + $0.x / 2 * 2
+                return [Int(base[$0.y * row + $0.x]), Int(chroma[at]), Int(chroma[at + 1])]
+            }
         }
         VTDecompressionSessionWaitForAsynchronousFrames(session!)
         size = 0
         lastSize = result.size
+        lastColors = result.colors
         return result.values
     }
     private(set) var lastSize = (0, 0)
+    /// Y, Cb and Cr at each point of the last frame.
+    private(set) var lastColors: [[Int]] = []
 
     private final class Result: @unchecked Sendable {
         var values: [Int]?
         var size = (0, 0)
+        var colors: [[Int]] = []
     }
 }
 
@@ -174,4 +185,80 @@ func anotherShapeIsLetterboxedToTheFixedSize() throws {
     #expect(decoder.lastSize == (1_280, 720))
     #expect(values[0] < 30 && values[2] < 30)
     #expect(abs(values[1] - 180) <= 8)
+}
+
+/// 75% bars: white, yellow, cyan, green, magenta, red, blue, black. `kr` and `kb` are the
+/// matrix's weights.
+private func barValues(kr: Double, kb: Double) -> [[Int]] {
+    [(1, 1, 1), (1, 1, 0), (0, 1, 1), (0, 1, 0), (1, 0, 1), (1, 0, 0), (0, 0, 1), (0, 0, 0)].map {
+        let (r, g, b) = (0.75 * $0.0, 0.75 * $0.1, 0.75 * $0.2)
+        let y = kr * r + (1 - kr - kb) * g + kb * b
+        return [
+            16 + 219 * y, 128 + 112 * (b - y) / (1 - kb), 128 + 112 * (r - y) / (1 - kr),
+        ].map { Int($0.rounded()) }
+    }
+}
+
+private func bars(_ values: [[Int]], matrix: CFString) -> CVPixelBuffer {
+    let buffer = picture(1_280, 720, luma: 16)
+    CVPixelBufferLockBaseAddress(buffer, [])
+    for plane in 0..<2 {
+        let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane)!
+            .assumingMemoryBound(to: UInt8.self)
+        let row = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+        for y in 0..<CVPixelBufferGetHeightOfPlane(buffer, plane) {
+            for x in 0..<1_280 {
+                base[y * row + x] = UInt8(values[x / 160][plane == 0 ? 0 : 1 + x % 2])
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, [])
+    for (key, value) in [
+        (kCVImageBufferYCbCrMatrixKey, matrix),
+        (kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2),
+        (kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2),
+    ] { CVBufferSetAttachment(buffer, key, value, .shouldPropagate) }
+    return buffer
+}
+
+@Test
+func colorsArriveAsBT709() throws {
+    let expected = barValues(kr: 0.2126, kb: 0.0722)
+    #expect(expected[5] == [51, 109, 212] && expected[6] == [28, 212, 120])  // Red and blue.
+    let frames = Frames()
+    let encoder = try VideoEncoder(profile: .hd720) { frames.add($0) }
+    for i in 0..<20 {
+        // The second half stands for a camera that uses BT.601.
+        let source = i < 10
+            ? bars(expected, matrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+            : bars(barValues(kr: 0.299, kb: 0.114), matrix: kCVImageBufferYCbCrMatrix_ITU_R_601_4)
+        if i == 10 { encoder.requestKeyframe() }
+        try encoder.encode(source, captureMicroseconds: UInt64(i + 1) * 33_333)
+    }
+    encoder.flush()
+    #expect(frames.all.count == 20)
+    let decoder = Decoder()
+    let centers = (0..<8).map { (x: $0 * 160 + 80, y: 360) }
+    for (i, frame) in frames.all.enumerated() {
+        _ = try #require(try decoder.luma(frame, at: centers))
+        try #require(decoder.lastColors.count == 8)
+        for (bar, (found, wanted)) in zip(decoder.lastColors, expected).enumerated() {
+            #expect(zip(found, wanted).allSatisfy { abs($0 - $1) <= 3 },
+                "frame \(i), bar \(bar): \(found), expected \(wanted)")
+        }
+    }
+    if let folder = ProcessInfo.processInfo.environment["GM_SAMPLE_FOLDER"] {
+        var wire = Data()
+        func append(_ value: UInt32) { withUnsafeBytes(of: value.bigEndian) { wire.append(contentsOf: $0) } }
+        for frame in frames.all {
+            wire += Data("GMVF".utf8)
+            append(frame.isKeyframe ? 1 : 0)
+            append(UInt32(frame.annexB.count))
+            append(0)
+            append(UInt32(frame.captureMicroseconds >> 32))
+            append(UInt32(truncatingIfNeeded: frame.captureMicroseconds))
+            wire += frame.annexB
+        }
+        try wire.write(to: URL(fileURLWithPath: folder + "/sample-bars-720.gmv"))
+    }
 }
