@@ -1,5 +1,8 @@
 # First Integration Handoff
 
+> This is a historical note from the start of the project, and the work it describes is done.
+> For the current state, see [README.md](README.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
 This handoff is for the agent building the first Mac-side integration. Keep the
 first slice as a Swift command-line harness around the shared C ABI. Do not start
 with UI, Core Audio, Network.framework, TLS, DNS-SD, or device routing.

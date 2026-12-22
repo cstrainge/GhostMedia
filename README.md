@@ -60,7 +60,7 @@ ctest --preset windows-msvc
 
 The [Windows guide](WinDevice/README.md) covers the driver, the camera and the installer.
 
-**macOS** needs Xcode:
+**macOS** needs Xcode 26 or later:
 
 ```sh
 xcrun swift test

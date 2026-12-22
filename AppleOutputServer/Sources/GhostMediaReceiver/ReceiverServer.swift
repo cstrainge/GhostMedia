@@ -38,8 +38,8 @@ public enum ReceiverEvent: Equatable, Sendable {
 
 /// Accepts one pinned Windows client at a time and plays its stream through a sink.
 ///
-/// It listens on every IPv4 interface and does not yet send `event.*` messages, react to
-/// interface loss, or enforce the 12-hour session limit.
+/// It listens on every IPv4 interface and does not yet react to interface loss or enforce
+/// the 12-hour session limit.
 public final class ReceiverServer: @unchecked Sendable {
     /// A connection with no control message for this long is dropped (docs/03 section 6).
     private static let controlTimeoutMilliseconds: UInt32 = 6_000
