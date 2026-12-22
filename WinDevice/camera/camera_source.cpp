@@ -2,7 +2,8 @@
 // DLL as Local Service, so it must stay small and must not parse anything from the network.
 
 #include "camera_id.h"
-#include "test_pattern.h"
+#include "camera_pipe.h"
+#include "picture_reader.h"
 
 #define NOMINMAX
 #include <windows.h>
@@ -20,9 +21,12 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <new>
+#include <string>
 #include <thread>
 
 namespace {
@@ -74,7 +78,12 @@ HRESULT make_media_type(IMFMediaType **type) {
     return S_OK;
 }
 
-HRESULT make_frame(uint64_t number, IMFSample **sample) {
+// The pipe name is part of the activation only in tests.
+constexpr GUID kPipeNameAttribute = {0x0c6f1f0a, 0x53b2, 0x4a0e, {0x9b, 0x5d, 0x67, 0x1e, 0x20, 0x8a, 0x44, 0xc3}};
+
+// Waits for the app's next picture. Without one the frame is black.
+HRESULT make_frame(PictureReader &pictures, uint64_t &number, Clock::time_point until, bool &black,
+                   IMFSample **sample) {
     ComPtr<IMFMediaBuffer> buffer;
     RETURN_IF_FAILED(MFCreate2DMediaBuffer(kCameraWidth, kCameraHeight, MFVideoFormat_NV12.Data1, FALSE, &buffer));
     ComPtr<IMF2DBuffer2> picture;
@@ -84,8 +93,12 @@ HRESULT make_frame(uint64_t number, IMFSample **sample) {
     BYTE *start = nullptr;
     DWORD length = 0u;
     RETURN_IF_FAILED(picture->Lock2DSize(MF2DBuffer_LockFlags_Write, &first_row, &pitch, &start, &length));
-    draw_test_pattern(number, kCameraWidth, kCameraHeight, first_row,
-                      first_row + static_cast<ptrdiff_t>(pitch) * kCameraHeight, pitch);
+    black = !pictures.wait_for_picture(number, until, first_row, pitch);
+    if (black) {
+        for (unsigned row = 0u; row < kCameraHeight * 3u / 2u; ++row) {
+            std::memset(first_row + static_cast<ptrdiff_t>(pitch) * row, row < kCameraHeight ? 16 : 128, kCameraWidth);
+        }
+    }
     picture->Unlock2D();
     DWORD contiguous = 0u;
     RETURN_IF_FAILED(picture->GetContiguousLength(&contiguous));
@@ -100,15 +113,17 @@ HRESULT make_frame(uint64_t number, IMFSample **sample) {
     return S_OK;
 }
 
-// The camera's only stream. A thread answers sample requests at the frame rate.
+// The camera's only stream. A thread answers each sample request with the next picture. It
+// connects to the GhostMedia app only while the stream runs, which tells the app to start.
 class CameraStream final
     : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
                           Microsoft::WRL::ChainInterfaces<IMFMediaStream2, IMFMediaStream, IMFMediaEventGenerator>, IKsControl> {
 public:
     ~CameraStream() override { stop_thread(); }
 
-    HRESULT RuntimeClassInitialize(IMFMediaSource *source) {
+    HRESULT RuntimeClassInitialize(IMFMediaSource *source, const std::wstring &pipe_name) {
         source_ = source;
+        pipe_name_ = pipe_name;
         RETURN_IF_FAILED(MFCreateAttributes(&attributes_, 4u));
         RETURN_IF_FAILED(attributes_->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE));
         RETURN_IF_FAILED(attributes_->SetUINT32(MF_DEVICESTREAM_STREAM_ID, 0u));
@@ -154,6 +169,7 @@ public:
             state_ = MF_STREAM_STATE_STOPPED;
             requests_.clear();
         }
+        changed_.notify_all();
         return events_->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
     }
 
@@ -261,32 +277,63 @@ private:
     }
 
     void deliver() {
-        const auto interval = std::chrono::nanoseconds(1'000'000'000ll / kCameraFramesPerSecond);
-        auto due = Clock::now();
+        // Pictures set the pace while they arrive, so waiting for one takes a little longer.
+        constexpr auto kInterval = std::chrono::nanoseconds(1'000'000'000ll / kCameraFramesPerSecond);
+        bool black = true;
+        std::unique_ptr<PictureReader> pictures;
         uint64_t number = 0u;
+        auto last = Clock::now();
         std::unique_lock lock(mutex_);
         while (!shut_down_) {
-            changed_.wait(lock, [this] { return shut_down_ || !requests_.empty(); });
-            due = std::max(due, Clock::now() - interval); // Do not rush after a pause.
-            changed_.wait_until(lock, due, [this] { return shut_down_; });
-            if (shut_down_ || requests_.empty()) {
+            if (state_ != MF_STREAM_STATE_RUNNING) {
+                lock.unlock();
+                pictures.reset(); // Tells the app that nobody is watching.
+                number = 0u;
+                lock.lock();
+                changed_.wait(lock, [this] { return shut_down_ || state_ == MF_STREAM_STATE_RUNNING; });
+                continue;
+            }
+            if (!pictures) {
+                lock.unlock();
+                HRESULT opened = S_OK;
+                try {
+                    pictures = std::make_unique<PictureReader>(pipe_name_.c_str());
+                } catch (const std::exception &) {
+                    opened = E_OUTOFMEMORY;
+                }
+                if (FAILED(opened)) {
+                    (void)events_->QueueEventParamVar(MEError, GUID_NULL, opened, nullptr);
+                    return;
+                }
+                lock.lock();
+                continue;
+            }
+            if (requests_.empty()) {
+                changed_.wait(lock, [this] {
+                    return shut_down_ || state_ != MF_STREAM_STATE_RUNNING || !requests_.empty();
+                });
                 continue;
             }
             const ComPtr<IUnknown> token = std::move(requests_.front());
             requests_.pop_front();
-            due += interval;
             lock.unlock();
             ComPtr<IMFSample> sample;
-            HRESULT result = make_frame(number++, &sample);
+            const auto until = last + (black ? kInterval : kInterval * 3 / 2);
+            HRESULT result = make_frame(*pictures, number, until, black, &sample);
+            // Keep the rate while black, but do not rush after a pause.
+            last = black ? std::max(until, Clock::now() - kInterval) : Clock::now();
             if (SUCCEEDED(result) && token != nullptr) {
                 result = sample->SetUnknown(MFSampleExtension_Token, token.Get());
+            }
+            lock.lock();
+            if (state_ == MF_STREAM_STATE_STOPPED) {
+                continue; // No samples after a stop.
             }
             if (SUCCEEDED(result)) {
                 (void)events_->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, sample.Get());
             } else {
                 (void)events_->QueueEventParamVar(MEError, GUID_NULL, result, nullptr);
             }
-            lock.lock();
         }
     }
 
@@ -294,6 +341,7 @@ private:
     ComPtr<IMFAttributes> attributes_;
     ComPtr<IMFMediaEventQueue> events_;
     ComPtr<IMFStreamDescriptor> descriptor_;
+    std::wstring pipe_name_;
 
     std::mutex mutex_; // Guards everything below except thread_, which start and stop own.
     std::condition_variable changed_;
@@ -315,7 +363,12 @@ public:
             RETURN_IF_FAILED(activation->CopyAllItems(attributes_.Get()));
         }
         RETURN_IF_FAILED(MFCreateEventQueue(&events_));
-        RETURN_IF_FAILED(Microsoft::WRL::MakeAndInitialize<CameraStream>(&stream_, this));
+        std::wstring pipe_name = kCameraPipeName;
+        wchar_t other[128]{};
+        if (SUCCEEDED(attributes_->GetString(kPipeNameAttribute, other, ARRAYSIZE(other), nullptr))) {
+            pipe_name = other;
+        }
+        RETURN_IF_FAILED(Microsoft::WRL::MakeAndInitialize<CameraStream>(&stream_, this, pipe_name));
         ComPtr<IMFStreamDescriptor> stream;
         RETURN_IF_FAILED(stream_->GetStreamDescriptor(&stream));
         RETURN_IF_FAILED(MFCreatePresentationDescriptor(1u, stream.GetAddressOf(), &presentation_));

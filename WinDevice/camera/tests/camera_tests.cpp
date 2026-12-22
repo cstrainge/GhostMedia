@@ -1,7 +1,11 @@
 // source <dll>    reads the camera source directly, without installing anything
+// decoder         decodes video as the Mac sends it, and damaged video
 // live [seconds]  shows the installed camera to this user and reads it as an application would
 // show [seconds]  only shows it, for trying it in other applications
-#include "camera_id.h"
+#include "camera_feeder.h"
+#include "camera_pipe.h"
+#include "test_encoder.h"
+#include "video_decoder.h"
 
 #define NOMINMAX
 #include <windows.h>
@@ -12,18 +16,25 @@
 #include <mfvirtualcamera.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace {
 using namespace ghostmedia::win;
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 
-int failures = 0;
+std::atomic<int> failures{0};
 
 void check(bool ok, const char *what) {
     if (!ok) {
@@ -40,8 +51,53 @@ void require(HRESULT result, const char *what) {
     }
 }
 
+// Must match camera_source.cpp.
+constexpr GUID kPipeNameAttribute = {0x0c6f1f0a, 0x53b2, 0x4a0e, {0x9b, 0x5d, 0x67, 0x1e, 0x20, 0x8a, 0x44, 0xc3}};
+
+// Shows the moving test picture until it is destroyed, encoded and decoded as in real use.
+class TestVideo {
+public:
+    explicit TestVideo(CameraFeeder &feeder) : thread_([this, &feeder] {
+        try {
+            require(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
+            TestEncoder encoder(kCameraWidth, kCameraHeight);
+            feeder.begin();
+            auto due = Clock::now();
+            for (uint64_t number = 0u; !stop_; ++number) {
+                check(feeder.frame(encoder.encode(make_test_picture(number, kCameraWidth, kCameraHeight))),
+                      "a frame decodes");
+                due += std::chrono::nanoseconds(1'000'000'000ll / kCameraFramesPerSecond);
+                std::this_thread::sleep_until(due);
+            }
+            feeder.end();
+        } catch (const std::exception &error) {
+            std::printf("FAIL: %s\n", error.what());
+            ++failures;
+        }
+    }) {}
+    ~TestVideo() {
+        stop_ = true;
+        thread_.join();
+    }
+
+private:
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
+bool wait_until(const std::function<bool()> &condition) {
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (!condition()) {
+        if (Clock::now() > deadline) {
+            return false;
+        }
+        Sleep(10u);
+    }
+    return true;
+}
+
 // Reads frames and checks their size, rate and content.
-void read_frames(IMFMediaSource *source, double seconds) {
+void read_frames(IMFMediaSource *source, double seconds, bool playing) {
     ComPtr<IMFSourceReader> reader;
     require(MFCreateSourceReaderFromMediaSource(source, nullptr, &reader), "source reader");
     const DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
@@ -88,14 +144,17 @@ void read_frames(IMFMediaSource *source, double seconds) {
         } else {
             uint64_t sum = 0u;
             for (UINT32 x = 0u; x < width; ++x) {
-                sum = sum * 31u + data[x];
+                sum = sum * 31u + data[width * 8u + x];
             }
             changed += sum != last_sum ? 1u : 0u;
             last_sum = sum;
-            // The middle of the fourth bar is green unless the white line covers it.
+            // The middle of the fourth bar is green unless the white line covers it. The
+            // first frames can still be black.
             const size_t x = width * 7u / 16u;
             const BYTE luma = data[width * (height / 2u) + x];
-            wrong_color += luma != 134u && luma != 235u ? 1u : 0u;
+            const auto near_to = [luma](int value) { return std::abs(luma - value) <= 12; };
+            const bool right = playing ? near_to(134) || near_to(235) || (frames < 15u && luma == 16u) : luma == 16u;
+            wrong_color += right ? 0u : 1u;
         }
         buffer->Unlock();
         out_of_order += frames != 0u && time <= last_time ? 1u : 0u;
@@ -106,11 +165,11 @@ void read_frames(IMFMediaSource *source, double seconds) {
     const double rate = frames == 0u ? 0.0 : (frames - 1u) / elapsed;
     std::printf("%u frames, %.1f per second, first after %.0f ms, %u changed\n", frames, rate,
                 std::chrono::duration<double, std::milli>(first - began).count(), changed);
-    check(rate > 28.0 && rate < 32.0, "about 30 frames per second");
+    check(playing ? rate > 27.0 && rate < 33.0 : rate > 15.0 && rate < 33.0, "the frame rate is right");
     check(wrong_size == 0u, "every frame has the full size");
     check(wrong_color == 0u, "the colors are right");
     check(out_of_order == 0u, "the timestamps increase");
-    check(changed + 1u >= frames, "the picture moves");
+    check(playing ? changed * 10u >= frames * 8u : changed <= 1u, playing ? "the picture moves" : "black does not move");
 }
 
 void test_source(const std::wstring &path) {
@@ -122,15 +181,103 @@ void test_source(const std::wstring &path) {
     ComPtr<IClassFactory> factory;
     check(get_class(GUID_NULL, IID_PPV_ARGS(&factory)) == CLASS_E_CLASSNOTAVAILABLE, "another class is refused");
     require(get_class(kCameraSourceId, IID_PPV_ARGS(&factory)), "class factory");
-    for (int round = 0; round < 2; ++round) { // The service opens and closes it repeatedly.
+    const std::wstring pipe = L"\\\\.\\pipe\\GhostMediaCameraTest" + std::to_wstring(GetCurrentProcessId());
+    CameraFeeder feeder(pipe, [](const std::string &message) { std::printf("%s\n", message.c_str()); });
+    uint64_t last_use = 0u;
+    for (const bool video : {false, true, true}) { // The service opens and closes it repeatedly.
         ComPtr<IMFActivate> activate;
         require(factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate)), "create");
+        require(activate->SetString(kPipeNameAttribute, pipe.c_str()), "pipe name");
         ComPtr<IMFMediaSource> source;
         require(activate->ActivateObject(IID_PPV_ARGS(&source)), "activate");
-        read_frames(source.Get(), 2.0);
+        check(feeder.in_use() == 0u, "opening the camera alone does not start it");
+        {
+            const std::unique_ptr<TestVideo> playing = video ? std::make_unique<TestVideo>(feeder) : nullptr;
+            std::atomic<uint64_t> use{0u};
+            std::atomic<bool> done{false};
+            std::thread watcher([&] {
+                while (!done) {
+                    use = std::max(use.load(), feeder.in_use());
+                    Sleep(5u);
+                }
+            });
+            read_frames(source.Get(), 2.0, video);
+            done = true;
+            watcher.join();
+            check(use > last_use, "watching is noticed as a new use");
+            last_use = use;
+        }
         require(activate->ShutdownObject(), "shut down");
+        check(wait_until([&] { return feeder.in_use() == 0u; }), "closing the camera is noticed");
         DWORD characteristics = 0u;
         check(FAILED(source->GetCharacteristics(&characteristics)), "it stays shut down");
+    }
+}
+
+void test_decoder() {
+    for (const auto &[width, height] : {std::pair{1280u, 720u}, std::pair{1920u, 1080u}}) {
+        TestEncoder encoder(width, height);
+        VideoDecoder decoder(width, height);
+        std::vector<uint8_t> picture;
+        double worst_ms = 0.0;
+        for (uint64_t number = 0u; number < 30u; ++number) {
+            const std::vector<uint8_t> original = make_test_picture(number, width, height);
+            const std::vector<uint8_t> encoded = encoder.encode(original);
+            const auto began = Clock::now();
+            check(decoder.decode(encoded, picture) == VideoDecoder::Result::picture, "every frame gives a picture at once");
+            worst_ms = std::max(worst_ms, std::chrono::duration<double, std::milli>(Clock::now() - began).count());
+            uint64_t difference = 0u;
+            for (size_t index = 0u; index < original.size() && picture.size() == original.size(); ++index) {
+                difference += static_cast<uint64_t>(std::abs(original[index] - picture[index]));
+            }
+            check(picture.size() == original.size() && difference < original.size() * 4u, "the picture looks the same");
+        }
+        std::printf("%ux%u: slowest decode %.1f ms\n", width, height, worst_ms);
+    }
+
+    bool refused = false;
+    try {
+        VideoDecoder decoder(1280u, 720u);
+        std::vector<uint8_t> picture;
+        TestEncoder encoder(1920u, 1080u);
+        for (uint64_t number = 0u; number < 5u; ++number) {
+            (void)decoder.decode(encoder.encode(make_test_picture(number, 1920u, 1080u)), picture);
+        }
+    } catch (const std::exception &error) {
+        refused = std::string_view(error.what()).find("wrong size") != std::string_view::npos;
+    }
+    check(refused, "video of another size is refused");
+
+    // Damaged and random input must neither crash nor stop later video from working.
+    std::mt19937 random(1u);
+    for (int round = 0; round < 6; ++round) {
+        TestEncoder encoder(1280u, 720u);
+        VideoDecoder decoder(1280u, 720u);
+        std::vector<uint8_t> picture;
+        try {
+            for (uint64_t number = 0u; number < 8u; ++number) {
+                std::vector<uint8_t> frame = encoder.encode(make_test_picture(number, 1280u, 720u));
+                if (round == 5) {
+                    std::generate(frame.begin(), frame.end(), [&] { return static_cast<uint8_t>(random()); });
+                } else if (round == 4) {
+                    frame.resize(1u + random() % frame.size());
+                } else {
+                    for (int change = 0; change < 20; ++change) {
+                        frame[random() % frame.size()] = static_cast<uint8_t>(random());
+                    }
+                }
+                (void)decoder.decode(frame, picture);
+            }
+            TestEncoder fresh(1280u, 720u);
+            bool recovered = false;
+            for (uint64_t number = 0u; number < 5u; ++number) {
+                recovered = decoder.decode(fresh.encode(make_test_picture(number, 1280u, 720u)), picture) ==
+                                VideoDecoder::Result::picture || recovered;
+            }
+            check(recovered, "a keyframe recovers from damage");
+        } catch (const std::exception &error) {
+            std::printf("damaged video ended the decoder: %s\n", error.what()); // Also allowed.
+        }
     }
 }
 
@@ -142,6 +289,9 @@ void test_live(double seconds, bool read) {
             "create the virtual camera");
     require(camera->Start(nullptr), "start the virtual camera");
     std::printf("the camera is available\n");
+    // Like the real app, unless that is already running.
+    CameraFeeder feeder([](const std::string &message) { std::printf("%s\n", message.c_str()); });
+    const TestVideo playing(feeder);
     if (!read) {
         std::fflush(stdout);
         Sleep(static_cast<DWORD>(seconds * 1000.0));
@@ -171,7 +321,7 @@ void test_live(double seconds, bool read) {
     if (ours != nullptr) {
         ComPtr<IMFMediaSource> source;
         require(ours->ActivateObject(IID_PPV_ARGS(&source)), "open the camera");
-        read_frames(source.Get(), seconds);
+        read_frames(source.Get(), seconds, true);
         (void)ours->ShutdownObject();
     }
     (void)camera->Remove();
@@ -187,18 +337,20 @@ int wmain(int count, wchar_t **arguments) {
         require(MFStartup(MF_VERSION), "Media Foundation");
         if (mode == L"source" && count == 3) {
             test_source(arguments[2]);
+        } else if (mode == L"decoder") {
+            test_decoder();
         } else if (mode == L"live") {
             test_live(count == 3 ? std::stod(arguments[2]) : 5.0, true);
         } else if (mode == L"show") {
             test_live(count == 3 ? std::stod(arguments[2]) : 600.0, false);
         } else {
-            std::printf("usage: GhostMediaWinCameraTests source <dll> | live [seconds] | show [seconds]\n");
+            std::printf("usage: GhostMediaWinCameraTests source <dll> | decoder | live [seconds] | show [seconds]\n");
             return 2;
         }
     } catch (const std::exception &error) {
         std::printf("FAIL: %s\n", error.what());
         return 1;
     }
-    std::printf(failures == 0 ? "passed\n" : "%d checks failed\n", failures);
+    std::printf(failures == 0 ? "passed\n" : "%d checks failed\n", failures.load());
     return failures == 0 ? 0 : 1;
 }
