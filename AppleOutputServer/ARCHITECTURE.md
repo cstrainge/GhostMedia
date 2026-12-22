@@ -13,32 +13,17 @@
 
 ## Current modules
 
-```text
-GhostMediaMac (thin macOS host)
-        |
-        v
-GhostMediaAppleUI (shared SwiftUI composition)
-        |                       |
-        v                       v
-GhostMediaAppleCore     GhostMediaProtocolBridge (safe Swift values)
-        |                       |               |
-        |                       v               v
-        |               GhostMediaCore   GhostMediaAppleSecurity
-        |                                       |
-        +---------------------------------------v
-                                    GhostMediaRuntime
-                                    (OpenSSL TLS/identity/AES,
-                                     TCP transport boundary)
+Each target depends on those to its right, where the names leave out `GhostMedia`.
 
-GhostMediaAppleHarness (deterministic Phase 1/2 CLI)
-        |                       |
-        v                       v
-GhostMediaProtocolBridge   GhostMediaAppleSecurity
-        |                       |
-        +-----------+-----------+
-                    v
-            GhostMediaRuntime
-```
+| Target | Depends on |
+| --- | --- |
+| `GhostMediaMac`, the app | `AppleUI`, `Receiver`, `Video`, `AppleCore` |
+| `GhostMediaReceiver` | `Audio`, `Video`, `AppleSecurity`, `ProtocolBridge`, `Runtime`, `AppleCore` |
+| `GhostMediaAppleUI` | `AppleCore` |
+| `GhostMediaAudio` | `AudioRealtime`, `ProtocolBridge` |
+| `GhostMediaAppleSecurity` | `ProtocolBridge`, `Runtime` |
+| `GhostMediaProtocolBridge`, `GhostMediaRuntime` | `Core` |
+| `GhostMediaVideo`, `GhostMediaAppleCore`, `GhostMediaAudioRealtime` | None of ours |
 
 `GhostMediaCore` compiles the same C++ sources consumed by the Windows CMake
 build. Its public surface is the C ABI in `shared/include/ghostmedia/gm_core.h`.
@@ -46,10 +31,9 @@ build. Its public surface is the C ABI in `shared/include/ghostmedia/gm_core.h`.
 `GhostMediaProtocolBridge` owns Swift lifetime, buffer, string, and error mapping
 around that C ABI. Other Swift targets should not call the raw C API directly.
 
-`GhostMediaRuntime` is the shared C++ userspace runtime. It currently owns
-portable TCP socket operations, OpenSSL TLS 1.3, pinned Ed25519 peer validation,
-certificates, exporters, and AES-256-GCM. UDP transport will be added here rather
-than in a platform host. It is separate from `GhostMediaCore` so deterministic
+`GhostMediaRuntime` is the shared C++ userspace runtime. It owns
+portable TCP and UDP socket operations, OpenSSL TLS 1.3, pinned Ed25519 peer validation,
+certificates, exporters, and AES-256-GCM. It is separate from `GhostMediaCore` so deterministic
 protocol logic remains free of I/O and third-party crypto dependencies.
 
 `GhostMediaAppleSecurity` owns Apple Keychain persistence for the server ID,
@@ -57,7 +41,7 @@ PKCS#8 identity material, and trust records. Cryptographic operations delegate t
 `GhostMediaRuntime`; Apple code does not maintain a second TLS or AES provider.
 
 `GhostMediaAppleCore` contains types describing the Apple host, application state,
-and output-service boundary. It must not parse control JSON, construct media
+and output-service boundary, and the DNS-SD advertisement. It must not parse control JSON, construct media
 packets, or duplicate protocol state transitions.
 
 `GhostMediaAppleUI` contains reusable Apple UI. Views consume snapshots and send
@@ -65,13 +49,10 @@ user intent to an injected service. They do not own sockets, Keychain records,
 audio units, or protocol state.
 
 `GhostMediaMac` is the macOS composition root. It creates macOS-specific adapters
-and injects them into shared layers. `GhostMediaAppleCore` includes the DNS-SD
-advertisement adapter for the authenticated listener; the host starts and stops it
-with listener lifecycle. The current target otherwise contains the app shell and
-shared-core version probe.
+and injects them into shared layers. It has the menu bar icon and the window.
 
-`GhostMediaAppleHarness` is the Phase 1/2 integration executable and Phase 3
-command-line fixture. It feeds
+`GhostMediaAppleHarness` is a command-line fixture from the first phases, and the app does
+not use it. It feeds
 deterministic control and media fixtures through `GhostMediaProtocolBridge` and
 prints the resulting typed values. Its `--phase2-vectors` mode checks identity,
 exporter-context, AES-GCM, and an in-memory pinned mutual-TLS 1.3 handshake. Its explicit
@@ -89,14 +70,18 @@ system-default output and reopens when that device or its sample rate changes. E
 route has an epoch and sample rate; writes for an earlier epoch are rejected, so the
 producer must reprime. `PlayoutEngine` runs on one worker: it pulls from the shared
 jitter buffer, resamples to the device rate with a drift correction of at most 300
-ppm, and tops up the ring.
+ppm, and tops up the ring. `AppleMicrophoneCapture` records the microphone.
 
-`GhostMediaReceiver` is the live receiver. `ReceiverServer` accepts one pinned client
-over TLS and answers control requests. `MediaWorker` owns the UDP socket and
+`GhostMediaVideo` captures the camera and encodes it as H.264.
+
+`GhostMediaReceiver` is the live server that the app runs through `LiveOutputServer`.
+`ReceiverServer` serves one pinned client over TLS and answers control requests.
+`ConnectionAcceptor` lets that client open its video connection during a session.
+`LiveMicrophone` and `LiveCamera` apply the owner's permission, and `LocalPairing` keeps the
+identity and the pairing. `MediaWorker` owns the UDP socket and
 `PlayoutEngine` on one real-time thread, answers path challenges, and sends feedback.
-It does not yet emit `event.*` messages, react to interface loss, or enforce the
-12-hour session limit. `GhostMediaReceiverTool` runs it from the command line with the
-public test identities; the Mac app does not use it yet.
+It does not yet react to interface loss or enforce the 12-hour session limit.
+`GhostMediaReceiverTool` runs it from the command line with the public test identities.
 
 `GhostMediaAudioProbe` plays a local tone or silence through `AppleAudioOutput` and
 prints its counters.
@@ -128,12 +113,9 @@ behavior applies to it.
 ## Build boundaries
 
 Swift Package Manager is the source-of-truth build graph for the shared modules and
-command-line verification. A signed application can use a thin Xcode app target
-that consumes the same local package. Signing, entitlements, capabilities, and
-asset catalogs belong to application targets rather than shared libraries.
+command-line verification. `tools/build-macos-app.sh` puts the app bundle together and signs
+it; there is no Xcode project.
 
 The release `.app` MUST embed the matching `OpenSSL.framework` in
-`GhostMedia.app/Contents/Frameworks/` and sign it with the application. The Phase
-3 command-line distribution places the same framework beside its executable for
-local inspection; this is not a substitute for proper application-framework
-embedding, signing, and notarization.
+`GhostMedia.app/Contents/Frameworks/` and sign it with the application, as that script does.
+The command-line tools have the framework beside them instead. Nothing is notarised yet.
