@@ -9,8 +9,7 @@ The runtime owns:
 - Pinned, leaf-only mutual TLS 1.3 with ALPN `ghostmedia/1`.
 - TLS exporter output.
 - AES-256-GCM provider operations.
-- Portable socket mechanics. The current implementation covers TCP; UDP will be
-  added to this runtime rather than to either platform host.
+- Portable TCP and UDP sockets.
 
 Platform hosts own lifecycle, eligible-interface policy, protected identity and
 trust persistence, UI, and audio-device integration. They call the C ABI in
