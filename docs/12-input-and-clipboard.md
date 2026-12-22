@@ -159,6 +159,10 @@ paired computer that may share a keyboard and mouse, as they stand on the desk.
   other one's arrangement, since the desk is the same.
 - The user drags a computer, and all its monitors move together. How they stand relative to
   each other comes from its system settings, and the screen follows when those change.
+- Every monitor of every computer is drawn to one scale by its size in real pixels, and
+  labelled with it, such as 3840 x 2160. On a Mac that is not the size in points, which is
+  smaller on a Retina display. Where a computer mixes scale factors, its monitors keep their
+  order and the sides on which they touch. Only the drawing uses this; crossings work on edges.
 - Computers snap together and cannot overlap. If one monitor touches an edge, the whole edge
   leads to its whole edge. If several do, each gets the part beside it, and a gap belongs to
   the nearest one.
@@ -171,8 +175,8 @@ paired computer that may share a keyboard and mouse, as they stand on the desk.
 
 What the protocol needs, to be specified before it is built:
 
-- Each side tells the other its monitors: a stable number, name, position, size and which is
-  the main one, at most 16, again whenever they change. They are checked like any other
+- Each side tells the other its monitors: a stable number, name, position and size in its
+  own pointer coordinates, size in real pixels, and which is the main one, at most 16, again whenever they change. They are checked like any other
   input, and names are only labels. They are sent only while input is negotiated.
 - `enter` names the target's monitor and edge as well as the position along it. The source
   also tells the target which parts of its edges are exits. The target reports the exit that
