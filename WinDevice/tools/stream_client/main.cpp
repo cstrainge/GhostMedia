@@ -43,6 +43,8 @@ BOOL WINAPI on_console_event(DWORD event) {
 void print_usage() {
     std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> --phase3-test\n"
                  "           [--source tone|system] [--seconds <1..1700>] [--udp-port <1..65535>]\n"
+                 "           [--playout-target-ms <15..120>]\n"
+                 "--playout-target-ms sets the receiver's buffer; larger rides out more network delay.\n"
                  "--source system sends what this PC is playing; the default is a 440 Hz tone.\n"
                  "--phase3-test uses public lab identities; use it only on a private network.\n";
 }
@@ -95,6 +97,8 @@ int main(int argument_count, char **arguments) {
                 system_audio = source == "system";
             } else if (argument == "--seconds" && remaining >= 1) {
                 duration = std::chrono::seconds(parse_number(arguments[++index], 1u, 1700u));
+            } else if (argument == "--playout-target-ms" && remaining >= 1) {
+                config.playout_target_ms = static_cast<uint16_t>(parse_number(arguments[++index], 15u, 120u));
             } else if (argument == "--udp-port" && remaining >= 1) {
                 config.udp_port = static_cast<uint16_t>(parse_number(arguments[++index], 1u, 65535u));
             } else {
