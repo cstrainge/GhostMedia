@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#2F55D4"/><stop offset="0.55" stop-color="#172E85"/><stop offset="1" stop-color="#0B1444"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#43E8D0" stop-opacity="0.45"/><stop offset="1" stop-color="#43E8D0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/><stop offset="0.6" stop-color="#EAF3FF"/><stop offset="1" stop-color="#A9C8F7"/>
+    </linearGradient>
+    <linearGradient id="phones" gradientUnits="userSpaceOnUse" x1="0" y1="260" x2="0" y2="640">
+      <stop offset="0" stop-color="#6BFAE3"/><stop offset="1" stop-color="#17B8A6"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="992" height="992" rx="220" fill="url(#night)"/><g transform="translate(512 512) scale(1.36) translate(-512 -548)"><circle cx="512" cy="540" r="410" fill="url(#glow)"/><path d="M 312 770 V 500 A 200 200 0 0 1 712 500 V 770 C 712 840 660 840 632 770 C 614 725 570 725 552 770 C 524 840 500 840 472 770 C 454 725 410 725 392 770 C 364 840 312 840 312 770 Z" fill="url(#sheet)"/><ellipse cx="428" cy="560" rx="48" ry="68" fill="#101B4F"/><ellipse cx="596" cy="560" rx="48" ry="68" fill="#101B4F"/><path d="M 290 520 V 500 A 222 222 0 0 1 734 500 V 520" fill="none" stroke="url(#phones)" stroke-width="54" stroke-linecap="round"/><rect x="246" y="472" width="84" height="164" rx="38" fill="url(#phones)"/><rect x="694" y="472" width="84" height="164" rx="38" fill="url(#phones)"/></g>
+</svg>

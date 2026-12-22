@@ -66,7 +66,7 @@ let package = Package(
         ),
         .target(
             name: "GhostMediaAppleUI",
-            dependencies: ["GhostMediaAppleCore", "GhostMediaProtocolBridge"],
+            dependencies: ["GhostMediaAppleCore"],
             path: "AppleOutputServer/Sources/GhostMediaAppleUI"
         ),
         .target(
@@ -82,14 +82,14 @@ let package = Package(
         .target(
             name: "GhostMediaReceiver",
             dependencies: [
-                "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
                 "GhostMediaProtocolBridge", "GhostMediaRuntime",
             ],
             path: "AppleOutputServer/Sources/GhostMediaReceiver"
         ),
         .executableTarget(
             name: "GhostMediaReceiverTool",
-            dependencies: ["GhostMediaAppleSecurity", "GhostMediaAudio", "GhostMediaReceiver"],
+            dependencies: ["GhostMediaAudio", "GhostMediaReceiver"],
             path: "AppleOutputServer/Sources/GhostMediaReceiverTool"
         ),
         .executableTarget(
@@ -104,7 +104,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "GhostMediaMac",
-            dependencies: ["GhostMediaAppleCore", "GhostMediaAppleUI"],
+            dependencies: ["GhostMediaAppleCore", "GhostMediaAppleUI", "GhostMediaReceiver"],
             path: "AppleOutputServer/Sources/GhostMediaMac"
         ),
         .executableTarget(

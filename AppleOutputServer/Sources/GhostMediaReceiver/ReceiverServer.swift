@@ -23,6 +23,8 @@ public struct ReceiverConfiguration: Sendable {
 
 public enum ReceiverEvent: Equatable, Sendable {
     case connected(host: String)
+    /// The name the client gave itself; a label, not an identity.
+    case identified(clientName: String)
     case pathReady
     case started(firstMediaTimestamp: UInt64)
     case stopped
@@ -46,6 +48,7 @@ public final class ReceiverServer: @unchecked Sendable {
     private let lock = NSLock()
     private var worker: MediaWorker?  // Guarded by lock.
     private var lastMetrics = ReceiverMetrics()  // Guarded by lock.
+    private var cancelled = false  // Guarded by lock.
 
     /// Binds both sockets. `onEvent` runs on the thread that calls `serveOne`.
     public init(
@@ -72,12 +75,18 @@ public final class ReceiverServer: @unchecked Sendable {
         lock.withLock { worker?.latestMetrics ?? lastMetrics }
     }
 
+    public var isCancelled: Bool { lock.withLock { cancelled } }
+
+    /// Makes `serveOne` throw `ReceiverError.cancelled` within the control timeout.
+    public func cancel() { lock.withLock { cancelled = true } }
+
     /// Waits for one connection and blocks until it closes. Returns normally only if
     /// the client closed the session properly.
     public func serveOne(waitingUpTo wait: Duration) throws {
         let deadline = ContinuousClock.now + wait
         var accepted: TCPSocket?
         while accepted == nil {
+            guard !isCancelled else { throw ReceiverError.cancelled }
             guard ContinuousClock.now < deadline else { throw ReceiverError.noConnection }
             let began = ContinuousClock.now
             accepted = listener.accept(timeoutMilliseconds: Self.controlTimeoutMilliseconds)
@@ -126,6 +135,7 @@ public final class ReceiverServer: @unchecked Sendable {
 
         while true {
             let payload = try receive(tls, decoder: &decoder)
+            guard !isCancelled else { throw ReceiverError.cancelled }
             let message = try ProtocolCore.parseControlMessage(payload)
             guard let id = message.id else {
                 throw ReceiverError.unexpectedRequest(message.type)
@@ -157,6 +167,7 @@ public final class ReceiverServer: @unchecked Sendable {
                 )
                 lock.withLock { worker = created }
                 created.start()
+                onEvent(.identified(clientName: message.clientName ?? ""))
                 try sendResult(tls, id: id, [
                     "version": 1, "role": "apple-output-server", "server_id": serverID,
                     "session_id": sessionText, "boot_id": bootID, "udp_port": Int(udpPort),

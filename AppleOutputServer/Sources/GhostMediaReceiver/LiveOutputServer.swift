@@ -1,0 +1,174 @@
+#if os(macOS)
+import Foundation
+import GhostMediaAppleCore
+import GhostMediaAudio
+
+/// Runs a `ReceiverServer` for as long as the app is open, one client after another.
+/// The output device is open only during a session, so an idle app lets the Mac sleep.
+public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
+    private let configuration: @Sendable () throws -> ReceiverConfiguration
+    private let output: AppleAudioOutput
+    private let sink: PausableSink
+    private let lock = NSLock()
+
+    // Guarded by lock.
+    private var server: ReceiverServer?
+    private var generation = 0
+    private var state = OutputServerState.stopped
+    private var clientLabel = "Windows PC"
+    private var continuations: [UUID: AsyncStream<OutputServerSnapshot>.Continuation] = [:]
+
+    /// `configuration` is evaluated at each start, off the main thread.
+    public init(configuration: @escaping @Sendable () throws -> ReceiverConfiguration) throws {
+        self.configuration = configuration
+        output = try AppleAudioOutput()
+        sink = PausableSink(output)
+    }
+
+    public func start() async {
+        let current = lock.withLock { () -> Int? in
+            switch state {
+            case .stopped, .failed: break
+            default: return nil
+            }
+            generation += 1
+            state = .listening(connectionLost: false)
+            return generation
+        }
+        guard let current else { return }
+        do {
+            let created = try ReceiverServer(
+                configuration: configuration(), sink: sink,
+                onEvent: { [weak self] in self?.handle($0, generation: current) }
+            )
+            lock.withLock { server = created }
+            publish()
+            let thread = Thread { [weak self] in
+                Self.serve(created) { self?.sessionEnded(lost: $0, generation: current) }
+            }
+            thread.name = "GhostMedia control"
+            thread.start()
+            startHealthUpdates(generation: current)
+        } catch {
+            update(.failed(message: "Could not start: \(error)"), generation: current)
+        }
+    }
+
+    /// Silences output at once. The control thread ends at its next message or timeout,
+    /// within six seconds, and then releases its ports.
+    public func stop() async {
+        let ending = lock.withLock { () -> ReceiverServer? in
+            generation += 1
+            state = .stopped
+            defer { server = nil }
+            return server
+        }
+        ending?.cancel()
+        output.stop()
+        publish()
+    }
+
+    public func setPaused(_ isPaused: Bool) {
+        sink.isPaused = isPaused
+        publish()
+    }
+
+    public func snapshots() -> AsyncStream<OutputServerSnapshot> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let id = UUID()
+            continuation.onTermination = { [weak self] _ in
+                guard let self else { return }
+                lock.withLock { _ = continuations.removeValue(forKey: id) }
+            }
+            lock.withLock {
+                continuations[id] = continuation
+                continuation.yield(snapshotWhileLocked())
+            }
+        }
+    }
+
+    // MARK: - Control thread
+
+    private static func serve(_ server: ReceiverServer, sessionEnded: (_ lost: Bool) -> Void) {
+        while !server.isCancelled {
+            do {
+                try server.serveOne(waitingUpTo: .seconds(3_600))
+                sessionEnded(false)
+            } catch ReceiverError.noConnection {
+                continue
+            } catch {
+                sessionEnded(true)
+                Thread.sleep(forTimeInterval: 0.1)  // Don't spin if accepting keeps failing.
+            }
+        }
+    }
+
+    private func handle(_ event: ReceiverEvent, generation: Int) {
+        let label = lock.withLock { () -> String in
+            if case .identified(let name) = event, !name.isEmpty { clientLabel = name }
+            return clientLabel
+        }
+        switch event {
+        case .connected:
+            // Opened before the stream, so a slow device does not delay the first audio.
+            if lock.withLock({ self.generation == generation }) { output.start() }
+        case .identified, .stopped:
+            update(.connected(clientLabel: label), generation: generation)
+        case .started:
+            update(.streaming(clientLabel: label), generation: generation)
+        case .pathReady, .closed:
+            break
+        }
+    }
+
+    private func sessionEnded(lost: Bool, generation: Int) {
+        // A client that failed authentication never became a session worth reporting.
+        let hadSession = lock.withLock {
+            switch state {
+            case .connected, .streaming: self.generation == generation
+            default: false
+            }
+        }
+        guard lock.withLock({ self.generation == generation }) else { return }
+        output.stop()
+        if hadSession { update(.listening(connectionLost: lost), generation: generation) }
+    }
+
+    // MARK: - Snapshots
+
+    private func startHealthUpdates(generation: Int) {
+        Task.detached(priority: .utility) { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, lock.withLock({ self.generation == generation }) else { return }
+                if case .streaming = lock.withLock({ self.state }) { publish() }
+            }
+        }
+    }
+
+    private func update(_ newState: OutputServerState, generation: Int) {
+        lock.withLock { if self.generation == generation { state = newState } }
+        publish()
+    }
+
+    private func publish() {
+        lock.withLock {
+            let snapshot = snapshotWhileLocked()
+            for continuation in continuations.values { continuation.yield(snapshot) }
+        }
+    }
+
+    private func snapshotWhileLocked() -> OutputServerSnapshot {
+        var health: OutputServerHealth?
+        if case .streaming = state, let metrics = server?.metrics, let playout = metrics.playout {
+            health = OutputServerHealth(
+                receivedPackets: metrics.audioPackets,
+                concealedPackets: playout.jitter.concealedPackets,
+                outputUnderflows: metrics.outputUnderflows,
+                bufferedMilliseconds: playout.bufferedMilliseconds
+            )
+        }
+        return OutputServerSnapshot(state: state, isPaused: sink.isPaused, health: health)
+    }
+}
+#endif

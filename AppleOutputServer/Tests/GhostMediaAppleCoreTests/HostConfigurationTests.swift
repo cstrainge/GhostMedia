@@ -26,3 +26,15 @@ func outputServerAdvertisementUsesTheV1DNSServiceAndTXTFields() {
     #expect(String(decoding: record["server_id"] ?? Data(), as: UTF8.self) == configuration.serverID)
     #expect(String(decoding: record["version"] ?? Data(), as: UTF8.self) == "1")
 }
+
+@Test
+func statusTextFollowsTheUXContract() {
+    func text(_ state: OutputServerState, paused: Bool = false) -> String {
+        OutputServerSnapshot(state: state, isPaused: paused).statusText
+    }
+    #expect(text(.listening(connectionLost: false)) == "Ready to receive")
+    #expect(text(.listening(connectionLost: true)) == "Connection lost")
+    #expect(text(.connected(clientLabel: "Windows PC")) == "Connected to Windows PC")
+    #expect(text(.streaming(clientLabel: "Windows PC")) == "Streaming from Windows PC")
+    #expect(text(.streaming(clientLabel: "Windows PC"), paused: true) == "Audio paused")
+}
