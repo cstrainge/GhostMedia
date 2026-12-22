@@ -256,6 +256,7 @@ typedef struct gm_control_message_info {
     uint32_t direction; /* gm_media_direction, if a stream.open or stream.start request names one. */
     uint8_t microphone; /* Offered in a hello request, or supported in its result. */
     uint8_t reserved_microphone[3];
+    char error_code[GM_CONTROL_REASON_MAX_BYTES + 1u]; /* Of an error response. */
 } gm_control_message_info;
 
 typedef struct gm_media_header {

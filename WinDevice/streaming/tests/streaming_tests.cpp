@@ -8,6 +8,8 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <optional>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -105,6 +107,10 @@ public:
     std::atomic<bool> answer_challenges{true};
     std::atomic<bool> vanish{false};  // Drops the connection at the next request.
     std::atomic<size_t> packets{0u};
+    std::atomic<bool> permit_microphone{true};
+    std::atomic<bool> answer_microphone_challenges{true};
+    std::atomic<int> conflicts{0};  // Microphone starts to refuse with STATE_CONFLICT.
+    std::atomic<uint32_t> microphone_requests{0u};
     // Read these only after finish().
     std::string failure;
     bool closed_cleanly = false;
@@ -112,6 +118,11 @@ public:
     uint32_t challenges = 0u;
     std::vector<uint64_t> starts;
     std::vector<AudioPacket> audio;
+    bool microphone_offered = false;
+    uint32_t microphone_starts = 0u;
+    uint32_t microphone_stops = 0u;
+    uint32_t microphone_opens = 0u;
+    uint32_t microphone_rekeys = 0u;
 
 private:
     void serve() {
@@ -130,6 +141,7 @@ private:
         config.playout_target_ms_min = 15u;
         config.playout_target_ms_max = 120u;
         config.output_available = 1u;
+        config.microphone_supported = 1u;
         std::memcpy(config.server_id, kServerId, sizeof(kServerId));
         std::memcpy(config.boot_id, kBootId, sizeof(kBootId));
         std::memcpy(config.session_id, kSessionId, sizeof(kSessionId));
@@ -144,13 +156,41 @@ private:
             }
             gm_control_action action{};
             action.struct_size = sizeof(action);
-            if (path_answered_) {
-                (void)gm_control_session_mark_path_validated(&session, 1u, 1u, &action);
+            {
+                std::lock_guard lock(mutex_);
+                for (const auto &[stream, epoch] : answered_) {
+                    (void)gm_control_session_mark_path_validated(&session, stream, epoch, &action);
+                }
+                answered_.clear();
+            }
+            (void)gm_control_session_set_microphone_permitted(&session, permit_microphone ? 1u : 0u);
+            if (!permit_microphone && stop_capture()) {
+                send_frame("{\"v\":1,\"type\":\"event.stream.stopped\",\"stream_id\":2,\"reason\":\"FORBIDDEN\"}");
             }
             action = gm_control_action{};
             action.struct_size = sizeof(action);
-            require(gm_control_session_ingest(&session, gm_bytes{json.data(), json.size()}, 1u, &action),
-                    ("control request " + std::string(json.begin(), json.end())).c_str());
+            const std::string text(json.begin(), json.end());
+            const bool microphone_start =
+                text.find("stream.start") != std::string::npos && text.find("apple_to_win") != std::string::npos;
+            if (text.find("apple_to_win") != std::string::npos) {
+                ++microphone_requests;
+            }
+            if (microphone_start && conflicts > 0) {
+                --conflicts;
+                gm_control_message_info info{};
+                info.struct_size = sizeof(info);
+                (void)gm_control_parse_message(gm_bytes{json.data(), json.size()}, &info);
+                send_json(info.id, "error", "\"code\":\"STATE_CONFLICT\",\"message\":\"\",\"retryable\":true");
+                continue;
+            }
+            const gm_status status =
+                gm_control_session_ingest(&session, gm_bytes{json.data(), json.size()}, 1u, &action);
+            if (status == GM_UNAUTHORIZED) {
+                send_json(action.response_id, "error", "\"code\":\"FORBIDDEN\",\"message\":\"\",\"retryable\":false");
+                continue;
+            }
+            require(status, ("control request " + text).c_str());
+            microphone_offered = microphone_offered || action.microphone != 0u;
             respond(action);
         }
         closed_cleanly = true;
@@ -167,14 +207,79 @@ private:
         return json;
     }
 
+    // Answers the microphone's stream requests.
+    std::string microphone_result(const gm_control_action &action) {
+        const std::string stream = "\"stream_id\":" + std::to_string(action.stream_id);
+        const std::string epoch = ",\"key_epoch\":" + std::to_string(action.key_epoch);
+        std::lock_guard lock(mutex_);
+        switch (action.kind) {
+        case GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT:
+            ++microphone_opens;
+            add_epoch(action.stream_id, action.key_epoch);
+            microphone_ = {action.stream_id, action.key_epoch};
+            return stream + epoch +
+                   ",\"profile\":{\"codec\":\"pcm_s16le\",\"sample_rate_hz\":48000,\"channels\":1,"
+                   "\"channel_layout\":\"mono\",\"frames_per_packet\":240},"
+                   "\"packet_interval_us\":5000,\"path_state\":\"probing\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_START_RESULT:
+            ++microphone_starts;
+            capturing_ = true;
+            microphone_timestamp_ += 48'000u;
+            stale_packets_ = 3;  // Some audio from before the start arrives after it.
+            return "\"state\":\"started\",\"first_media_timestamp\":\"" + std::to_string(microphone_timestamp_) + "\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT:
+            ++microphone_stops;
+            capturing_ = false;
+            return stream + ",\"state\":\"stopped\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT:
+            capturing_ = false;
+            return stream + ",\"state\":\"closed\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_REKEY_RESULT:
+            ++microphone_rekeys;
+            add_epoch(action.stream_id, action.key_epoch);
+            return stream + epoch + ",\"state\":\"rekeying\"";
+        default:
+            throw std::runtime_error("unexpected microphone action");
+        }
+    }
+
+    // Sends the next microphone packet to the last validated path. Every sample holds the
+    // packet's number, so the receiver can check it.
+    void send_microphone() {
+        std::lock_guard lock(mutex_);
+        if (!capturing_ || microphone_port_ == 0u) {
+            return;
+        }
+        uint64_t timestamp = 0u;
+        if (stale_packets_ > 0) {
+            timestamp = microphone_timestamp_ - 240u * static_cast<uint64_t>(stale_packets_--);
+        } else {
+            timestamp = microphone_timestamp_;
+            microphone_timestamp_ += 240u;
+        }
+        std::vector<uint8_t> payload(GM_MICROPHONE_PAYLOAD_BYTES);
+        const uint64_t number = timestamp / 240u;
+        for (size_t index = 0u; index < payload.size(); index += 2u) {
+            payload[index] = static_cast<uint8_t>(number & 0xffu);
+            payload[index + 1u] = static_cast<uint8_t>((number >> 8u) & 0x7fu);
+        }
+        send("127.0.0.1", microphone_port_, GM_MEDIA_KIND_AUDIO, payload, microphone_.first, microphone_.second,
+             epochs_.at(microphone_).reverse.media_key, timestamp);
+    }
+
     void respond(const gm_control_action &action) {
         std::string result;
+        if (action.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN) {
+            send_json(action.response_id, "result", microphone_result(action));
+            return;
+        }
         switch (action.kind) {
         case GM_CONTROL_ACTION_SEND_SESSION_HELLO_RESULT:
             result = std::string("\"version\":1,\"role\":\"apple-output-server\",\"server_id\":\"") + kServerId +
                      "\",\"session_id\":\"" + kSessionId + "\",\"boot_id\":\"" + kBootId +
                      "\",\"udp_port\":" + std::to_string(udp_port_) +
-                     ",\"capabilities\":{\"audio_send\":false,\"audio_receive\":true,\"microphone\":false,"
+                     ",\"capabilities\":{\"audio_send\":false,\"audio_receive\":true,\"microphone\":" +
+                     (action.microphone != 0u ? "true" : "false") + ","
                      "\"camera\":false,\"audio_profiles\":[" + kProfile +
                      "]},\"limits\":{\"max_audio_subscribers\":1,\"playout_target_ms_min\":15,"
                      "\"playout_target_ms_max\":120}";
@@ -183,7 +288,10 @@ private:
             result = "\"udp_port\":" + std::to_string(udp_port_) + ",\"path_state\":\"bound\"";
             break;
         case GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT: {
-            add_epoch(1u);
+            {
+                std::lock_guard lock(mutex_);
+                add_epoch(1u, 1u);
+            }
             media_ = std::thread([this] { receive_media(); });
             result = std::string("\"stream_id\":1,\"key_epoch\":1,\"profile\":") + kProfile +
                      ",\"packet_interval_us\":5000,\"path_state\":\"probing\"";
@@ -202,7 +310,10 @@ private:
             result = "\"stream_id\":1,\"state\":\"closed\"";
             break;
         case GM_CONTROL_ACTION_SEND_STREAM_REKEY_RESULT:
-            add_epoch(action.key_epoch);
+            {
+                std::lock_guard lock(mutex_);
+                add_epoch(1u, action.key_epoch);
+            }
             result = "\"stream_id\":1,\"key_epoch\":" + std::to_string(action.key_epoch) + ",\"state\":\"rekeying\"";
             break;
         case GM_CONTROL_ACTION_SEND_PING_RESULT:
@@ -215,8 +326,22 @@ private:
         default:
             throw std::runtime_error("unexpected control action");
         }
-        const std::string json = "{\"v\":1,\"id\":" + std::to_string(action.response_id) +
-                                 ",\"type\":\"result\",\"result\":{" + result + "}}";
+        send_json(action.response_id, "result", result);
+    }
+
+    bool stop_capture() {
+        std::lock_guard lock(mutex_);
+        return std::exchange(capturing_, false);
+    }
+
+    // kind is "result" or "error".
+    void send_json(uint32_t id, const std::string &kind, const std::string &body) {
+        const std::string json = "{\"v\":1,\"id\":" + std::to_string(id) + ",\"type\":\"" + kind + "\",\"" + kind +
+                                 "\":{" + body + "}}";
+        send_frame(json);
+    }
+
+    void send_frame(const std::string &json) {
         std::vector<uint8_t> frame(json.size() + GM_CONTROL_FRAME_HEADER_BYTES);
         size_t written = 0u;
         require(gm_control_encode_frame(gm_bytes{reinterpret_cast<const uint8_t *>(json.data()), json.size()},
@@ -230,26 +355,27 @@ private:
         gm_directional_keys reverse{};
     };
 
-    void add_epoch(uint32_t epoch) {
+    // Call with mutex_ held.
+    void add_epoch(uint32_t stream, uint32_t epoch) {
         const SessionId id = decode_session_id(kSessionId);
         EpochKeys keys;
-        keys.forward = derive_stream_keys(tls_, id, 1u, GM_MEDIA_DIRECTION_WIN_TO_APPLE, epoch, client_.digest,
+        keys.forward = derive_stream_keys(tls_, id, stream, GM_MEDIA_DIRECTION_WIN_TO_APPLE, epoch, client_.digest,
                                           server_.digest);
-        keys.reverse = derive_stream_keys(tls_, id, 1u, GM_MEDIA_DIRECTION_APPLE_TO_WIN, epoch, server_.digest,
+        keys.reverse = derive_stream_keys(tls_, id, stream, GM_MEDIA_DIRECTION_APPLE_TO_WIN, epoch, server_.digest,
                                           client_.digest);
-        std::lock_guard lock(mutex_);
-        epochs_[epoch] = keys;
+        epochs_[{stream, epoch}] = keys;
     }
 
     void send(const char *host, uint16_t port_number, uint32_t kind, const std::vector<uint8_t> &payload,
-              uint32_t epoch, const uint8_t *key) {
+              uint32_t stream, uint32_t epoch, const uint8_t *key, uint64_t timestamp = 0u) {
         gm_media_header header{};
         header.kind = kind;
         header.direction = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
         const SessionId id = decode_session_id(kSessionId);
         std::memcpy(header.session_id, id.data(), id.size());
-        header.stream_id = 1u;
+        header.stream_id = stream;
         header.key_epoch = epoch;
+        header.media_timestamp = timestamp;
         header.sequence = reverse_sequence_++;
         const auto datagram = seal_datagram(header, gm_bytes{payload.data(), payload.size()}, key);
         (void)gm_runtime_udp_send_to(udp_, host, port_number, gm_bytes{datagram.data(), datagram.size()});
@@ -259,6 +385,10 @@ private:
         std::array<uint8_t, GM_MEDIA_MAX_DATAGRAM_BYTES> buffer{};
         std::vector<uint8_t> payload;
         while (!closing_) {
+            // One microphone packet for each speaker packet keeps real time without a timer.
+            if (std::exchange(microphone_due_, false)) {
+                send_microphone();
+            }
             size_t size = 0u;
             char host[64]{};
             uint16_t source_port = 0u;
@@ -276,7 +406,11 @@ private:
             EpochKeys keys;
             {
                 std::lock_guard lock(mutex_);
-                keys = epochs_[header.key_epoch];
+                const auto known = epochs_.find({header.stream_id, header.key_epoch});
+                if (known == epochs_.end()) {
+                    continue;
+                }
+                keys = known->second;
             }
             if (!open_datagram(datagram, header, is_challenge ? keys.forward.path_key : keys.forward.media_key,
                                payload)) {
@@ -284,21 +418,31 @@ private:
             }
             if (is_challenge) {
                 ++challenges;
-                if (answer_challenges) {
-                    path_answered_ = true;
-                    send(host, source_port, GM_MEDIA_KIND_PATH_RESPONSE, payload, header.key_epoch,
+                std::lock_guard lock(mutex_);
+                const bool microphone = header.stream_id != 1u;
+                if (microphone ? answer_microphone_challenges : answer_challenges) {
+                    answered_.insert({header.stream_id, header.key_epoch});
+                    if (microphone) {
+                        microphone_port_ = source_port;
+                        microphone_ = {header.stream_id, header.key_epoch};
+                    }
+                    send(host, source_port, GM_MEDIA_KIND_PATH_RESPONSE, payload, header.stream_id, header.key_epoch,
                          keys.reverse.path_key);
                 }
                 continue;
             }
             std::lock_guard lock(mutex_);
+            if (header.stream_id != 1u) {
+                continue;
+            }
             audio.push_back({header.sequence, header.media_timestamp, header.key_epoch, starts.size(), payload});
             ++packets;
+            microphone_due_ = true;
             if (audio.size() % 100u == 0u) {
                 std::vector<uint8_t> feedback(GM_FEEDBACK_PAYLOAD_BYTES);
                 feedback[3] = 1u;
                 feedback[7] = static_cast<uint8_t>(header.key_epoch);
-                send(host, source_port, GM_MEDIA_KIND_FEEDBACK, feedback, header.key_epoch, keys.reverse.media_key);
+                send(host, source_port, GM_MEDIA_KIND_FEEDBACK, feedback, 1u, header.key_epoch, keys.reverse.media_key);
             }
         }
     }
@@ -310,9 +454,17 @@ private:
     gm_runtime_tls_session *tls_ = nullptr;
     gm_runtime_udp_socket *udp_ = nullptr;
     uint16_t udp_port_ = 0u;
-    std::map<uint32_t, EpochKeys> epochs_;
+    // Streams and epochs.
+    using KeyId = std::pair<uint32_t, uint32_t>;
+    std::map<KeyId, EpochKeys> epochs_;
+    std::set<KeyId> answered_;
+    KeyId microphone_{};
+    bool capturing_ = false;
+    uint16_t microphone_port_ = 0u;
+    uint64_t microphone_timestamp_ = 0u;
+    int stale_packets_ = 0;
+    bool microphone_due_ = false;  // Media thread only.
     uint64_t reverse_sequence_ = 77u;
-    std::atomic<bool> path_answered_{false};
     std::atomic<bool> closing_{false};
     std::mutex mutex_;
     std::thread control_;
@@ -519,6 +671,204 @@ void test_rekey_failure() {
           "audio never uses unproven keys");
 }
 
+// Stands in for the Windows microphone.
+class TestMicrophone final : public MicrophoneSink {
+public:
+    uint64_t recording() const override { return current; }
+    void begin(uint64_t first_timestamp) override {
+        const std::lock_guard lock(mutex_);
+        first_ = first_timestamp;
+        ++begins;
+        fresh_ = 0u;
+    }
+    void end() override {
+        const std::lock_guard lock(mutex_);
+        first_.reset();
+    }
+    void packet(uint64_t timestamp, std::span<const uint8_t> payload) override {
+        const std::lock_guard lock(mutex_);
+        const uint64_t number = timestamp / 240u;
+        if (payload.size() != GM_MICROPHONE_PAYLOAD_BYTES || payload[0] != static_cast<uint8_t>(number & 0xffu) ||
+            payload[1] != static_cast<uint8_t>((number >> 8u) & 0x7fu)) {
+            ++damaged;
+        } else if (first_ && timestamp >= *first_) {
+            ++fresh_;
+        }
+    }
+    bool active() const {
+        const std::lock_guard lock(mutex_);
+        return first_.has_value();
+    }
+    size_t fresh() const {
+        const std::lock_guard lock(mutex_);
+        return fresh_;
+    }
+
+    std::atomic<uint64_t> current{0u};
+    std::atomic<uint32_t> begins{0u};
+    std::atomic<uint32_t> damaged{0u};
+
+private:
+    mutable std::mutex mutex_;
+    std::optional<uint64_t> first_;
+    size_t fresh_ = 0u;
+};
+
+// Streams speakers and a microphone while actions runs on another thread.
+void with_microphone(TestServer &server, StreamConfig config, TestMicrophone &microphone, milliseconds length,
+                     const std::function<void()> &actions) {
+    config.microphone = &microphone;
+    StreamSession session(config, log_line);
+    session.connect();
+    ToneSource tone;
+    const std::atomic<bool> stop{false};
+    std::thread thread(actions);
+    try {
+        session.run(tone, stop, length);
+    } catch (const std::exception &error) {
+        check(false, error.what());
+    }
+    thread.join();
+    server.finish();
+    check(server.failure.empty() && server.closed_cleanly, "the session ends cleanly: " + server.failure);
+    check(server.audio.size() == session.stats().packets_sent && session.stats().restarts == 0u,
+          "the speakers are not disturbed");
+    check_audio(server);
+    check(microphone.damaged == 0u, "microphone audio arrives intact");
+}
+
+void test_microphone() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    TestMicrophone microphone;
+    size_t first = 0u;
+    size_t idle = 0u;
+    size_t second = 0u;
+    with_microphone(server, make_config(server, server_identity, client), microphone, milliseconds(2500), [&] {
+        std::this_thread::sleep_for(milliseconds(300));
+        idle = microphone.fresh();
+        server.conflicts = 1;
+        microphone.current = 1u;
+        std::this_thread::sleep_for(milliseconds(900));
+        first = microphone.fresh();
+        microphone.current = 0u;
+        std::this_thread::sleep_for(milliseconds(300));
+        microphone.current = 2u;
+        std::this_thread::sleep_for(milliseconds(600));
+        second = microphone.fresh();
+        microphone.current = 0u;
+        std::this_thread::sleep_for(milliseconds(200));
+    });
+    check(server.microphone_offered && server.microphone_opens == 1u, "the microphone is negotiated and opened once");
+    check(idle == 0u, "nothing is captured before a recording");
+    check(first > 80u, "a conflict is retried within the same recording");
+    check(second > 80u, "a second recording works");
+    check(server.microphone_starts == 2u && server.microphone_stops == 2u, "capture follows the recordings");
+}
+
+void test_microphone_permission() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    server.permit_microphone = false;
+    TestMicrophone microphone;
+    uint32_t after_open = 0u;
+    uint32_t after_recording = 0u;
+    size_t granted = 0u;
+    uint32_t before_refusal = 0u;
+    uint32_t after_refusal = 0u;
+    with_microphone(server, make_config(server, server_identity, client), microphone, milliseconds(2800), [&] {
+        std::this_thread::sleep_for(milliseconds(300));
+        after_open = server.microphone_requests;
+        microphone.current = 1u;
+        std::this_thread::sleep_for(milliseconds(600));
+        after_recording = server.microphone_requests;
+        server.permit_microphone = true;  // Takes effect at the next recording.
+        microphone.current = 2u;
+        std::this_thread::sleep_for(milliseconds(600));
+        granted = microphone.fresh();
+        microphone.current = 0u;
+        std::this_thread::sleep_for(milliseconds(200));
+        server.permit_microphone = false;
+        before_refusal = server.microphone_requests;
+        microphone.current = 3u;
+        std::this_thread::sleep_for(milliseconds(700));
+        after_refusal = server.microphone_requests;
+    });
+    check(after_open == 1u, "one open is tried in advance");
+    check(after_recording == 2u, "a refused recording asks only once");
+    check(granted > 60u, "a new permission works without reconnecting");
+    check(after_refusal == before_refusal + 1u, "a refused start is not repeated");
+    check(microphone.begins == 1u, "nothing begins without permission");
+}
+
+void test_microphone_revoked() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    TestMicrophone microphone;
+    size_t before = 0u;
+    size_t regranted = 0u;
+    uint32_t requests = 0u;
+    uint32_t requests_later = 0u;
+    bool ended = false;
+    with_microphone(server, make_config(server, server_identity, client), microphone, milliseconds(2600), [&] {
+        std::this_thread::sleep_for(milliseconds(200));
+        microphone.current = 1u;
+        std::this_thread::sleep_for(milliseconds(500));
+        before = microphone.fresh();
+        server.permit_microphone = false;
+        std::this_thread::sleep_for(milliseconds(500));  // Longer than a ping.
+        ended = !microphone.active();
+        requests = server.microphone_requests;
+        std::this_thread::sleep_for(milliseconds(500));
+        requests_later = server.microphone_requests;
+        server.permit_microphone = true;
+        microphone.current = 2u;  // The next recording follows without a pause.
+        std::this_thread::sleep_for(milliseconds(500));
+        regranted = microphone.fresh();
+    });
+    check(before > 40u, "the first recording is heard");
+    check(ended, "a revoked recording ends at once");
+    check(requests == requests_later, "a revoked recording is not asked for again");
+    check(microphone.begins == 2u && regranted > 40u, "the next recording works after a new grant");
+}
+
+void test_microphone_rekey() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    StreamConfig config = make_config(server, server_identity, client);
+    config.path_refresh_interval = std::chrono::seconds(20);
+    config.rekey_interval = milliseconds(700);
+    TestMicrophone microphone;
+    uint32_t good = 0u;
+    with_microphone(server, config, microphone, milliseconds(3000), [&] {
+        // The recordings start at different points around the key changes.
+        for (uint64_t id = 1u; id <= 6u; ++id) {
+            microphone.current = id;
+            std::this_thread::sleep_for(milliseconds(390));
+            good += microphone.fresh() > 40u ? 1u : 0u;
+            microphone.current = 0u;
+            std::this_thread::sleep_for(milliseconds(65));
+        }
+    });
+    check(server.microphone_rekeys >= 3u, "the microphone changes its own keys");
+    check(good == 6u, "every recording is heard across key changes");
+}
+
+void test_microphone_path_loss() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    server.answer_microphone_challenges = false;
+    TestMicrophone microphone;
+    microphone.current = 1u;
+    with_microphone(server, make_config(server, server_identity, client), microphone, milliseconds(1500), [] {});
+    check(server.microphone_opens == 1u && microphone.begins == 0u, "an unproven microphone path is never used");
+}
+
 void test_path_loss() {
     const Identity server_identity;
     const Identity client;
@@ -639,12 +989,23 @@ int main(int argument_count, char **arguments) {
             test_rekey();
         } else if (scenario == "rekey_failure") {
             test_rekey_failure();
+        } else if (scenario == "microphone") {
+            test_microphone();
+        } else if (scenario == "microphone_permission") {
+            test_microphone_permission();
+        } else if (scenario == "microphone_revoked") {
+            test_microphone_revoked();
+        } else if (scenario == "microphone_rekey") {
+            test_microphone_rekey();
+        } else if (scenario == "microphone_path_loss") {
+            test_microphone_path_loss();
         } else if (scenario == "reconnect") {
             test_reconnect();
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|system\n";
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|system|"
+                         "microphone|microphone_permission|microphone_revoked|microphone_rekey|microphone_path_loss\n";
             return 2;
         }
     } catch (const std::exception &error) {

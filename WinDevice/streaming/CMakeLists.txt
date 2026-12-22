@@ -1,8 +1,11 @@
 add_library(GhostMediaWinStreaming STATIC
     capture_queue.cpp
     loopback_source.cpp
+    media_channel.cpp
     media_crypto.cpp
     microphone_device.cpp
+    microphone_feeder.cpp
+    microphone_playout.cpp
     packet_pacer.cpp
     stream_session.cpp
     stream_supervisor.cpp
@@ -43,8 +46,15 @@ if(GM_BUILD_TESTS)
             COMMAND GhostMediaWinCaptureTests ${scenario})
     endforeach()
 
+    add_executable(GhostMediaWinMicrophoneTests tests/microphone_tests.cpp)
+    target_link_libraries(GhostMediaWinMicrophoneTests PRIVATE GhostMediaWinStreaming)
+    if(MSVC)
+        target_compile_options(GhostMediaWinMicrophoneTests PRIVATE /W4 /permissive-)
+    endif()
+    add_test(NAME win_microphone_playout COMMAND GhostMediaWinMicrophoneTests)
+
     # Separate CTest entries so the timed scenarios run in parallel.
-    foreach(scenario steady stall path_loss server_id rekey rekey_failure reconnect)
+    foreach(scenario steady stall path_loss server_id rekey rekey_failure reconnect microphone microphone_permission microphone_revoked microphone_rekey microphone_path_loss)
         add_test(NAME win_streaming_${scenario}
             COMMAND GhostMediaWinStreamingTests ${scenario})
         set_tests_properties(win_streaming_${scenario} PROPERTIES TIMEOUT 30)

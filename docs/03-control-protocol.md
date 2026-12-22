@@ -207,7 +207,8 @@ After a successful `transport.bind`, Windows requests one specific profile:
 }
 ```
 
-`kind` and `direction` are fixed in v1. The Apple output server verifies the locally
+For the speakers, `kind` and `direction` have these values; section 4.6 describes the
+microphone. The Apple output server verifies the locally
 granted `receive_system_audio` permission, local output availability, a bound
 candidate tuple, sole-subscriber ownership, full profile support, and playout range.
 It reserves the subscription before responding. It returns an allocated `stream_id`,
