@@ -1,11 +1,13 @@
 #pragma once
 
+#include "camera_sink.h"
+
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <condition_variable>
 #include <span>
 #include <string>
 #include <thread>
@@ -14,21 +16,6 @@
 namespace ghostmedia::win {
 
 class VideoDecoder;
-
-// Where a session delivers the Mac's camera.
-class CameraSink {
-public:
-    virtual ~CameraSink() = default;
-    // Identifies the current use of the camera by local apps, or 0 if there is none.
-    virtual uint64_t in_use() const = 0;
-    // The rest is called by one thread at a time. begin() precedes the first frame of
-    // each connection, which is a keyframe.
-    virtual void begin() = 0;
-    // Returns false if the frame could not be decoded, so that a keyframe is needed.
-    // Throws if the video is not what was agreed.
-    virtual bool frame(std::span<const uint8_t> access_unit) = 0;
-    virtual void end() = 0;
-};
 
 // Decodes the Mac's video and passes the pictures to the GhostMedia camera in Windows.
 class CameraFeeder final : public CameraSink {

@@ -112,6 +112,24 @@ If the Mac stops answering at that address, the app looks for `_ghostmedia._tcp`
 local network and tries what it finds. Only the paired Mac passes the TLS check, and the
 app then remembers its new address. The log is `%LOCALAPPDATA%\GhostMedia\ghostmedia.log`.
 
+## Camera
+
+`camera/` shows the Mac's camera to Windows apps as **GhostMedia (Windows Virtual
+Camera)**, 720p at 30 fps. It uses the virtual cameras of Windows 11, not a driver. An
+administrator registers one DLL, and again whenever that DLL changes:
+
+```powershell
+cmake --build --preset windows-msvc --config Release --target GhostMediaCamera
+./WinDevice/camera/Install-Camera.ps1            # -Remove uninstalls it
+```
+
+The Windows camera service loads that DLL, which only passes on finished pictures. The
+tray app receives and decodes the video, and offers the camera while it runs. The Mac's
+camera is on only while a Windows app uses it, and only with its owner's permission.
+
+`GhostMediaWinCameraTests show` offers the camera with a test picture instead. Quit the
+tray app first. `live` also reads it back as an app would.
+
 ## Pairing
 
 Run `GhostMediaPair` (in `tools/pair/`) once, in a terminal. It shows this PC's ID, asks

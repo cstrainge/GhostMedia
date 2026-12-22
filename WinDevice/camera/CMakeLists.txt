@@ -6,9 +6,9 @@ target_compile_features(GhostMediaCamera PRIVATE cxx_std_20)
 target_compile_options(GhostMediaCamera PRIVATE /W4 /permissive-)
 
 # The app's side: decodes video and passes pictures to the DLL.
-add_library(GhostMediaWinCamera STATIC camera_feeder.cpp video_decoder.cpp)
+add_library(GhostMediaWinCamera STATIC camera_feeder.cpp video_decoder.cpp virtual_camera.cpp)
 target_include_directories(GhostMediaWinCamera PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(GhostMediaWinCamera PRIVATE advapi32 mfplat mfuuid mf ole32 strmiids wmcodecdspuuid)
+target_link_libraries(GhostMediaWinCamera PUBLIC GhostMediaWinStreaming PRIVATE advapi32 mfplat mfsensorgroup mfuuid mf ole32 strmiids wmcodecdspuuid)
 target_compile_features(GhostMediaWinCamera PUBLIC cxx_std_20)
 target_compile_options(GhostMediaWinCamera PRIVATE /W4 /permissive-)
 

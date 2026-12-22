@@ -1,5 +1,6 @@
 #include "stream_session.h"
 
+#include "camera_connection.h"
 #include "media_channel.h"
 #include "packet_pacer.h"
 
@@ -162,6 +163,17 @@ struct StreamSession::Impl {
                 }
                 throw std::runtime_error("server refused " + type + ": " + info.error_code);
             }
+            if (info.kind == GM_CONTROL_EVENT_STREAM_STOPPED && camera_stream_id != 0u &&
+                info.stream_id == camera_stream_id) {
+                camera_stopped_by_server(info.reason);
+                continue;
+            }
+            if (info.kind == GM_CONTROL_EVENT_CAMERA_PERMITTED) {
+                camera_refused.reset();
+                camera_retry_at = {};
+                log("the Mac allows its camera");
+                continue;
+            }
             if (info.kind == GM_CONTROL_EVENT_STREAM_STOPPED) {
                 if (!microphone || info.stream_id != microphone->stream_id()) {
                     throw std::runtime_error(std::string("server stopped the stream: ") + info.reason);
@@ -319,6 +331,112 @@ struct StreamSession::Impl {
         } else if (!microphone_started && recording != 0u && microphone_refused != recording &&
                    now >= microphone_retry_at && microphone->ready()) {
             start_microphone(recording);
+        }
+    }
+
+    // The camera. Like the microphone, it may not end the sound. Its video arrives on a
+    // connection and thread of its own, so nothing here waits for it.
+
+    void camera_failed(const std::string &code) {
+        if (code == "FORBIDDEN") {
+            camera_refused = config.camera->in_use(); // Until the next use or a grant.
+        } else {
+            camera_retry_at = Clock::now() + config.camera_failure_retry;
+        }
+        report_camera("the Mac did not start its camera: " + code);
+    }
+
+    void report_camera(const std::string &problem) {
+        if (problem != camera_problem) {
+            log(problem);
+            camera_problem = problem;
+        }
+    }
+
+    // The event can arrive after the video connection has closed, and even while a new
+    // start is being asked for. The answer to that start then follows.
+    void camera_stopped_by_server(const std::string &reason) {
+        camera_started = false;
+        if (camera) {
+            camera->cancel();
+        }
+        if (reason == "capture_ended") {
+            camera_retry_at = Clock::now() + config.camera_failure_retry;
+        } else {
+            camera_refused = config.camera->in_use();
+        }
+        log("the Mac stopped its camera: " + reason);
+    }
+
+    void start_camera() {
+        if (camera_stream_id == 0u) {
+            const auto opened = request_or_error(
+                "stream.open", "\"kind\":\"video\",\"direction\":\"apple_to_win\",\"profile\":{\"codec\":\"h264\","
+                               "\"width\":1280,\"height\":720,\"frames_per_second\":30}");
+            if (opened.kind == GM_CONTROL_RESPONSE_ERROR) {
+                camera_failed(opened.error_code);
+                return;
+            }
+            if (opened.stream_id == 0u || opened.stream_id == speakers->stream_id() ||
+                (microphone && opened.stream_id == microphone->stream_id()) || opened.video_profile.width != 1280u ||
+                opened.video_profile.height != 720u) {
+                throw std::runtime_error("server opened an invalid camera stream");
+            }
+            camera_stream_id = opened.stream_id;
+        }
+        const auto started = request_or_error("stream.start", "\"stream_id\":" + std::to_string(camera_stream_id) +
+                                                                  ",\"direction\":\"apple_to_win\"");
+        if (started.kind == GM_CONTROL_RESPONSE_ERROR) {
+            camera_failed(started.error_code);
+            return;
+        }
+        if (started.attach_token[0] == '\0') {
+            throw std::runtime_error("server did not start the camera correctly");
+        }
+        camera_started = true;
+        camera_problem.clear();
+        camera_retry_at = Clock::now() + config.camera_retry;
+        log("camera started");
+        CameraConnection::Target target;
+        target.host = config.host;
+        target.port = config.port;
+        target.identity = config.identity;
+        target.server_digest = config.server_digest;
+        target.session_id = link.session_id;
+        target.stream_id = camera_stream_id;
+        target.token = started.attach_token;
+        target.silence_ms = static_cast<uint32_t>(config.camera_silence.count());
+        camera = std::make_unique<CameraConnection>(std::move(target), *config.camera, log);
+    }
+
+    void stop_camera() {
+        if (camera) {
+            camera->cancel(); // It finishes by itself when the server closes the connection.
+        }
+        if (camera_started) {
+            camera_started = false;
+            (void)request_or_error("stream.stop", "\"stream_id\":" + std::to_string(camera_stream_id));
+            log("camera stopped");
+        }
+    }
+
+    // Follows what local apps use. Called often by the control thread.
+    void drive_camera() {
+        if (!camera_offered) {
+            return;
+        }
+        const auto now = Clock::now();
+        const uint64_t use = config.camera->in_use();
+        if (camera && camera->finished()) {
+            camera.reset();
+        }
+        if (use == 0u) {
+            stop_camera();
+        } else if (!camera && camera_refused != use && now >= camera_retry_at) {
+            start_camera();
+        } else if (camera && camera_started && camera->needs_keyframe() && now >= next_keyframe_request) {
+            next_keyframe_request = now + config.keyframe_interval;
+            (void)request_or_error("camera.keyframe", "\"stream_id\":" + std::to_string(camera_stream_id));
         }
     }
 
@@ -509,6 +627,7 @@ struct StreamSession::Impl {
                 warn_if_feedback_missing(started);
                 rekey_if_due(*speakers);
                 drive_microphone();
+                drive_camera();
                 if (now >= next_ping) {
                     const std::string token = "ping-" + std::to_string(last_request_id + 1u);
                     if (token != request("ping", "\"token\":\"" + token + "\"").token) {
@@ -527,7 +646,33 @@ struct StreamSession::Impl {
         return *end;
     }
 
+    void open_control_connection() {
+        tls.reset();
+        gm_runtime_tcp_socket *new_tcp = nullptr;
+        require_runtime(gm_runtime_tcp_connect(config.host.c_str(), config.port, kIoTimeoutMs, &new_tcp), "connect");
+        tcp.reset(new_tcp);
+        gm_runtime_tls_session *new_tls = nullptr;
+        require_runtime(gm_runtime_tls_client_create(
+                            new_tcp, config.identity,
+                            gm_bytes{config.server_digest.data(), config.server_digest.size()}, &new_tls),
+                        "TLS setup");
+        tls.reset(new_tls);
+        require_runtime(gm_runtime_tls_handshake(new_tls), "TLS handshake");
+    }
+
+    gm_control_message_info say_hello(const std::string &udp_port_field, bool with_camera) {
+        return request("session.hello", "\"role\":\"win-client\",\"client_name\":\"" + escape_json(config.client_name) +
+                                            "\",\"versions\":[1]," + udp_port_field +
+                                            (config.microphone != nullptr ? ",\"microphone\":true" : "") +
+                                            (with_camera ? ",\"camera\":true" : ""));
+    }
+
     void close_session() {
+        if (camera_stream_id != 0u) {
+            stop_camera();
+            (void)request_or_error("stream.close", "\"stream_id\":" + std::to_string(camera_stream_id));
+            camera.reset();
+        }
         close_microphone();
         (void)request("stream.close", "\"stream_id\":" + std::to_string(speakers->stream_id()));
         try {
@@ -560,6 +705,15 @@ struct StreamSession::Impl {
     Clock::time_point microphone_retry_at{};
     std::string microphone_problem;
 
+    bool camera_offered = false;
+    uint32_t camera_stream_id = 0u;
+    bool camera_started = false; // As far as the server has said.
+    std::unique_ptr<CameraConnection> camera;
+    std::optional<uint64_t> camera_refused; // The use that the Mac refused.
+    Clock::time_point camera_retry_at{};
+    Clock::time_point next_keyframe_request{};
+    std::string camera_problem;
+
     std::mutex microphone_mutex;
     std::shared_ptr<MediaChannel> incoming_microphone; // The receiver thread's view of it.
 
@@ -588,17 +742,7 @@ void StreamSession::connect() {
         throw std::invalid_argument("a client identity and expected server ID are required");
     }
 
-    gm_runtime_tcp_socket *tcp = nullptr;
-    require_runtime(gm_runtime_tcp_connect(self.config.host.c_str(), self.config.port, kIoTimeoutMs, &tcp),
-                    "connect");
-    self.tcp.reset(tcp);
-    gm_runtime_tls_session *tls = nullptr;
-    require_runtime(gm_runtime_tls_client_create(
-                        tcp, self.config.identity,
-                        gm_bytes{self.config.server_digest.data(), self.config.server_digest.size()}, &tls),
-                    "TLS setup");
-    self.tls.reset(tls);
-    require_runtime(gm_runtime_tls_handshake(tls), "TLS handshake");
+    self.open_control_connection();
     gm_runtime_udp_socket *udp = nullptr;
     require_runtime(gm_runtime_udp_bind_ipv4(self.config.udp_port, kUdpPollMs, &udp), "UDP bind");
     self.udp.reset(udp);
@@ -606,16 +750,26 @@ void StreamSession::connect() {
     require_runtime(gm_runtime_udp_local_port(udp, &local_port), "UDP port");
     const std::string udp_port = "\"udp_port\":" + std::to_string(local_port);
 
-    const auto hello = self.request(
-        "session.hello", "\"role\":\"win-client\",\"client_name\":\"" + escape_json(self.config.client_name) +
-                             "\",\"versions\":[1]," + udp_port +
-                             (self.config.microphone != nullptr ? ",\"microphone\":true" : ""));
+    gm_control_message_info hello{};
+    const auto asked = Clock::now();
+    try {
+        hello = self.say_hello(udp_port, self.config.camera != nullptr);
+    } catch (const std::exception &) {
+        // An older Mac app closes the connection when it reads an unknown field.
+        if (self.config.camera == nullptr || Clock::now() - asked > std::chrono::seconds(2)) {
+            throw;
+        }
+        self.open_control_connection();
+        hello = self.say_hello(udp_port, false);
+        self.log("this Mac app does not support the camera yet");
+    }
     const bool expected = self.config.accept_server_id ? self.config.accept_server_id(hello.server_id)
                                                        : self.config.expected_server_id == hello.server_id;
     if (std::strcmp(hello.role, "apple-output-server") != 0 || !expected) {
         throw std::runtime_error("connected to an unexpected server");
     }
     self.microphone_offered = self.config.microphone != nullptr && hello.microphone != 0u;
+    self.camera_offered = self.config.camera != nullptr && hello.camera != 0u;
     self.server_udp_port = static_cast<uint16_t>(hello.udp_port);
 
     const auto bound = self.request(
@@ -634,7 +788,7 @@ void StreamSession::connect() {
     }
 
     MediaLink &link = self.link;
-    link.tls = tls;
+    link.tls = self.tls.get();
     link.udp = udp;
     link.host = self.config.host;
     link.port = self.server_udp_port;

@@ -80,7 +80,10 @@ std::wstring status_text() {
     const std::wstring server = status.server.empty() ? L"the Mac" : widen(status.server);
     switch (status.state) {
     case Streamer::State::streaming:
-        return L"Streaming to " + server + (status.microphone_in_use ? L"\nMicrophone in use" : L"");
+        return L"Streaming to " + server + (status.microphone_in_use && status.camera_in_use ? L"\nMicrophone and camera in use"
+                                                    : status.microphone_in_use  ? L"\nMicrophone in use"
+                                                    : status.camera_in_use      ? L"\nCamera in use"
+                                                                                : L"");
     case Streamer::State::not_paired:
         return L"Not paired with a Mac";
     case Streamer::State::failed:

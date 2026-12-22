@@ -6,6 +6,7 @@
 #include "camera_pipe.h"
 #include "test_encoder.h"
 #include "video_decoder.h"
+#include "virtual_camera.h"
 
 #define NOMINMAX
 #include <windows.h>
@@ -13,7 +14,6 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
-#include <mfvirtualcamera.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -282,12 +282,7 @@ void test_decoder() {
 }
 
 void test_live(double seconds, bool read) {
-    ComPtr<IMFVirtualCamera> camera;
-    require(MFCreateVirtualCamera(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session,
-                                  MFVirtualCameraAccess_CurrentUser, kCameraName, kCameraSourceIdText, nullptr, 0u,
-                                  &camera),
-            "create the virtual camera");
-    require(camera->Start(nullptr), "start the virtual camera");
+    const VirtualCamera camera;
     std::printf("the camera is available\n");
     // Like the real app, unless that is already running.
     CameraFeeder feeder([](const std::string &message) { std::printf("%s\n", message.c_str()); });
@@ -295,8 +290,6 @@ void test_live(double seconds, bool read) {
     if (!read) {
         std::fflush(stdout);
         Sleep(static_cast<DWORD>(seconds * 1000.0));
-        (void)camera->Remove();
-        (void)camera->Shutdown();
         return;
     }
 
@@ -324,8 +317,6 @@ void test_live(double seconds, bool read) {
         read_frames(source.Get(), seconds, true);
         (void)ours->ShutdownObject();
     }
-    (void)camera->Remove();
-    (void)camera->Shutdown();
 }
 
 }

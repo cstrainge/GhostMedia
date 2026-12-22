@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio_source.h"
+#include "camera_sink.h"
 #include "media_crypto.h"
 #include "microphone_feeder.h"
 
@@ -26,6 +27,8 @@ struct StreamConfig {
     SpkiDigest server_digest{};
     // Offers to receive the Mac's microphone when set. Must outlive the session.
     MicrophoneSink *microphone = nullptr;
+    // The same for its camera.
+    CameraSink *camera = nullptr;
 
     // Protocol timings from docs/03 and docs/04. Tests shorten them.
     std::chrono::milliseconds path_refresh_interval{20'000};
@@ -33,6 +36,10 @@ struct StreamConfig {
     std::chrono::milliseconds path_deadline{5'000};
     std::chrono::milliseconds ping_interval{2'000};
     std::chrono::milliseconds feedback_warning{3'000};
+    std::chrono::milliseconds camera_retry{2'000}; // After a lost video connection.
+    std::chrono::milliseconds camera_failure_retry{10'000}; // While the Mac's camera does not work.
+    std::chrono::milliseconds camera_silence{3'000};
+    std::chrono::milliseconds keyframe_interval{1'000};
     // Keys must be replaced within 30 minutes; this leaves room to finish in time.
     std::chrono::milliseconds rekey_interval{std::chrono::minutes(28)};
 };

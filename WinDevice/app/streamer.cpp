@@ -1,9 +1,11 @@
 #include "streamer.h"
 
+#include "camera_feeder.h"
 #include "loopback_source.h"
 #include "microphone_feeder.h"
 #include "pairing_store.h"
 #include "stream_supervisor.h"
+#include "virtual_camera.h"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -115,7 +117,7 @@ void Streamer::stream_while_paired() {
     }
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::connecting, server->label, false};
+        status_ = {State::connecting, server->label, false, false};
     }
 
     const RuntimeIdentity client = store.load_or_create_identity();
@@ -132,6 +134,17 @@ void Streamer::stream_while_paired() {
     LoopbackSource source(log);
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     config.microphone = &microphone;
+    // The sound works without the camera, for example before it is installed.
+    std::unique_ptr<CameraFeeder> camera;
+    std::unique_ptr<VirtualCamera> camera_in_windows;
+    try {
+        camera = std::make_unique<CameraFeeder>(log);
+        camera_in_windows = std::make_unique<VirtualCamera>();
+        config.camera = camera.get();
+        log("GhostMedia camera ready");
+    } catch (const std::exception &error) {
+        log(std::string("continuing without the camera: ") + error.what());
+    }
     StreamSupervisor supervisor(config, log);
     supervisor.follow_server([](const std::atomic<bool> &stop) { return find_servers(seconds(3), stop); },
                              [this](const ServerAddress &address) {
@@ -170,6 +183,7 @@ void Streamer::stream_while_paired() {
                 const std::lock_guard lock(mutex_);
                 status_.state = now.packets_sent != last.packets_sent ? State::streaming : State::connecting;
                 status_.microphone_in_use = status_.state == State::streaming && microphone.recording() != 0u;
+                status_.camera_in_use = status_.state == State::streaming && config.camera != nullptr && camera->in_use() != 0u;
             }
             last = now;
             if (second % 60 == 0) {

@@ -27,8 +27,8 @@ private:
     std::ofstream file_;
 };
 
-// Streams this PC's audio to the paired Mac, and its microphone back, for as long as it
-// exists. It waits for a pairing, and stops within about a second if that is removed.
+// Streams this PC's audio to the paired Mac, and its microphone and camera back, for as
+// long as it exists. It waits for a pairing, and stops within about a second if that is removed.
 class Streamer {
 public:
     enum class State { connecting, streaming, not_paired, failed };
@@ -36,6 +36,7 @@ public:
         State state = State::connecting;
         std::string server;  // The label from pairing.
         bool microphone_in_use = false;
+        bool camera_in_use = false;
     };
 
     // save_address is called, on another thread, when the Mac was reached at a new address.

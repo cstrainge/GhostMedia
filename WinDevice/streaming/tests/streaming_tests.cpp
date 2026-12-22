@@ -5,7 +5,9 @@
 #include "stream_session.h"
 #include "stream_supervisor.h"
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -102,6 +104,7 @@ public:
         if (media_.joinable()) {
             media_.join();
         }
+        stop_video();
     }
 
     uint16_t port = 0u;
@@ -115,6 +118,18 @@ public:
     std::atomic<bool> answer_microphone_challenges{true};
     std::atomic<int> conflicts{0};  // Microphone starts to refuse with STATE_CONFLICT.
     std::atomic<uint32_t> microphone_requests{0u};
+    std::atomic<bool> permit_camera{true};
+    std::atomic<bool> camera_available{true};
+    std::atomic<bool> drop_video{false};       // Closes the next or current video connection once.
+    std::atomic<bool> fail_capture{false};     // Also announces it, just before a later response.
+    std::atomic<bool> silent_video{false};     // Sends no more frames on the current connection.
+    std::atomic<bool> oversized_video{false};  // Announces a frame that is too large, once.
+    std::atomic<uint32_t> camera_starts{0u};
+    std::atomic<uint32_t> camera_requests{0u};
+    std::atomic<uint32_t> camera_stops{0u};
+    std::atomic<uint32_t> keyframe_requests{0u};
+    std::atomic<uint32_t> attached{0u};
+    std::atomic<bool> unknown_camera{false};   // Behaves like an app from before the camera.
     // Read these only after finish().
     std::string failure;
     bool closed_cleanly = false;
@@ -136,10 +151,25 @@ private:
                 "TLS setup");
         require(gm_runtime_tls_handshake(tls_), "TLS handshake");
 
+        std::vector<uint8_t> first = receive();
+        if (unknown_camera && std::string(first.begin(), first.end()).find("\"camera\"") != std::string::npos) {
+            gm_runtime_tls_session_destroy(tls_);
+            tls_ = nullptr;
+            gm_runtime_tcp_socket_destroy(connection_);
+            connection_ = nullptr;
+            require(gm_runtime_tcp_accept(listener_, accept_ms_, &connection_), "second accept");
+            require(gm_runtime_tls_server_create(connection_, server_.value.get(),
+                                                 gm_bytes{client_.digest.data(), client_.digest.size()}, &tls_),
+                    "TLS setup");
+            require(gm_runtime_tls_handshake(tls_), "TLS handshake");
+            first = receive();
+        }
+
         gm_control_session_config config{};
         config.struct_size = sizeof(config);
         config.abi_version = GM_ABI_VERSION;
         config.role = GM_CONTROL_SESSION_ROLE_APPLE_OUTPUT_SERVER;
+        config.camera_supported = 1u;
         config.apple_udp_port = udp_port_;
         config.max_audio_subscribers = 1u;
         config.playout_target_ms_min = 15u;
@@ -154,7 +184,7 @@ private:
         require(gm_control_session_init(&config, &session), "control session");
 
         while (session.state != GM_CONTROL_SESSION_STATE_CLOSED) {
-            const std::vector<uint8_t> json = receive();
+            const std::vector<uint8_t> json = first.empty() ? receive() : std::exchange(first, {});
             if (vanish) {
                 return;
             }
@@ -171,6 +201,7 @@ private:
                 apply_permission(session, false);
             }
             apply_permission(session, permit_microphone);
+            apply_camera(session);
             if (repeat_grant.exchange(false)) {
                 send_frame(kPermitted);
             }
@@ -189,6 +220,17 @@ private:
                 (void)gm_control_parse_message(gm_bytes{json.data(), json.size()}, &info);
                 send_json(info.id, "error", "\"code\":\"STATE_CONFLICT\",\"message\":\"\",\"retryable\":true");
                 continue;
+            }
+            if (session.camera.stream_id != 0u && text.find("stream.start") != std::string::npos &&
+                text.find("\"stream_id\":" + std::to_string(session.camera.stream_id) + ",") != std::string::npos) {
+                ++camera_requests;
+                if (permit_camera && !camera_available) {
+                    gm_control_message_info info{};
+                    info.struct_size = sizeof(info);
+                    (void)gm_control_parse_message(gm_bytes{json.data(), json.size()}, &info);
+                    send_json(info.id, "error", "\"code\":\"DEVICE_UNAVAILABLE\",\"message\":\"\",\"retryable\":true");
+                    continue;
+                }
             }
             const gm_status status =
                 gm_control_session_ingest(&session, gm_bytes{json.data(), json.size()}, 1u, &action);
@@ -276,6 +318,10 @@ private:
 
     void respond(const gm_control_action &action) {
         std::string result;
+        if (action.video_profile.codec != GM_VIDEO_CODEC_UNKNOWN) {
+            send_json(action.response_id, "result", camera_result(action));
+            return;
+        }
         if (action.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN) {
             send_json(action.response_id, "result", microphone_result(action));
             return;
@@ -287,7 +333,7 @@ private:
                      "\",\"udp_port\":" + std::to_string(udp_port_) +
                      ",\"capabilities\":{\"audio_send\":false,\"audio_receive\":true,\"microphone\":" +
                      (action.microphone != 0u ? "true" : "false") + ","
-                     "\"camera\":false,\"audio_profiles\":[" + kProfile +
+                     "\"camera\":" + (action.camera != 0u && !unknown_camera ? "true" : "false") + ",\"audio_profiles\":[" + kProfile +
                      "]},\"limits\":{\"max_audio_subscribers\":1,\"playout_target_ms_min\":15,"
                      "\"playout_target_ms_max\":120}";
             break;
@@ -334,6 +380,130 @@ private:
             throw std::runtime_error("unexpected control action");
         }
         send_json(action.response_id, "result", result);
+    }
+
+    // Control thread, before each response. The video connection has closed long before.
+    void apply_camera(gm_control_session &session) {
+        const bool permitted = permit_camera;
+        const bool ended = capture_ended_.exchange(false);
+        if (session.camera.started != 0u && (ended || !permitted)) {
+            stop_video();
+            session.camera.started = 0u;
+            send_frame("{\"v\":1,\"type\":\"event.stream.stopped\",\"stream_id\":" + std::to_string(session.camera.stream_id) +
+                       ",\"reason\":\"" + (permitted ? "capture_ended" : "permission_withdrawn") + "\"}");
+        }
+        (void)gm_control_session_set_camera_permitted(&session, permitted ? 1u : 0u);
+        if (permitted && !camera_was_permitted_) {
+            send_frame("{\"v\":1,\"type\":\"event.camera.permitted\"}");
+        }
+        camera_was_permitted_ = permitted;
+    }
+
+    std::string camera_result(const gm_control_action &action) {
+        const std::string stream = "\"stream_id\":" + std::to_string(action.stream_id);
+        switch (action.kind) {
+        case GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT:
+            return stream + ",\"profile\":{\"codec\":\"h264\",\"width\":1280,\"height\":720,\"frames_per_second\":30}";
+        case GM_CONTROL_ACTION_SEND_STREAM_START_RESULT: {
+            stop_video();
+            const uint8_t token = static_cast<uint8_t>(++camera_starts);
+            stopping_video_ = false;
+            video_ = std::thread([this, token, id = action.stream_id] {
+                try {
+                    send_video(token, id);
+                } catch (const std::exception &error) {
+                    if (!stopping_video_) {
+                        std::cout << "test video ended: " << error.what() << '\n';
+                    }
+                }
+            });
+            std::string text;
+            for (size_t index = 0u; index < GM_VIDEO_TOKEN_BYTES; ++index) {
+                text += "0123456789abcdef"[token >> 4u];
+                text += "0123456789abcdef"[token & 15u];
+            }
+            return "\"state\":\"started\",\"attach_token\":\"" + text + "\"";
+        }
+        case GM_CONTROL_ACTION_SEND_CAMERA_KEYFRAME_RESULT:
+            ++keyframe_requests;
+            keyframe_due_ = true;
+            return stream + ",\"state\":\"requested\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT:
+            ++camera_stops;
+            stop_video();
+            return stream + ",\"state\":\"stopped\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT:
+            stop_video();
+            return stream + ",\"state\":\"closed\"";
+        default:
+            throw std::runtime_error("unexpected camera action");
+        }
+    }
+
+    void stop_video() {
+        stopping_video_ = true;
+        if (video_.joinable()) {
+            video_.join();
+        }
+    }
+
+    // One video connection. Each frame's payload is its keyframe flag and its number.
+    void send_video(uint8_t token, uint32_t stream) {
+        gm_runtime_tcp_socket *tcp = nullptr;
+        require(gm_runtime_tcp_accept(listener_, accept_ms_, &tcp), "video accept");
+        gm_runtime_tls_session *tls = nullptr;
+        struct Cleanup {
+            gm_runtime_tcp_socket *&tcp;
+            gm_runtime_tls_session *&tls;
+            ~Cleanup() {
+                gm_runtime_tls_session_destroy(tls);
+                gm_runtime_tcp_socket_destroy(tcp);
+            }
+        } cleanup{tcp, tls};
+        require(gm_runtime_tls_server_create(tcp, server_.value.get(),
+                                             gm_bytes{client_.digest.data(), client_.digest.size()}, &tls), "video TLS");
+        require(gm_runtime_tls_handshake(tls), "video handshake");
+        std::array<uint8_t, GM_VIDEO_ATTACH_BYTES> bytes{};
+        require(gm_runtime_tls_receive_exact(tls, gm_mut_bytes{bytes.data(), bytes.size()}), "attach");
+        gm_video_attach attach{};
+        attach.struct_size = sizeof(attach);
+        require(gm_video_decode_attach(gm_bytes{bytes.data(), bytes.size()}, &attach), "attach");
+        const SessionId session = decode_session_id(kSessionId);
+        if (attach.stream_id != stream || std::memcmp(attach.session_id, session.data(), session.size()) != 0 ||
+            std::any_of(std::begin(attach.token), std::end(attach.token), [&](uint8_t byte) { return byte != token; })) {
+            throw std::runtime_error("the attach does not match");
+        }
+        ++attached;
+        keyframe_due_ = true;
+        for (uint32_t number = 1u; !stopping_video_; ++number) {
+            std::this_thread::sleep_for(milliseconds(10));
+            if (drop_video.exchange(false)) {
+                return;
+            }
+            if (fail_capture.exchange(false)) {
+                capture_ended_ = true;
+                return;
+            }
+            if (silent_video) {
+                continue;
+            }
+            const bool key = keyframe_due_.exchange(false);
+            std::vector<uint8_t> payload(1u + number % 5'000u, static_cast<uint8_t>(number));
+            payload[0] = key ? 1u : 0u;
+            gm_video_frame_header header{};
+            header.struct_size = sizeof(header);
+            header.abi_version = GM_ABI_VERSION;
+            header.flags = key ? GM_VIDEO_FRAME_KEYFRAME : 0u;
+            header.payload_length = static_cast<uint32_t>(payload.size());
+            header.capture_time_us = number * 10'000ull;
+            std::array<uint8_t, GM_VIDEO_FRAME_HEADER_BYTES> wire{};
+            require(gm_video_encode_frame_header(&header, gm_mut_bytes{wire.data(), wire.size()}), "frame header");
+            if (number > 5u && oversized_video.exchange(false)) {
+                wire[8] = 0x7fu;
+            }
+            require(gm_runtime_tls_send_all(tls, gm_bytes{wire.data(), wire.size()}), "video send");
+            require(gm_runtime_tls_send_all(tls, gm_bytes{payload.data(), payload.size()}), "video send");
+        }
     }
 
     void apply_permission(gm_control_session &session, bool permitted) {
@@ -476,6 +646,11 @@ private:
     uint16_t udp_port_ = 0u;
     static constexpr char kPermitted[] = "{\"v\":1,\"type\":\"event.microphone.permitted\"}";
     bool was_permitted_ = true;  // Control thread only.
+    bool camera_was_permitted_ = true;  // Control thread only.
+    std::atomic<bool> capture_ended_{false};
+    std::atomic<bool> stopping_video_{false};
+    std::atomic<bool> keyframe_due_{false};
+    std::thread video_;
 
     // Streams and epochs.
     using KeyId = std::pair<uint32_t, uint32_t>;
@@ -1032,6 +1207,185 @@ bool wait_for_packets(const TestServer &server, size_t count) {
     return true;
 }
 
+class TestCamera final : public CameraSink {
+public:
+    uint64_t in_use() const override { return current; }
+    void begin() override {
+        ++begins;
+        active = true;
+        waiting_for_keyframe_ = true;
+    }
+    bool frame(std::span<const uint8_t> unit) override {
+        const bool key = unit[0] == 1u;
+        if (!active || (waiting_for_keyframe_ && !key)) {
+            ++wrong;
+        }
+        waiting_for_keyframe_ = false;
+        if (fail_next.exchange(false)) {
+            waiting_for_keyframe_ = true;
+            return false;
+        }
+        ++frames;
+        return true;
+    }
+    void end() override { active = false; }
+
+    std::atomic<uint64_t> current{0u};
+    std::atomic<uint32_t> begins{0u};
+    std::atomic<uint32_t> frames{0u};
+    std::atomic<uint32_t> wrong{0u};
+    std::atomic<bool> active{false};
+    std::atomic<bool> fail_next{false};
+
+private:
+    bool waiting_for_keyframe_ = false;
+};
+
+bool eventually(const std::function<bool()> &condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(milliseconds(5));
+    }
+    return true;
+}
+
+// Runs a session with a camera while steps() acts, and checks that the sound never notices.
+void with_camera(TestServer &server, const Identity &server_identity, const Identity &client, TestCamera &camera,
+                 const std::function<void()> &steps) {
+    StreamConfig config = make_config(server, server_identity, client);
+    config.camera = &camera;
+    config.camera_retry = milliseconds(300);
+    config.camera_failure_retry = milliseconds(900);
+    config.camera_silence = milliseconds(500);
+    config.keyframe_interval = milliseconds(200);
+    StreamSession session(config, log_line);
+    session.connect();
+    ToneSource tone;
+    std::atomic<bool> stop{false};
+    std::string problem;
+    std::thread runner([&] {
+        try {
+            session.run(tone, stop);
+        } catch (const std::exception &error) {
+            problem = error.what();
+        }
+    });
+    steps();
+    stop = true;
+    runner.join();
+    server.finish();
+    check(problem.empty() && server.failure.empty() && server.closed_cleanly,
+          "the session survives: " + problem + server.failure);
+    check(session.stats().packets_skipped == 0u && server.audio.size() == session.stats().packets_sent &&
+              server.starts.size() == 1u, "the sound does not notice");
+    check(camera.wrong == 0u && !camera.active, "the frames arrive in order, starting with a keyframe");
+}
+
+void test_camera() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    TestCamera camera;
+    with_camera(server, server_identity, client, camera, [&] {
+        std::this_thread::sleep_for(milliseconds(400));
+        check(server.camera_requests == 0u && server.attached == 0u, "nothing starts until an app uses the camera");
+        camera.current = 1u;
+        check(eventually([&] { return camera.frames > 30u; }), "video arrives");
+        camera.fail_next = true;
+        check(eventually([&] { return server.keyframe_requests == 1u; }), "a decoding error asks for a keyframe");
+        const uint32_t before = camera.frames;
+        check(eventually([&] { return camera.frames > before + 30u; }), "and the video goes on");
+        check(server.camera_starts == 1u && server.keyframe_requests == 1u, "on the same connection");
+        camera.current = 0u;
+        check(eventually([&] { return server.camera_stops == 1u && !camera.active; }), "closing the camera stops it");
+        camera.current = 2u;
+        const uint32_t again = camera.frames;
+        check(eventually([&] { return camera.frames > again + 10u; }), "it can be opened again");
+        check(server.camera_starts == 2u && camera.begins == 2u, "once");
+    });
+}
+
+void test_camera_permission() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    server.permit_camera = false;
+    TestCamera camera;
+    with_camera(server, server_identity, client, camera, [&] {
+        camera.current = 1u;
+        std::this_thread::sleep_for(milliseconds(1500));
+        check(camera.begins == 0u && server.camera_starts == 0u, "nothing starts without permission");
+        server.permit_camera = true;
+        check(eventually([&] { return camera.frames > 10u; }), "a grant reaches an app that is already waiting");
+        server.permit_camera = false;
+        check(eventually([&] { return !camera.active; }), "withdrawing it ends the video");
+        const uint32_t requests = server.camera_requests;
+        std::this_thread::sleep_for(milliseconds(1500));
+        check(server.camera_requests <= requests + 1u && !camera.active, "and is not asked about on a timer");
+        server.permit_camera = true;
+        const uint32_t before = camera.frames;
+        check(eventually([&] { return camera.frames > before + 10u; }), "a new grant resumes it");
+    });
+}
+
+void test_camera_failure() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    server.camera_available = false;
+    TestCamera camera;
+    with_camera(server, server_identity, client, camera, [&] {
+        const auto resumes = [&](const char *what) {
+            const uint32_t before = camera.frames;
+            check(eventually([&] { return camera.active && camera.frames > before + 10u; }), what);
+        };
+        camera.current = 1u;
+        check(eventually([&] { return server.camera_requests == 1u; }), "it asks once");
+        std::this_thread::sleep_for(milliseconds(600));
+        check(server.camera_requests == 1u, "a missing camera is retried slowly");
+        server.camera_available = true;
+        resumes("and then works");
+
+        server.drop_video = true;
+        check(eventually([&] { return !camera.active; }), "a lost connection ends the video");
+        resumes("which comes back by itself");
+        server.oversized_video = true;
+        check(eventually([&] { return !camera.active; }), "a frame that is too large closes the connection");
+        resumes("which comes back too");
+        server.silent_video = true;
+        check(eventually([&] { return !camera.active; }), "silence closes the connection");
+        server.silent_video = false;
+        resumes("and that comes back");
+
+        // The connection closes first. The event can arrive with the answer to the retry.
+        server.camera_available = false;
+        server.fail_capture = true;
+        check(eventually([&] { return !camera.active; }), "a failed capture ends the video");
+        std::this_thread::sleep_for(milliseconds(600));
+        const uint32_t requests = server.camera_requests;
+        std::this_thread::sleep_for(milliseconds(250));
+        check(server.camera_requests == requests, "after its event, retries are slow");
+        server.camera_available = true;
+        resumes("and it recovers");
+    });
+}
+
+void test_camera_old_server() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    server.unknown_camera = true;
+    TestCamera camera;
+    with_camera(server, server_identity, client, camera, [&] {
+        camera.current = 1u;
+        std::this_thread::sleep_for(milliseconds(1000));
+        check(server.camera_starts == 0u && camera.begins == 0u, "an older Mac app keeps its sound, without a camera");
+    });
+}
+
 void test_reconnect() {
     test_backoff();
     const Identity server_identity;
@@ -1104,6 +1458,14 @@ int main(int argument_count, char **arguments) {
             test_rekey();
         } else if (scenario == "rekey_failure") {
             test_rekey_failure();
+        } else if (scenario == "camera") {
+            test_camera();
+        } else if (scenario == "camera_permission") {
+            test_camera_permission();
+        } else if (scenario == "camera_failure") {
+            test_camera_failure();
+        } else if (scenario == "camera_old_server") {
+            test_camera_old_server();
         } else if (scenario == "moved_server") {
             test_moved_server();
         } else if (scenario == "browse") {
@@ -1128,7 +1490,7 @@ int main(int argument_count, char **arguments) {
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|moved_server|browse|system|"
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|moved_server|browse|camera|camera_permission|camera_failure|camera_old_server|system|"
                          "microphone|microphone_permission|microphone_revoked|microphone_regranted|microphone_rekey|microphone_path_loss\n";
             return 2;
         }
