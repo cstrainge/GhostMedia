@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -60,6 +61,7 @@ struct Identity {
 struct AudioPacket {
     uint64_t sequence = 0u;
     uint64_t timestamp = 0u;
+    uint32_t epoch = 0u;
     size_t start_index = 0u;  // How many stream.start requests preceded it.
     std::vector<uint8_t> payload;
 };
@@ -181,11 +183,7 @@ private:
             result = "\"udp_port\":" + std::to_string(udp_port_) + ",\"path_state\":\"bound\"";
             break;
         case GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT: {
-            const SessionId id = decode_session_id(kSessionId);
-            forward_ = derive_stream_keys(tls_, id, 1u, GM_MEDIA_DIRECTION_WIN_TO_APPLE, 1u, client_.digest,
-                                          server_.digest);
-            reverse_ = derive_stream_keys(tls_, id, 1u, GM_MEDIA_DIRECTION_APPLE_TO_WIN, 1u, server_.digest,
-                                          client_.digest);
+            add_epoch(1u);
             media_ = std::thread([this] { receive_media(); });
             result = std::string("\"stream_id\":1,\"key_epoch\":1,\"profile\":") + kProfile +
                      ",\"packet_interval_us\":5000,\"path_state\":\"probing\"";
@@ -202,6 +200,10 @@ private:
             break;
         case GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT:
             result = "\"stream_id\":1,\"state\":\"closed\"";
+            break;
+        case GM_CONTROL_ACTION_SEND_STREAM_REKEY_RESULT:
+            add_epoch(action.key_epoch);
+            result = "\"stream_id\":1,\"key_epoch\":" + std::to_string(action.key_epoch) + ",\"state\":\"rekeying\"";
             break;
         case GM_CONTROL_ACTION_SEND_PING_RESULT:
             ++pings;
@@ -223,15 +225,31 @@ private:
         require(gm_runtime_tls_send_all(tls_, gm_bytes{frame.data(), written}), "send response");
     }
 
+    struct EpochKeys {
+        gm_directional_keys forward{};
+        gm_directional_keys reverse{};
+    };
+
+    void add_epoch(uint32_t epoch) {
+        const SessionId id = decode_session_id(kSessionId);
+        EpochKeys keys;
+        keys.forward = derive_stream_keys(tls_, id, 1u, GM_MEDIA_DIRECTION_WIN_TO_APPLE, epoch, client_.digest,
+                                          server_.digest);
+        keys.reverse = derive_stream_keys(tls_, id, 1u, GM_MEDIA_DIRECTION_APPLE_TO_WIN, epoch, server_.digest,
+                                          client_.digest);
+        std::lock_guard lock(mutex_);
+        epochs_[epoch] = keys;
+    }
+
     void send(const char *host, uint16_t port_number, uint32_t kind, const std::vector<uint8_t> &payload,
-              const uint8_t *key) {
+              uint32_t epoch, const uint8_t *key) {
         gm_media_header header{};
         header.kind = kind;
         header.direction = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
         const SessionId id = decode_session_id(kSessionId);
         std::memcpy(header.session_id, id.data(), id.size());
         header.stream_id = 1u;
-        header.key_epoch = 1u;
+        header.key_epoch = epoch;
         header.sequence = reverse_sequence_++;
         const auto datagram = seal_datagram(header, gm_bytes{payload.data(), payload.size()}, key);
         (void)gm_runtime_udp_send_to(udp_, host, port_number, gm_bytes{datagram.data(), datagram.size()});
@@ -255,25 +273,32 @@ private:
                 continue;
             }
             const bool is_challenge = header.kind == GM_MEDIA_KIND_PATH_CHALLENGE;
-            if (!open_datagram(datagram, header, is_challenge ? forward_.path_key : forward_.media_key, payload)) {
+            EpochKeys keys;
+            {
+                std::lock_guard lock(mutex_);
+                keys = epochs_[header.key_epoch];
+            }
+            if (!open_datagram(datagram, header, is_challenge ? keys.forward.path_key : keys.forward.media_key,
+                               payload)) {
                 continue;
             }
             if (is_challenge) {
                 ++challenges;
                 if (answer_challenges) {
                     path_answered_ = true;
-                    send(host, source_port, GM_MEDIA_KIND_PATH_RESPONSE, payload, reverse_.path_key);
+                    send(host, source_port, GM_MEDIA_KIND_PATH_RESPONSE, payload, header.key_epoch,
+                         keys.reverse.path_key);
                 }
                 continue;
             }
             std::lock_guard lock(mutex_);
-            audio.push_back({header.sequence, header.media_timestamp, starts.size(), payload});
+            audio.push_back({header.sequence, header.media_timestamp, header.key_epoch, starts.size(), payload});
             ++packets;
             if (audio.size() % 100u == 0u) {
                 std::vector<uint8_t> feedback(GM_FEEDBACK_PAYLOAD_BYTES);
                 feedback[3] = 1u;
-                feedback[7] = 1u;
-                send(host, source_port, GM_MEDIA_KIND_FEEDBACK, feedback, reverse_.media_key);
+                feedback[7] = static_cast<uint8_t>(header.key_epoch);
+                send(host, source_port, GM_MEDIA_KIND_FEEDBACK, feedback, header.key_epoch, keys.reverse.media_key);
             }
         }
     }
@@ -285,8 +310,7 @@ private:
     gm_runtime_tls_session *tls_ = nullptr;
     gm_runtime_udp_socket *udp_ = nullptr;
     uint16_t udp_port_ = 0u;
-    gm_directional_keys forward_{};
-    gm_directional_keys reverse_{};
+    std::map<uint32_t, EpochKeys> epochs_;
     uint64_t reverse_sequence_ = 77u;
     std::atomic<bool> path_answered_{false};
     std::atomic<bool> closing_{false};
@@ -319,7 +343,8 @@ void check_audio(const TestServer &server) {
     for (size_t index = 0u; index < server.audio.size(); ++index) {
         const AudioPacket &packet = server.audio[index];
         const bool aligned = packet.timestamp % kFramesPerPacket == server.starts.front() % kFramesPerPacket;
-        const bool forward = index == 0u || (packet.sequence > server.audio[index - 1u].sequence &&
+        const bool forward = index == 0u || ((packet.sequence > server.audio[index - 1u].sequence ||
+                                              packet.epoch > server.audio[index - 1u].epoch) &&
                                              packet.timestamp > server.audio[index - 1u].timestamp);
         tone.render(packet.timestamp, expected);
         // Both supported hosts are little-endian, like the wire format.
@@ -406,6 +431,63 @@ void test_stall() {
     }
     check(start_index == server.starts.size(), "audio resumes after the restart");
     check_audio(server);
+}
+
+void test_rekey() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    StreamConfig config = make_config(server, server_identity, client);
+    config.path_refresh_interval = std::chrono::seconds(20);  // Leaves the challenge allowance to rekeys.
+    config.rekey_interval = milliseconds(800);
+    StreamSession session(config, log_line);
+    session.connect();
+    ToneSource tone;
+    const std::atomic<bool> stop{false};
+    session.run(tone, stop, milliseconds(3000));
+    server.finish();
+
+    const StreamStats stats = session.stats();
+    check(server.failure.empty() && server.closed_cleanly, "the session survives rekeys: " + server.failure);
+    check(stats.rekeys == 3u, "keys are replaced on schedule");
+    check(stats.restarts == 0u && server.starts.size() == 1u, "a rekey does not restart the stream");
+    check(server.audio.size() == stats.packets_sent, "no packet is lost across a rekey");
+    check(!server.audio.empty() && server.audio.back().epoch == 4u, "audio moves to the newest keys");
+    check(stats.feedback_received >= 4u, "feedback is accepted under the new keys");
+    for (size_t index = 1u; index < server.audio.size(); ++index) {
+        const AudioPacket &before = server.audio[index - 1u];
+        const AudioPacket &after = server.audio[index];
+        if (after.epoch != before.epoch) {
+            check(after.epoch == before.epoch + 1u && after.timestamp == before.timestamp + kFramesPerPacket,
+                  "the timeline is continuous where the keys change");
+        }
+    }
+    check_audio(server);
+}
+
+// The server agrees to new keys, but nothing answers under them.
+void test_rekey_failure() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    StreamConfig config = make_config(server, server_identity, client);
+    config.path_refresh_interval = std::chrono::seconds(20);
+    config.rekey_interval = milliseconds(500);
+    StreamSession session(config, log_line);
+    session.connect();
+    server.answer_challenges = false;
+    ToneSource tone;
+    const std::atomic<bool> stop{false};
+    bool failed = false;
+    try {
+        session.run(tone, stop, milliseconds(3000));
+    } catch (const std::exception &error) {
+        failed = std::string(error.what()).find("UDP path") != std::string::npos;
+    }
+    server.finish();
+    check(failed, "an unproven path under new keys stops the stream");
+    check(session.stats().rekeys == 0u && !server.audio.empty() && server.audio.back().epoch == 1u,
+          "audio never uses unproven keys");
 }
 
 void test_path_loss() {
@@ -522,12 +604,16 @@ int main(int argument_count, char **arguments) {
             test_stall();
         } else if (scenario == "path_loss") {
             test_path_loss();
+        } else if (scenario == "rekey") {
+            test_rekey();
+        } else if (scenario == "rekey_failure") {
+            test_rekey_failure();
         } else if (scenario == "reconnect") {
             test_reconnect();
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|reconnect|system\n";
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|rekey|rekey_failure|reconnect|system\n";
             return 2;
         }
     } catch (const std::exception &error) {

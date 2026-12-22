@@ -108,10 +108,12 @@ BOOL WINAPI on_console_event(DWORD event) {
 
 void print_usage() {
     std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> --phase3-test\n"
-                 "           [--source tone|system] [--seconds <1..1700>] [--udp-port <1..65535>]\n"
-                 "           [--playout-target-ms <15..120>] [--volume <0..100>] [--monitor]\n"
+                 "           [--source tone|system] [--seconds <1..86400>] [--udp-port <1..65535>]\n"
+                 "           [--playout-target-ms <15..120>] [--volume <0..100>] [--rekey-seconds <20..1680>]\n"
+                 "           [--monitor]\n"
                  "Without --seconds it runs until Ctrl+C and reconnects whenever the stream ends.\n"
                  "--volume scales the samples that are sent, in percent.\n"
+                 "--rekey-seconds replaces the media keys more often than every 28 minutes, for tests.\n"
                  "--monitor prints a line of statistics every second.\n"
                  "--playout-target-ms sets the receiver's buffer; larger rides out more network delay.\n"
                  "--source system sends what this PC is playing; the default is a 440 Hz tone.\n"
@@ -171,9 +173,11 @@ int main(int argument_count, char **arguments) {
                 }
                 system_audio = source == "system";
             } else if (argument == "--seconds" && remaining >= 1) {
-                duration = std::chrono::seconds(parse_number(arguments[++index], 1u, 1700u));
+                duration = std::chrono::seconds(parse_number(arguments[++index], 1u, 86'400u));
             } else if (argument == "--playout-target-ms" && remaining >= 1) {
                 config.playout_target_ms = static_cast<uint16_t>(parse_number(arguments[++index], 15u, 120u));
+            } else if (argument == "--rekey-seconds" && remaining >= 1) {
+                config.rekey_interval = std::chrono::seconds(parse_number(arguments[++index], 20u, 1680u));
             } else if (argument == "--udp-port" && remaining >= 1) {
                 config.udp_port = static_cast<uint16_t>(parse_number(arguments[++index], 1u, 65535u));
             } else {
@@ -240,17 +244,18 @@ int main(int argument_count, char **arguments) {
     }
     if (stats.packets_sent != 0u) {
         std::cout << "packets sent: " << stats.packets_sent << ", skipped as stale: " << stats.packets_skipped
-                  << ", failed sends: " << stats.send_failures << ", restarts: " << stats.restarts << '\n'
+                  << ", failed sends: " << stats.send_failures << ", restarts: " << stats.restarts
+                  << ", key changes: " << stats.rekeys << '\n'
                   << "path checks answered: " << stats.paths_validated
                   << ", feedback packets: " << stats.feedback_received << '\n'
                   << "latest packet: " << stats.max_late_us / 1000.0 << " ms late, " << stats.late_over_2ms
                   << " more than 2 ms late\n";
     }
     if (system) {
-        const CaptureStats stats = system->stats();
-        std::cout << "captured frames: " << stats.frames_captured << ", dropped: " << stats.frames_dropped
-                  << ", gaps: " << stats.gaps << ", silent packets: " << stats.silent_packets << ", drift corrections: "
-                  << stats.adjusted_packets << '\n';
+        const CaptureStats captured = system->stats();
+        std::cout << "captured frames: " << captured.frames_captured << ", dropped: " << captured.frames_dropped
+                  << ", gaps: " << captured.gaps << ", silent packets: " << captured.silent_packets << ", drift corrections: "
+                  << captured.adjusted_packets << '\n';
     }
     return exit_code;
 }

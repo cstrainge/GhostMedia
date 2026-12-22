@@ -42,7 +42,7 @@ if(GM_BUILD_TESTS)
     endforeach()
 
     # Separate CTest entries so the timed scenarios run in parallel.
-    foreach(scenario steady stall path_loss reconnect)
+    foreach(scenario steady stall path_loss rekey rekey_failure reconnect)
         add_test(NAME win_streaming_${scenario}
             COMMAND GhostMediaWinStreamingTests ${scenario})
         set_tests_properties(win_streaming_${scenario} PROPERTIES TIMEOUT 30)

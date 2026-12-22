@@ -19,8 +19,7 @@ private:
     double limit_ms_ = 0.0;
 };
 
-// Keeps a stream running: opens a new session whenever one fails or reaches its
-// epoch limit. Nothing from an old session is reused.
+// Keeps a stream running: opens a new session whenever one fails. Nothing from an old session is reused.
 class StreamSupervisor {
 public:
     StreamSupervisor(StreamConfig config, StreamSession::Log log);

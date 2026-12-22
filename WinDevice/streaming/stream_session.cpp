@@ -2,6 +2,10 @@
 
 #include "packet_pacer.h"
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include <algorithm>
 #include <condition_variable>
 #include <cstring>
@@ -31,7 +35,7 @@ constexpr uint32_t kMaxConsecutiveSendFailures = 200u;
 constexpr size_t kChallengeBytes = 12u;
 constexpr size_t kMaxChallengeAttempts = 3u;
 constexpr size_t kMaxChallengesPerMinute = 8u;
-constexpr auto kEpochLimit = std::chrono::minutes(29);
+constexpr auto kOldEpochGrace = milliseconds(GM_REKEY_GRACE_MS);
 
 struct Destroy {
     void operator()(gm_runtime_tcp_socket *value) const { gm_runtime_tcp_socket_destroy(value); }
@@ -84,6 +88,29 @@ struct StreamSession::Impl {
         Challenge value;
         Clock::time_point at;
     };
+
+    // One generation of media keys.
+    struct Epoch {
+        Epoch() {
+            replay.struct_size = sizeof(replay);
+            (void)gm_replay_window_init(&replay);
+        }
+        ~Epoch() {
+            SecureZeroMemory(&forward, sizeof(forward));
+            SecureZeroMemory(&reverse, sizeof(reverse));
+        }
+        Epoch(const Epoch &) = delete;
+        Epoch &operator=(const Epoch &) = delete;
+
+        uint32_t id = 0u;
+        gm_directional_keys forward{};
+        gm_directional_keys reverse{};
+        // Belongs to the control thread until a segment starts, then to that segment's
+        // sender thread until it is joined.
+        uint64_t next_sequence = 0u;
+        gm_replay_window replay{}; // Receiver thread only.
+    };
+    using EpochPtr = std::shared_ptr<Epoch>;
     enum class SegmentEnd { stopped, discontinuity, path_lost, send_failed };
 
     Impl(StreamConfig stream_config, Log stream_log)
@@ -161,19 +188,87 @@ struct StreamSession::Impl {
         throw std::runtime_error("too many events before the response to " + type);
     }
 
-    // Outgoing media: next_sequence belongs to the control thread until a segment
-    // starts, then to that segment's sender thread until it is joined.
+    // Media keys.
 
-    gm_status send_media(uint32_t kind, uint64_t timestamp, gm_bytes payload, const uint8_t *key) {
+    EpochPtr make_epoch(uint32_t id) {
+        const auto created = std::make_shared<Epoch>();
+        created->id = id;
+        created->forward = derive_stream_keys(tls.get(), session_id, stream_id, GM_MEDIA_DIRECTION_WIN_TO_APPLE, id,
+                                            client_digest, config.server_digest);
+        created->reverse = derive_stream_keys(tls.get(), session_id, stream_id, GM_MEDIA_DIRECTION_APPLE_TO_WIN, id,
+                                            config.server_digest, client_digest);
+        // The sequence must never wrap, so redraw the rare values near the top.
+        do {
+            require_runtime(gm_runtime_random_bytes(gm_mut_bytes{
+                                reinterpret_cast<uint8_t *>(&created->next_sequence), sizeof(created->next_sequence)}),
+                            "initial sequence");
+        } while (created->next_sequence > UINT64_MAX - UINT32_MAX);
+        return created;
+    }
+
+    // Agrees new keys with the server. The sender thread then proves the UDP path
+    // under them and switches; see adopt_next_epoch().
+    void begin_rekey() {
+        uint32_t id = 0u;
+        {
+            std::lock_guard lock(path_mutex);
+            if (next_epoch) {
+                return; // Still switching to the last one.
+            }
+            id = epoch->id + 1u;
+        }
+        const auto agreed = request("stream.rekey", "\"stream_id\":" + std::to_string(stream_id) +
+                                                        ",\"key_epoch\":" + std::to_string(id));
+        if (std::strcmp(agreed.state, "rekeying") != 0 || agreed.key_epoch != id) {
+            throw std::runtime_error("server did not accept new media keys");
+        }
+        const EpochPtr created = make_epoch(id);
+        epoch_started = Clock::now();
+        std::lock_guard lock(path_mutex);
+        next_epoch = created;
+        next_epoch_valid = false;
+        outstanding.clear();
+        refresh_started = epoch_started;
+        refresh_attempts = 0u;
+    }
+
+    // Returns the epoch to send with, moving to new keys once the path accepts them.
+    EpochPtr adopt_next_epoch() {
+        std::lock_guard lock(path_mutex);
+        if (next_epoch && next_epoch_valid) {
+            old_epoch = std::exchange(epoch, std::exchange(next_epoch, nullptr));
+            old_epoch_expires = Clock::now() + kOldEpochGrace;
+            ++rekeys;
+        }
+        return epoch;
+    }
+
+    EpochPtr find_epoch(uint32_t id) {
+        std::lock_guard lock(path_mutex);
+        if (old_epoch && Clock::now() >= old_epoch_expires) {
+            old_epoch.reset();
+        }
+        for (const EpochPtr &known : {epoch, next_epoch, old_epoch}) {
+            if (known && known->id == id) {
+                return known;
+            }
+        }
+        return nullptr;
+    }
+
+    // Outgoing media.
+
+    gm_status send_media(Epoch &keys, uint32_t kind, uint64_t timestamp, gm_bytes payload) {
         gm_media_header header{};
         header.kind = kind;
         header.direction = GM_MEDIA_DIRECTION_WIN_TO_APPLE;
         std::memcpy(header.session_id, session_id.data(), session_id.size());
         header.stream_id = stream_id;
-        header.key_epoch = key_epoch;
-        header.sequence = next_sequence++;
+        header.key_epoch = keys.id;
+        header.sequence = keys.next_sequence++;
         header.media_timestamp = timestamp;
-        const std::vector<uint8_t> datagram = seal_datagram(header, payload, key);
+        const std::vector<uint8_t> datagram = seal_datagram(
+            header, payload, kind == GM_MEDIA_KIND_AUDIO ? keys.forward.media_key : keys.forward.path_key);
         return gm_runtime_udp_send_to(udp.get(), config.host.c_str(), server_udp_port,
                                       gm_bytes{datagram.data(), datagram.size()});
     }
@@ -182,8 +277,10 @@ struct StreamSession::Impl {
         const auto now = Clock::now();
         Challenge value{};
         require_runtime(gm_runtime_random_bytes(gm_mut_bytes{value.data(), value.size()}), "path randomness");
+        EpochPtr keys;
         {
             std::lock_guard lock(path_mutex);
+            keys = next_epoch ? next_epoch : epoch;
             while (!recent_challenges.empty() && now - recent_challenges.front() >= std::chrono::minutes(1)) {
                 recent_challenges.pop_front();
             }
@@ -194,8 +291,7 @@ struct StreamSession::Impl {
             outstanding.push_back({value, now});
         }
         // A lost challenge looks the same as a failed send; the retry covers both.
-        (void)send_media(GM_MEDIA_KIND_PATH_CHALLENGE, 0u, gm_bytes{value.data(), value.size()},
-                         forward_keys.path_key);
+        (void)send_media(*keys, GM_MEDIA_KIND_PATH_CHALLENGE, 0u, gm_bytes{value.data(), value.size()});
     }
 
     // Drives one validation round without blocking. Returns false once it has failed.
@@ -238,9 +334,6 @@ struct StreamSession::Impl {
     void receive_loop() {
         std::array<uint8_t, GM_MEDIA_MAX_DATAGRAM_BYTES> buffer{};
         std::vector<uint8_t> payload;
-        gm_replay_window replay{};
-        replay.struct_size = sizeof(replay);
-        (void)gm_replay_window_init(&replay);
         while (!closing) {
             size_t size = 0u;
             char host[64]{};
@@ -263,7 +356,6 @@ struct StreamSession::Impl {
             header.struct_size = sizeof(header);
             if (gm_media_decode_header(datagram, &header) != GM_OK ||
                 header.direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN || header.stream_id != stream_id ||
-                header.key_epoch != key_epoch ||
                 std::memcmp(header.session_id, session_id.data(), session_id.size()) != 0) {
                 continue;
             }
@@ -271,24 +363,29 @@ struct StreamSession::Impl {
             if (!is_path && header.kind != GM_MEDIA_KIND_FEEDBACK) {
                 continue;
             }
+            const EpochPtr keys = find_epoch(header.key_epoch);
             uint32_t replay_result = 0u;
-            if (!open_datagram(datagram, header, is_path ? reverse_keys.path_key : reverse_keys.media_key,
+            if (!keys ||
+                !open_datagram(datagram, header, is_path ? keys->reverse.path_key : keys->reverse.media_key,
                                payload) ||
-                gm_replay_window_accept(&replay, header.sequence, &replay_result) != GM_OK ||
+                gm_replay_window_accept(&keys->replay, header.sequence, &replay_result) != GM_OK ||
                 replay_result != GM_REPLAY_ACCEPTED) {
                 continue;
             }
             if (is_path) {
-                accept_path_response(payload);
+                accept_path_response(payload, *keys);
             } else {
-                accept_feedback(payload);
+                accept_feedback(payload, *keys);
             }
         }
     }
 
-    void accept_path_response(const std::vector<uint8_t> &payload) {
+    void accept_path_response(const std::vector<uint8_t> &payload, const Epoch &keys) {
         const auto now = Clock::now();
         std::lock_guard lock(path_mutex);
+        if (&keys != (next_epoch ? next_epoch : epoch).get()) {
+            return; // Only the newest keys can validate the path.
+        }
         std::erase_if(outstanding, [&](const SentChallenge &sent) {
             return now - sent.at >= config.path_deadline;
         });
@@ -301,14 +398,15 @@ struct StreamSession::Impl {
         outstanding.erase(match);
         last_validated = now;
         refresh_started.reset();
+        next_epoch_valid = next_epoch != nullptr;
         ++paths_validated;
         path_changed.notify_all();
     }
 
-    void accept_feedback(const std::vector<uint8_t> &payload) {
+    void accept_feedback(const std::vector<uint8_t> &payload, const Epoch &keys) {
         // Telemetry only: it must never change what is sent (docs/04 section 3).
         if (payload.size() != GM_FEEDBACK_PAYLOAD_BYTES || read_u32_be(payload.data()) != stream_id ||
-            read_u32_be(payload.data() + 4u) != key_epoch) {
+            read_u32_be(payload.data() + 4u) != keys.id) {
             return;
         }
         ++feedback_received;
@@ -364,8 +462,9 @@ struct StreamSession::Impl {
             if (!poll_path_refresh(now)) {
                 return SegmentEnd::path_lost;
             }
-            if (send_media(GM_MEDIA_KIND_AUDIO, next_timestamp, gm_bytes{payload.data(), payload.size()},
-                           forward_keys.media_key) == GM_OK) {
+            const EpochPtr keys = adopt_next_epoch();
+            if (send_media(*keys, GM_MEDIA_KIND_AUDIO, next_timestamp,
+                           gm_bytes{payload.data(), payload.size()}) == GM_OK) {
                 ++packets_sent;
                 consecutive_failures = 0u;
             } else {
@@ -391,7 +490,7 @@ struct StreamSession::Impl {
 
     // Runs one start..stop transaction while keeping the control session alive.
     SegmentEnd run_segment(AudioSource &source, const std::atomic<bool> &stop,
-                           Clock::time_point run_deadline) {
+                           std::optional<Clock::time_point> run_deadline) {
         const std::string stream = "\"stream_id\":" + std::to_string(stream_id);
         if (std::strcmp(request("stream.start", stream + ",\"first_media_timestamp\":\"" +
                                                     std::to_string(next_timestamp) + "\"").state,
@@ -439,11 +538,14 @@ struct StreamSession::Impl {
                     }
                 }
                 const auto now = Clock::now();
-                if (stop || now >= run_deadline) {
+                if (stop || (run_deadline && now >= *run_deadline)) {
                     abort = true;
                     continue;
                 }
                 warn_if_feedback_missing(started);
+                if (now - epoch_started >= config.rekey_interval) {
+                    begin_rekey();
+                }
                 if (now >= next_ping) {
                     const std::string token = "ping-" + std::to_string(last_request_id + 1u);
                     if (token != request("ping", "\"token\":\"" + token + "\"").token) {
@@ -481,16 +583,18 @@ struct StreamSession::Impl {
 
     SessionId session_id{};
     uint32_t stream_id = 0u;
-    uint32_t key_epoch = 0u;
     uint16_t server_udp_port = 0u;
-    gm_directional_keys forward_keys{};
-    gm_directional_keys reverse_keys{};
-    Clock::time_point epoch_started{};
-    uint64_t next_sequence = 0u;
+    SpkiDigest client_digest{};
+    Clock::time_point epoch_started{}; // Control thread only.
     uint64_t next_timestamp = GM_AUDIO_SAMPLE_RATE_HZ;
     bool feedback_missing = false;
 
-    std::mutex path_mutex;
+    std::mutex path_mutex; // Guards everything down to last_validated.
+    EpochPtr epoch;
+    EpochPtr next_epoch; // Agreed with the server, but not yet used for audio.
+    EpochPtr old_epoch;  // Still accepted from the server for a short time.
+    Clock::time_point old_epoch_expires{};
+    bool next_epoch_valid = false;
     std::condition_variable path_changed;
     std::vector<SentChallenge> outstanding;
     std::deque<Clock::time_point> recent_challenges;
@@ -503,6 +607,7 @@ struct StreamSession::Impl {
     std::atomic<uint64_t> packets_skipped{0u};
     std::atomic<uint64_t> send_failures{0u};
     std::atomic<uint64_t> restarts{0u};
+    std::atomic<uint64_t> rekeys{0u};
     std::atomic<uint64_t> feedback_received{0u};
     std::atomic<uint64_t> late_over_2ms{0u};
     std::atomic<uint32_t> max_late_us{0u};
@@ -566,23 +671,12 @@ void StreamSession::connect() {
         throw std::runtime_error("server did not open the stream");
     }
     self.stream_id = opened.stream_id;
-    self.key_epoch = opened.key_epoch;
 
-    SpkiDigest client_digest{};
     require_runtime(gm_runtime_identity_spki_sha256(
-                        self.config.identity, gm_mut_bytes{client_digest.data(), client_digest.size()}),
+                        self.config.identity, gm_mut_bytes{self.client_digest.data(), self.client_digest.size()}),
                     "client identity");
-    self.forward_keys = derive_stream_keys(tls, self.session_id, self.stream_id, GM_MEDIA_DIRECTION_WIN_TO_APPLE,
-                                           self.key_epoch, client_digest, self.config.server_digest);
-    self.reverse_keys = derive_stream_keys(tls, self.session_id, self.stream_id, GM_MEDIA_DIRECTION_APPLE_TO_WIN,
-                                           self.key_epoch, self.config.server_digest, client_digest);
+    self.epoch = self.make_epoch(opened.key_epoch);
     self.epoch_started = Clock::now();
-    // The sequence must never wrap, so redraw the rare values near the top.
-    do {
-        require_runtime(gm_runtime_random_bytes(gm_mut_bytes{
-                            reinterpret_cast<uint8_t *>(&self.next_sequence), sizeof(self.next_sequence)}),
-                        "initial sequence");
-    } while (self.next_sequence > UINT64_MAX - UINT32_MAX);
 
     self.receiver = std::thread([&self] { self.receive_loop(); });
     self.refresh_started = Clock::now();
@@ -592,9 +686,9 @@ void StreamSession::connect() {
 
 void StreamSession::run(AudioSource &source, const std::atomic<bool> &stop, milliseconds max_duration) {
     Impl &self = *impl_;
-    auto deadline = self.epoch_started + kEpochLimit;
+    std::optional<Clock::time_point> deadline;
     if (max_duration.count() > 0) {
-        deadline = std::min(deadline, Clock::now() + max_duration);
+        deadline = Clock::now() + max_duration;
     }
     Impl::SegmentEnd end = Impl::SegmentEnd::discontinuity;
     while (end == Impl::SegmentEnd::discontinuity) {
@@ -620,6 +714,7 @@ StreamStats StreamSession::stats() const {
     stats.packets_skipped = self.packets_skipped;
     stats.send_failures = self.send_failures;
     stats.restarts = self.restarts;
+    stats.rekeys = self.rekeys;
     stats.paths_validated = self.paths_validated;
     stats.feedback_received = self.feedback_received;
     stats.late_over_2ms = self.late_over_2ms;

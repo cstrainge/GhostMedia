@@ -21,6 +21,7 @@ void add(StreamStats &total, const StreamStats &session) {
     total.packets_skipped += session.packets_skipped;
     total.send_failures += session.send_failures;
     total.restarts += session.restarts;
+    total.rekeys += session.rekeys;
     total.paths_validated += session.paths_validated;
     total.feedback_received += session.feedback_received;
     total.late_over_2ms += session.late_over_2ms;
@@ -83,13 +84,6 @@ void StreamSupervisor::run(AudioSource &source, const std::atomic<bool> &stop) {
         }
         if (stop) {
             break;
-        }
-        if (problem.empty()) {
-            // The session reached its epoch limit, so replace it at once.
-            log_("renewing the session");
-            backoff.reset();
-            last_problem.clear();
-            continue;
         }
         if (sessions() != sessions_before) {
             last_problem.clear(); // It had connected, so this is a new failure.

@@ -28,6 +28,8 @@ struct StreamConfig {
     std::chrono::milliseconds path_deadline{5'000};
     std::chrono::milliseconds ping_interval{2'000};
     std::chrono::milliseconds feedback_warning{3'000};
+    // Keys must be replaced within 30 minutes; this leaves room to finish in time.
+    std::chrono::milliseconds rekey_interval{std::chrono::minutes(28)};
 };
 
 struct StreamStats {
@@ -35,14 +37,15 @@ struct StreamStats {
     uint64_t packets_skipped = 0u;  // Dropped as stale; the timeline still advances.
     uint64_t send_failures = 0u;
     uint64_t restarts = 0u;  // stop/start transactions after 120 ms of drops.
+    uint64_t rekeys = 0u;
     uint64_t paths_validated = 0u;
     uint64_t feedback_received = 0u;
     uint64_t late_over_2ms = 0u;
     uint32_t max_late_us = 0u;
 };
 
-// One secured connection carrying one 48 kHz stereo PCM stream. Rekey is not
-// implemented, so a stream ends itself before the 30-minute epoch limit.
+// One secured connection carrying one 48 kHz stereo PCM stream. It replaces its media
+// keys regularly without interrupting the audio.
 class StreamSession {
 public:
     using Log = std::function<void(const std::string &)>;
@@ -55,8 +58,8 @@ public:
     // Establishes TLS and control, opens the stream, and validates the UDP path.
     void connect();
 
-    // Streams until stop is set or max_duration passes (zero: no limit beyond
-    // the epoch limit), then closes the session. Throws if the stream fails.
+    // Streams until stop is set or max_duration passes (zero: no limit), then
+    // closes the session. Throws if the stream fails.
     void run(AudioSource &source, const std::atomic<bool> &stop,
              std::chrono::milliseconds max_duration = {});
 

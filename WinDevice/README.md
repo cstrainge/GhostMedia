@@ -80,12 +80,13 @@ continuous stream; the Phase 3 harness stops after 8 packets.
 ```
 
 `--source system` captures the default output device through WASAPI loopback and
-follows changes of default device. This is an interim source until the virtual
-driver exists, so the PC's own output keeps playing. `--source tone` (the
+follows changes of default device. Choose **Speakers (GhostMedia)** as the Windows
+output to hear sound only on the Mac; any other output keeps playing too. `--source tone` (the
 default) sends a 440 Hz tone. Press Ctrl+C to stop.
 
-Rekey is not implemented, so a run ends itself after 29 minutes. The client uses
-the public Phase 3 test identities; use it only on a private network.
+The client replaces its media keys every 28 minutes without interrupting the audio;
+`--rekey-seconds` shortens that for tests. Without `--seconds` it runs until stopped
+and reconnects by itself whenever the stream ends. It uses the public Phase 3 test identities; use it only on a private network.
 
 CTest covers streaming and the capture queue. To check capture on the real output
 device, run `GhostMediaWinCaptureTests device`, which plays a near-silent tone.
