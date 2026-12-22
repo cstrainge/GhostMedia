@@ -38,19 +38,21 @@
       <ComponentGroupRef Id="Program" />
       <ComponentGroupRef Id="Driver" />
       <ComponentGroupRef Id="Licenses" />
+      <Component Id="Shortcuts" Directory="MenuFolder" Guid="5B7F7A44-2B0E-4C39-8E4B-0E5E9A6B1F02">
+        <Shortcut Id="AppShortcut" Name="GhostMedia" Target="[#App]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <Shortcut Id="PairShortcut" Name="Pair GhostMedia with a server" Target="[#Pair]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <RemoveFolder Id="RemoveMenu" On="uninstall" />
+        <!-- Windows Installer's rules ask for a per-user key with shortcuts. -->
+        <RegistryValue Root="HKCU" Key="Software\GhostMedia" Name="Shortcuts" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </Feature>
 
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
       <Component>
-        <File Id="App" Source="$(Stage)\GhostMedia.exe" KeyPath="yes">
-          <Shortcut Id="AppShortcut" Name="GhostMedia" Directory="MenuFolder" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
-        </File>
-        <RemoveFolder Id="RemoveMenu" Directory="MenuFolder" On="uninstall" />
+        <File Id="App" Source="$(Stage)\GhostMedia.exe" KeyPath="yes" />
       </Component>
       <Component>
-        <File Source="$(Stage)\GhostMediaPair.exe" KeyPath="yes">
-          <Shortcut Id="PairShortcut" Name="Pair GhostMedia with a server" Directory="MenuFolder" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
-        </File>
+        <File Id="Pair" Source="$(Stage)\GhostMediaPair.exe" KeyPath="yes" />
       </Component>
       <Component><File Id="Setup" Source="$(Stage)\GhostMediaSetup.exe" /></Component>
       <Component><File Source="$(Stage)\libcrypto-3-x64.dll" /></Component>
