@@ -9,19 +9,25 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
     private let capture: any MicrophoneCapture
     private let queue = DispatchQueue(label: "GhostMedia.LiveMicrophone", qos: .userInitiated)
     private let lock = NSLock()
-    /// Time for the output to fade before the device closes, and for macOS to settle after.
+    /// Time for the output to fade before the device closes, and for macOS to settle after
+    /// it opens or closes.
     private static let fadeSeconds = 0.03
     private static let settleSeconds = 0.15
-    private var closings = 0  // Confined to queue.
+    /// Opening takes about 0.8 s, and was seen to disturb the speakers from about 0.37 s.
+    private static let openingLeadSeconds = 0.25
+    // Confined to queue.
+    private var isOpen = false
+    private var deviceChanges = 0
 
     // Guarded by lock.
     private var permitted = false
+    private var grants = 0
     private var muted = false
     private var session: UInt64 = 0
     private var firstTimestamp: UInt64?  // Nil while not running.
     private var packetizer = MicrophonePacketizer(firstTimestamp: 0)
     private var onChange: @Sendable () -> Void = {}
-    private var onClosing: @Sendable (Bool) -> Void = { _ in }
+    private var onDeviceChange: @Sendable (Bool) -> Void = { _ in }
 
     public init(capture: any MicrophoneCapture = AppleMicrophoneCapture()) { self.capture = capture }
 
@@ -31,19 +37,24 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
         }
     }
     public var isPermitted: Bool { lock.withLock { permitted } }
+    public var grantCount: Int { lock.withLock { grants } }
     public var isRunning: Bool { lock.withLock { firstTimestamp != nil } }
 
     /// `body` runs on whichever thread made the change.
     public func observe(_ body: @escaping @Sendable () -> Void) { lock.withLock { onChange = body } }
 
-    /// `body(true)` runs shortly before the device closes, and `body(false)` once macOS has
-    /// settled. Closing it makes macOS restart this Mac's speakers several times.
-    public func observeClosing(_ body: @escaping @Sendable (Bool) -> Void) {
-        lock.withLock { onClosing = body }
+    /// `body(true)` runs shortly before opening or closing the device disturbs this Mac's
+    /// speakers, and `body(false)` once macOS has settled. macOS stops and starts the speaker
+    /// hardware each time, sometimes twice in quick succession, which sounds like static.
+    public func observeDeviceChange(_ body: @escaping @Sendable (Bool) -> Void) {
+        lock.withLock { onDeviceChange = body }
     }
 
     public func setPermitted(_ isPermitted: Bool) {
-        lock.withLock { permitted = isPermitted }
+        lock.withLock {
+            if isPermitted, !permitted { grants += 1 }
+            permitted = isPermitted
+        }
         if isPermitted { notify() } else { stop() }
     }
 
@@ -67,9 +78,12 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
         guard isNew else { return first }
         do {
             try queue.sync {
+                let opening = isOpen ? nil : beginOpening()
+                defer { opening.map(endOpening) }
                 try capture.start { [weak self] samples, lost in
                     self?.receive(samples, lost: lost, session: current, deliver: deliver)
                 }
+                isOpen = true
             }
         } catch {
             endSession(current)
@@ -93,14 +107,34 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
     }
 
     private func close() {
-        let onClosing = lock.withLock { self.onClosing }
-        closings += 1
-        let closing = closings
-        onClosing(true)
+        guard isOpen else { return }
+        isOpen = false
+        let onDeviceChange = lock.withLock { self.onDeviceChange }
+        onDeviceChange(true)
         Thread.sleep(forTimeInterval: Self.fadeSeconds)
         capture.stop()
+        settle()
+    }
+
+    private func beginOpening() -> DispatchWorkItem {
+        let onDeviceChange = lock.withLock { self.onDeviceChange }
+        let fade = DispatchWorkItem { onDeviceChange(true) }
+        DispatchQueue.global(qos: .userInitiated)
+            .asyncAfter(deadline: .now() + Self.openingLeadSeconds, execute: fade)
+        return fade
+    }
+
+    private func endOpening(_ fade: DispatchWorkItem) {
+        fade.cancel()
+        settle()
+    }
+
+    private func settle() {
+        let onDeviceChange = lock.withLock { self.onDeviceChange }
+        deviceChanges += 1
+        let change = deviceChanges
         queue.asyncAfter(deadline: .now() + Self.settleSeconds) { [self] in
-            if closings == closing { onClosing(false) }
+            if deviceChanges == change { onDeviceChange(false) }
         }
     }
 

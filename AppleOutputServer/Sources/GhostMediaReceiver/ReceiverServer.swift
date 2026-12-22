@@ -143,6 +143,7 @@ public final class ReceiverServer: @unchecked Sendable {
         var microphonePathEpoch: UInt32?
         var microphoneRekeyedEpoch: UInt32?
         var isMicrophoneStarted = false
+        var microphoneNotices: MicrophoneNotices?  // Nil until the client negotiates it.
 
         defer {
             microphone?.stop()
@@ -174,15 +175,25 @@ public final class ReceiverServer: @unchecked Sendable {
                (try? control.markPathValidated(streamID: microphoneID, keyEpoch: epoch)) != nil {
                 microphonePathEpoch = epoch
             }
-            if isMicrophoneStarted, let microphone, !microphone.isRunning {
-                // Capture ended on this side. The client pings every two seconds, so it
-                // hears of this soon; no audio has been sent meanwhile.
-                isMicrophoneStarted = false
-                worker?.send(.stopMicrophone)
-                try send(tls, [
-                    "v": 1, "type": "event.stream.stopped", "stream_id": Int(microphoneID),
-                    "reason": microphone.isPermitted ? "capture_ended" : "permission_withdrawn",
-                ])
+            // The client pings every two seconds, so it hears of a change here soon. No audio
+            // is sent after capture ends.
+            if let microphone, let notices = microphoneNotices?.next(
+                isStarted: isMicrophoneStarted, isRunning: microphone.isRunning,
+                isPermitted: microphone.isPermitted, grantCount: microphone.grantCount
+            ) {
+                for notice in notices {
+                    switch notice {
+                    case .stopped(let reason):
+                        isMicrophoneStarted = false
+                        worker?.send(.stopMicrophone)
+                        try send(tls, [
+                            "v": 1, "type": "event.stream.stopped",
+                            "stream_id": Int(microphoneID), "reason": reason,
+                        ])
+                    case .permitted:
+                        try send(tls, ["v": 1, "type": "event.microphone.permitted"])
+                    }
+                }
             }
             // Read for every request, so a change applies to the next open or start.
             try control.setMicrophonePermitted(microphone?.isPermitted ?? false)
@@ -279,6 +290,9 @@ public final class ReceiverServer: @unchecked Sendable {
                     if cancelled { created.requestExit() }
                 }
                 created.start()
+                if action.microphoneCapability, let microphone {
+                    microphoneNotices = MicrophoneNotices(grantCount: microphone.grantCount)
+                }
                 onEvent(.identified(
                     clientName: configuration.clientLabel ?? message.clientName ?? ""
                 ))

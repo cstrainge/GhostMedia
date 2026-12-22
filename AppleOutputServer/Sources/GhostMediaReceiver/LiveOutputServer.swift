@@ -30,16 +30,23 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         self.configuration = configuration
         output = try AppleAudioOutput()
         sink = PausableSink(output)
-        microphone?.observe { [weak self] in self?.publish() }
         let log = Logger(subsystem: "com.ghostmedia.output-server", category: "audio")
-        microphone?.observeClosing { [output] isClosing in
-            output.setQuiet(isClosing)
+        // Opening and closing the microphone disturbs the speakers, so record how much.
+        let logTotals = { @Sendable [output] (moment: String) in
             let totals = output.statistics
             log.notice("""
-                microphone \(isClosing ? "closing" : "closed", privacy: .public); totals: \
+                microphone \(moment, privacy: .public); totals: \
                 \(totals.deviceRestarts) speaker restarts, \(totals.underflowEvents) underflows, \
                 \(totals.overflowFrames) dropped frames
                 """)
+        }
+        microphone?.observe { [weak self] in
+            self?.publish()
+            logTotals("changed, live: \(self?.microphone?.isRunning ?? false)")
+        }
+        microphone?.observeDeviceChange { [output] isChanging in
+            output.setQuiet(isChanging)
+            logTotals(isChanging ? "device changing" : "device settled")
         }
     }
 
