@@ -5,6 +5,11 @@ public struct MicrophonePacket: Equatable, Sendable {
     public let timestamp: UInt64
     /// 240 mono frames of signed 16-bit little-endian PCM.
     public let payload: Data
+
+    public init(timestamp: UInt64, payload: Data) {
+        self.timestamp = timestamp
+        self.payload = payload
+    }
 }
 
 /// Cuts captured 48 kHz mono audio into 5 ms packets on a timeline that never goes back.

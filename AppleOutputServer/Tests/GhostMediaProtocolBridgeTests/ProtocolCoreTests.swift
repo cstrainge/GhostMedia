@@ -306,3 +306,26 @@ func audioProfilesAreValidatedByTheSharedCore() throws {
         try ProtocolCore.validateAudioProfile(stalePacketDuration)
     }
 }
+
+@Test
+func microphoneNeedsAnOfferAndPermission() throws {
+    let open = #"{"v":1,"id":3,"type":"stream.open","kind":"audio","direction":"apple_to_win","profile":{"codec":"pcm_s16le","sample_rate_hz":48000,"channels":1,"channel_layout":"mono","frames_per_packet":240}}"#
+    var session = try ControlSession(configuration: ControlSessionConfiguration(
+        serverID: "01234567-89ab-cdef-0123-456789abcdef",
+        bootID: "11111111-2222-3333-4444-555555555555",
+        sessionID: "00112233445566778899aabbccddeeff",
+        appleUDPPort: 51_838, microphoneSupported: true
+    ))
+    let hello = try session.ingest(Data(#"{"v":1,"id":1,"type":"session.hello","role":"win-client","client_name":"PC","versions":[1],"udp_port":49152,"microphone":true}"#.utf8), nowNanoseconds: 1)
+    #expect(hello.microphoneCapability && !hello.isMicrophone)
+    _ = try session.ingest(Data(#"{"v":1,"id":2,"type":"transport.bind","session_id":"00112233445566778899aabbccddeeff","udp_port":49152}"#.utf8), nowNanoseconds: 2)
+    #expect(throws: ProtocolCoreError.callFailed(
+        operation: "gm_control_session_ingest", status: "GM_UNAUTHORIZED"
+    )) { try session.ingest(Data(open.utf8), nowNanoseconds: 3) }
+    try session.setMicrophonePermitted(true)
+    let action = try session.ingest(
+        Data(open.replacingOccurrences(of: "\"id\":3", with: "\"id\":4").utf8), nowNanoseconds: 4
+    )
+    #expect(action.kind == .streamOpenResult && action.isMicrophone && action.streamID == 1)
+    #expect(try ProtocolCore.parseControlMessage(open).profile?.channelLayout == .mono)
+}

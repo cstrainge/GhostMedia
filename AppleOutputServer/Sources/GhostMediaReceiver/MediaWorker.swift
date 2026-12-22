@@ -10,6 +10,7 @@ public struct ReceiverMetrics: Equatable, Sendable {
     public internal(set) var challengesAnswered: UInt64 = 0
     public internal(set) var feedbackSent: UInt64 = 0
     public internal(set) var outputUnderflows: UInt64 = 0
+    public internal(set) var microphonePacketsSent: UInt64 = 0
     public internal(set) var playout: PlayoutMetrics?
 }
 
@@ -30,6 +31,22 @@ struct MediaEpoch {
         replay = try ReplayWindow()
         // Random, but far enough from the top that it can never wrap.
         nextSequence = UInt64.random(in: 0...(UInt64.max >> 1))
+    }
+}
+
+/// One stream's identity and live key epochs, oldest first.
+private struct MediaStream {
+    let id: UInt32
+    let audioDirection: MediaDirection
+    var epochs: [MediaEpoch]
+
+    mutating func rekey(to epoch: MediaEpoch, oldEpochsExpireAt expiry: UInt64) {
+        for index in epochs.indices { epochs[index].expiresAt = expiry }
+        epochs.append(epoch)
+    }
+
+    mutating func expire(now: UInt64) {
+        epochs.removeAll { $0.expiresAt.map { $0 <= now } ?? false }
     }
 }
 
@@ -66,18 +83,29 @@ final class MediaWorker: @unchecked Sendable {
         case start(firstMediaTimestamp: UInt64)
         case stop
         case close
+        case openMicrophone(streamID: UInt32, epoch: MediaEpoch)
+        case rekeyMicrophone(MediaEpoch)
+        case startMicrophone
+        case stopMicrophone
+        case closeMicrophone
     }
 
     /// Also the longest gap between playout top-ups.
     static let pollMilliseconds: UInt32 = 2
     private static let feedbackInterval: UInt64 = 500_000_000
     private static let rekeyGrace: UInt64 = 5_000_000_000
+    /// How long one authenticated challenge lets us send microphone audio.
+    static let pathAuthorization: UInt64 = 30_000_000_000
+    /// 50 ms. Older microphone audio is dropped rather than sent late.
+    private static let microphoneQueueLimit = 10
 
     private let socket: UDPSocket
     private let sink: any PlayoutSink
     private let peerHost: String
     private let peerPort: UInt16
     private let sessionID: [UInt8]
+    private let onMicrophoneExpired: @Sendable () -> Void
+    private let clock: @Sendable () -> UInt64
     private let finished = DispatchSemaphore(value: 0)
 
     private let lock = NSLock()
@@ -85,13 +113,17 @@ final class MediaWorker: @unchecked Sendable {
     private var commands: [Command] = []
     private var isExiting = false
     private var answeredEpoch: UInt32?
+    private var answeredMicrophoneEpoch: UInt32?
+    private var microphoneQueue: [MicrophonePacket] = []
     private var published = ReceiverMetrics()
     private var failure: String?
 
     // Confined to the worker thread.
     private var engine: PlayoutEngine?
-    private var streamID: UInt32 = 0
-    private var epochs: [MediaEpoch] = []
+    private var speakers: MediaStream?
+    private var microphone: MediaStream?
+    private var isMicrophoneStarted = false
+    private var microphoneAuthorizedUntil: UInt64 = 0
     private var firstTimestamp: UInt64?
     private var budget = TokenBucket(ratePerSecond: 300, burst: 600)
     private var metrics = ReceiverMetrics()
@@ -101,13 +133,17 @@ final class MediaWorker: @unchecked Sendable {
 
     init(
         socket: UDPSocket, sink: any PlayoutSink,
-        peerHost: String, peerPort: UInt16, sessionID: [UInt8]
+        peerHost: String, peerPort: UInt16, sessionID: [UInt8],
+        onMicrophoneExpired: @escaping @Sendable () -> Void = {},
+        clock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
         self.socket = socket
         self.sink = sink
         self.peerHost = peerHost
         self.peerPort = peerPort
         self.sessionID = sessionID
+        self.onMicrophoneExpired = onMicrophoneExpired
+        self.clock = clock
     }
 
     func start() {
@@ -135,6 +171,17 @@ final class MediaWorker: @unchecked Sendable {
 
     /// The newest epoch whose path challenge was answered.
     var answeredPathEpoch: UInt32? { lock.withLock { answeredEpoch } }
+    var answeredMicrophonePathEpoch: UInt32? { lock.withLock { answeredMicrophoneEpoch } }
+
+    /// Queues captured audio from any thread. It is sent only while the stream is started
+    /// and its path is authorized.
+    func sendMicrophone(_ packet: MicrophonePacket) {
+        lock.withLock {
+            if microphoneQueue.count == Self.microphoneQueueLimit { microphoneQueue.removeFirst() }
+            microphoneQueue.append(packet)
+        }
+    }
+
     var latestMetrics: ReceiverMetrics { lock.withLock { published } }
     var failureDescription: String? { lock.withLock { failure } }
 
@@ -165,7 +212,7 @@ final class MediaWorker: @unchecked Sendable {
         }
     }
 
-    private func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+    private func now() -> UInt64 { clock() }
 
     private func run() throws {
         while true {
@@ -176,9 +223,12 @@ final class MediaWorker: @unchecked Sendable {
                 // A socket error rather than the poll timeout; don't spin on it.
                 Thread.sleep(forTimeInterval: 0.001)
             }
-            let (pending, exiting) = lock.withLock {
-                defer { commands.removeAll() }
-                return (commands, isExiting)
+            let (pending, captured, exiting) = lock.withLock {
+                defer {
+                    commands.removeAll()
+                    microphoneQueue.removeAll(keepingCapacity: true)
+                }
+                return (commands, microphoneQueue, isExiting)
             }
             for command in pending { try apply(command, now: time) }
             if exiting { break }
@@ -190,7 +240,9 @@ final class MediaWorker: @unchecked Sendable {
                     metrics.droppedDatagrams += 1
                 }
             }
-            epochs.removeAll { $0.expiresAt.map { $0 <= time } ?? false }
+            speakers?.expire(now: time)
+            microphone?.expire(now: time)
+            serviceMicrophone(captured, now: time)
             try engine?.service(nowNanoseconds: time)
             if firstTimestamp != nil, time >= nextFeedback {
                 nextFeedback = time + Self.feedbackInterval
@@ -214,12 +266,10 @@ final class MediaWorker: @unchecked Sendable {
         switch command {
         case .open(let id, let epoch, let target):
             engine = try PlayoutEngine(sink: sink, playoutTargetMilliseconds: target)
-            streamID = id
-            epochs = [epoch]
+            speakers = MediaStream(id: id, audioDirection: .windowsToApple, epochs: [epoch])
             firstTimestamp = nil
         case .rekey(let epoch):
-            for index in epochs.indices { epochs[index].expiresAt = now + Self.rekeyGrace }
-            epochs.append(epoch)
+            speakers?.rekey(to: epoch, oldEpochsExpireAt: now + Self.rekeyGrace)
         case .start(let timestamp):
             // A repeated start with the same timestamp changes nothing.
             guard firstTimestamp != timestamp else { return }
@@ -238,36 +288,82 @@ final class MediaWorker: @unchecked Sendable {
         case .close:
             firstTimestamp = nil
             try engine?.stop()
-            epochs = []  // Drops the keys.
+            speakers = nil  // Drops the keys.
+        case .openMicrophone(let id, let epoch):
+            microphone = MediaStream(id: id, audioDirection: .appleToWindows, epochs: [epoch])
+            isMicrophoneStarted = false
+            microphoneAuthorizedUntil = 0
+            lock.withLock { answeredMicrophoneEpoch = nil }
+        case .rekeyMicrophone(let epoch):
+            microphone?.rekey(to: epoch, oldEpochsExpireAt: now + Self.rekeyGrace)
+        case .startMicrophone:
+            isMicrophoneStarted = true
+        case .stopMicrophone:
+            isMicrophoneStarted = false
+        case .closeMicrophone:
+            isMicrophoneStarted = false
+            microphone = nil
+        }
+    }
+
+    private func serviceMicrophone(_ packets: [MicrophonePacket], now: UInt64) {
+        guard isMicrophoneStarted, let stream = microphone else { return }
+        guard now < microphoneAuthorizedUntil else {
+            isMicrophoneStarted = false
+            onMicrophoneExpired()
+            return
+        }
+        // Use new keys only once Windows has proved that it has them.
+        let answered = lock.withLock { answeredMicrophoneEpoch }
+        guard let index = stream.epochs.firstIndex(where: { $0.epoch == answered }) else { return }
+        for packet in packets {
+            if send(
+                kind: .audio, payload: packet.payload, timestamp: packet.timestamp,
+                stream: \.microphone, epochIndex: index
+            ) { metrics.microphonePacketsSent += 1 }
         }
     }
 
     /// Returns false if the datagram was dropped. Nothing changes unless it authenticates.
     private func accept(_ datagram: Data, now: UInt64) -> Bool {
         guard let header = try? ProtocolCore.decodeMediaHeader(from: datagram),
-              header.direction == .windowsToApple,
-              header.sessionID == sessionID,
-              header.streamID == streamID,
-              let index = epochs.firstIndex(where: { $0.epoch == header.keyEpoch })
+              header.direction == .windowsToApple, header.sessionID == sessionID
+        else { return false }
+        guard var stream = header.streamID == microphone?.id ? microphone : speakers,
+              (try? ProtocolCore.checkStream(
+                header, streamID: stream.id, audioDirection: stream.audioDirection
+              )) != nil,
+              let index = stream.epochs.firstIndex(where: { $0.epoch == header.keyEpoch })
         else { return false }
 
         let key: Data
         switch header.kind {
-        case .audio: key = epochs[index].forward.mediaKey
-        case .pathChallenge: key = epochs[index].forward.pathKey
+        case .audio: key = stream.epochs[index].forward.mediaKey
+        case .pathChallenge: key = stream.epochs[index].forward.pathKey
         default: return false
         }
         guard let payload = try? ProtectedMedia.open(datagram, header: header, key: key),
-              (try? epochs[index].replay.accept(sequence: header.sequence)) == .accepted
+              (try? stream.epochs[index].replay.accept(sequence: header.sequence)) == .accepted
         else { return false }
+        let isMicrophone = stream.audioDirection == .appleToWindows
+        if isMicrophone { microphone = stream } else { speakers = stream }
 
         if header.kind == .pathChallenge {
             guard payload.count == 12 else { return false }
             // Record it first: stream.start can arrive as soon as the reply is sent.
-            lock.withLock { answeredEpoch = header.keyEpoch }
-            if send(kind: .pathResponse, payload: payload, epochIndex: index) {
-                metrics.challengesAnswered += 1
+            if isMicrophone {
+                microphoneAuthorizedUntil = now + Self.pathAuthorization
+                // An older epoch's late challenge must not move sending back to old keys.
+                lock.withLock {
+                    answeredMicrophoneEpoch = max(answeredMicrophoneEpoch ?? 0, header.keyEpoch)
+                }
+            } else {
+                lock.withLock { answeredEpoch = header.keyEpoch }
             }
+            if send(
+                kind: .pathResponse, payload: payload,
+                stream: isMicrophone ? \.microphone : \.speakers, epochIndex: index
+            ) { metrics.challengesAnswered += 1 }
             return true
         }
 
@@ -283,22 +379,27 @@ final class MediaWorker: @unchecked Sendable {
         return true
     }
 
-    private func send(kind: MediaKind, payload: Data, epochIndex index: Int) -> Bool {
-        let epoch = epochs[index]
-        epochs[index].nextSequence += 1  // Consumed even if sealing or sending fails.
+    private func send(
+        kind: MediaKind, payload: Data, timestamp: UInt64 = 0,
+        stream path: ReferenceWritableKeyPath<MediaWorker, MediaStream?>, epochIndex index: Int
+    ) -> Bool {
+        guard let stream = self[keyPath: path] else { return false }
+        let epoch = stream.epochs[index]
+        self[keyPath: path]?.epochs[index].nextSequence += 1  // Consumed even if sending fails.
         let header = MediaHeader(
-            kind: kind, sessionID: sessionID, streamID: streamID,
+            kind: kind, sessionID: sessionID, streamID: stream.id,
             direction: .appleToWindows, keyEpoch: epoch.epoch, sequence: epoch.nextSequence,
-            mediaTimestamp: 0, payloadLength: UInt32(payload.count)
+            mediaTimestamp: timestamp, payloadLength: UInt32(payload.count)
         )
-        let key = kind == .feedback ? epoch.reverse.mediaKey : epoch.reverse.pathKey
+        let key = kind == .pathResponse ? epoch.reverse.pathKey : epoch.reverse.mediaKey
         guard let datagram = try? ProtectedMedia.seal(header: header, plaintext: payload, key: key)
         else { return false }
         return socket.send(datagram, host: peerHost, port: peerPort)
     }
 
     private func sendFeedback() throws {
-        guard let engine, let index = epochs.indices.last else { return }
+        guard let engine, let stream = speakers, let index = stream.epochs.indices.last
+        else { return }
         let state = try engine.metrics()
         let jitter = state.jitter
         let underflows = sink.underflowEvents
@@ -315,15 +416,17 @@ final class MediaWorker: @unchecked Sendable {
         func append<T: FixedWidthInteger>(_ value: T) {
             withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) }
         }
-        append(streamID)
-        append(epochs[index].epoch)
+        append(stream.id)
+        append(stream.epochs[index].epoch)
         append(state.renderedMediaTimestamp ?? 0)
         append(UInt32(max(0, state.targetMilliseconds) * 1_000))
         append(UInt32(max(0, state.bufferedMilliseconds) * 1_000))
         append(permille(concealed))
         append(permille(late))
         append(flags)
-        if send(kind: .feedback, payload: payload, epochIndex: index) { metrics.feedbackSent += 1 }
+        if send(kind: .feedback, payload: payload, stream: \.speakers, epochIndex: index) {
+            metrics.feedbackSent += 1
+        }
         reported = (jitter.playedPackets, jitter.concealedPackets, jitter.latePackets, underflows)
     }
 }

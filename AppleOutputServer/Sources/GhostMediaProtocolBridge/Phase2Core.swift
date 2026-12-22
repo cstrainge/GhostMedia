@@ -159,6 +159,7 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
     public let streamID: UInt32
     public let keyEpoch: UInt32
     public let outputAvailable: Bool
+    public let microphoneSupported: Bool
 
     public init(
         serverID: String,
@@ -167,7 +168,8 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         appleUDPPort: UInt32,
         streamID: UInt32 = 1,
         keyEpoch: UInt32 = 1,
-        outputAvailable: Bool = true
+        outputAvailable: Bool = true,
+        microphoneSupported: Bool = false
     ) {
         self.serverID = serverID
         self.bootID = bootID
@@ -176,6 +178,7 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         self.streamID = streamID
         self.keyEpoch = keyEpoch
         self.outputAvailable = outputAvailable
+        self.microphoneSupported = microphoneSupported
     }
 }
 
@@ -221,6 +224,10 @@ public struct ControlSessionAction: Equatable, Sendable {
     public let streamID: UInt32
     public let keyEpoch: UInt32
     public let isTerminal: Bool
+    /// Whether this concerns the microphone stream rather than the speakers.
+    public let isMicrophone: Bool
+    /// The capability to return in a hello result.
+    public let microphoneCapability: Bool
 }
 
 public struct ControlSessionMetrics: Equatable, Sendable {
@@ -253,6 +260,7 @@ public struct ControlSession {
         rawConfiguration.playout_target_ms_min = 15
         rawConfiguration.playout_target_ms_max = 120
         rawConfiguration.output_available = configuration.outputAvailable ? 1 : 0
+        rawConfiguration.microphone_supported = configuration.microphoneSupported ? 1 : 0
         Self.copyCString(configuration.serverID, into: &rawConfiguration.server_id)
         Self.copyCString(configuration.bootID, into: &rawConfiguration.boot_id)
         Self.copyCString(configuration.sessionID, into: &rawConfiguration.session_id)
@@ -283,7 +291,17 @@ public struct ControlSession {
             responseID: action.response_id,
             streamID: action.stream_id,
             keyEpoch: action.key_epoch,
-            isTerminal: action.terminal != 0
+            isTerminal: action.terminal != 0,
+            isMicrophone: action.direction == UInt32(GM_MEDIA_DIRECTION_APPLE_TO_WIN.rawValue),
+            microphoneCapability: action.microphone != 0
+        )
+    }
+
+    /// Applies the owner's permission, which starts denied.
+    public mutating func setMicrophonePermitted(_ isPermitted: Bool) throws {
+        try ProtocolCore.requireOK(
+            gm_control_session_set_microphone_permitted(&rawValue, isPermitted ? 1 : 0),
+            operation: "gm_control_session_set_microphone_permitted"
         )
     }
 
@@ -299,7 +317,9 @@ public struct ControlSession {
             responseID: action.response_id,
             streamID: action.stream_id,
             keyEpoch: action.key_epoch,
-            isTerminal: action.terminal != 0
+            isTerminal: action.terminal != 0,
+            isMicrophone: action.direction == UInt32(GM_MEDIA_DIRECTION_APPLE_TO_WIN.rawValue),
+            microphoneCapability: action.microphone != 0
         )
     }
 

@@ -45,6 +45,7 @@ public final class ReceiverServer: @unchecked Sendable {
 
     private let configuration: ReceiverConfiguration
     private let sink: any PlayoutSink
+    private let microphone: (any MicrophoneSource)?
     private let onEvent: @Sendable (ReceiverEvent) -> Void
     private let listener: TCPSocket
     private let udp: UDPSocket
@@ -54,14 +55,17 @@ public final class ReceiverServer: @unchecked Sendable {
     private var lastMetrics = ReceiverMetrics()  // Guarded by lock.
     private var cancelled = false  // Guarded by lock.
 
-    /// Binds both sockets. `onEvent` runs on the thread that calls `serveOne`.
+    /// Binds both sockets. A nil `microphone` means that this host does not support one.
+    /// `onEvent` runs on the thread that calls `serveOne`.
     public init(
         configuration: ReceiverConfiguration,
         sink: any PlayoutSink,
+        microphone: (any MicrophoneSource)? = nil,
         onEvent: @escaping @Sendable (ReceiverEvent) -> Void = { _ in }
     ) throws {
         self.configuration = configuration
         self.sink = sink
+        self.microphone = microphone
         self.onEvent = onEvent
         _ = try ProtocolCore.version()
         listener = try TCPSocket.listen(
@@ -88,6 +92,7 @@ public final class ReceiverServer: @unchecked Sendable {
             cancelled = true
             worker?.requestExit()
         }
+        microphone?.stop()
     }
 
     /// Waits for one connection and blocks until it closes. Returns normally only if
@@ -127,14 +132,19 @@ public final class ReceiverServer: @unchecked Sendable {
         let udpPort = try udp.localPort()
         let serverID = configuration.identity.serverID.uuidString.lowercased()
         var control = try ControlSession(configuration: ControlSessionConfiguration(
-            serverID: serverID, bootID: bootID, sessionID: sessionText, appleUDPPort: UInt32(udpPort)
+            serverID: serverID, bootID: bootID, sessionID: sessionText,
+            appleUDPPort: UInt32(udpPort), microphoneSupported: microphone != nil
         ))
         var decoder = ControlFrameDecoder()
         var pathEpoch: UInt32?
         var rekeyedEpoch: UInt32?
         var streamID: UInt32 = 0  // Zero while no stream is open.
+        var microphoneID: UInt32 = 0  // Likewise.
+        var microphonePathEpoch: UInt32?
+        var microphoneRekeyedEpoch: UInt32?
 
         defer {
+            microphone?.stop()
             let ending = lock.withLock { worker }
             ending?.shutDown()
             lock.withLock {
@@ -158,6 +168,13 @@ public final class ReceiverServer: @unchecked Sendable {
                 pathEpoch = epoch
                 onEvent(.pathReady)
             }
+            if microphoneID != 0, let epoch = worker?.answeredMicrophonePathEpoch,
+               epoch != microphonePathEpoch,
+               (try? control.markPathValidated(streamID: microphoneID, keyEpoch: epoch)) != nil {
+                microphonePathEpoch = epoch
+            }
+            // Read for every request, so a change applies to the next open or start.
+            try control.setMicrophonePermitted(microphone?.isPermitted ?? false)
 
             let now = DispatchTime.now().uptimeNanoseconds
             let action: ControlSessionAction
@@ -166,6 +183,73 @@ public final class ReceiverServer: @unchecked Sendable {
             } catch ProtocolCoreError.callFailed(_, status: "GM_STATE_CONFLICT") {
                 try sendError(tls, id: id, code: "STATE_CONFLICT")
                 continue
+            } catch ProtocolCoreError.callFailed(_, status: "GM_UNAUTHORIZED") {
+                try sendError(tls, id: id, code: "FORBIDDEN")
+                continue
+            }
+
+            if action.isMicrophone {
+                switch action.kind {
+                case .streamOpenResult:
+                    if action.streamID != microphoneID {
+                        microphoneID = action.streamID
+                        microphonePathEpoch = nil
+                        microphoneRekeyedEpoch = nil
+                        worker?.send(.openMicrophone(streamID: microphoneID, epoch: try deriveEpoch(
+                            tls, sessionID: sessionID, streamID: microphoneID, epoch: action.keyEpoch
+                        )))
+                    }
+                    try sendResult(tls, id: id, [
+                        "stream_id": Int(action.streamID), "key_epoch": Int(action.keyEpoch),
+                        "profile": Self.microphoneProfile, "packet_interval_us": 5_000,
+                        "path_state": "probing",
+                    ])
+                case .streamStartResult:
+                    guard let microphone, let current = lock.withLock({ worker }) else {
+                        throw ReceiverError.unexpectedRequest(message.type)
+                    }
+                    let first: UInt64
+                    do {
+                        first = try microphone.start { [weak current] in current?.sendMicrophone($0) }
+                    } catch {
+                        try sendError(tls, id: id, code: "DEVICE_UNAVAILABLE")
+                        continue
+                    }
+                    current.send(.startMicrophone)
+                    try sendResult(tls, id: id, [
+                        "state": "started", "first_media_timestamp": String(first),
+                    ])
+                case .streamStopResult:
+                    microphone?.stop()
+                    worker?.send(.stopMicrophone)
+                    try sendResult(tls, id: id, [
+                        "stream_id": Int(action.streamID), "state": "stopped",
+                    ])
+                case .streamCloseResult:
+                    // A repeated close can arrive after a new stream has opened.
+                    if action.streamID == microphoneID {
+                        microphone?.stop()
+                        worker?.send(.closeMicrophone)
+                        microphoneID = 0
+                    }
+                    try sendResult(tls, id: id, [
+                        "stream_id": Int(action.streamID), "state": "closed",
+                    ])
+                case .streamRekeyResult:
+                    if microphoneRekeyedEpoch != action.keyEpoch {
+                        microphoneRekeyedEpoch = action.keyEpoch
+                        worker?.send(.rekeyMicrophone(try deriveEpoch(
+                            tls, sessionID: sessionID, streamID: microphoneID, epoch: action.keyEpoch
+                        )))
+                    }
+                    try sendResult(tls, id: id, [
+                        "stream_id": Int(action.streamID), "key_epoch": Int(action.keyEpoch),
+                        "state": "rekeying",
+                    ])
+                default:
+                    throw ReceiverError.unexpectedRequest(message.type)
+                }
+                continue
             }
 
             switch action.kind {
@@ -173,7 +257,8 @@ public final class ReceiverServer: @unchecked Sendable {
                 guard message.role == "win-client", let port = message.udpPort.flatMap(UInt16.init(exactly:))
                 else { throw ReceiverError.unexpectedRequest(message.type) }
                 let created = MediaWorker(
-                    socket: udp, sink: sink, peerHost: host, peerPort: port, sessionID: sessionID
+                    socket: udp, sink: sink, peerHost: host, peerPort: port, sessionID: sessionID,
+                    onMicrophoneExpired: { [microphone] in microphone?.stop() }
                 )
                 lock.withLock {
                     worker = created
@@ -188,7 +273,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     "session_id": sessionText, "boot_id": bootID, "udp_port": Int(udpPort),
                     "capabilities": [
                         "audio_send": false, "audio_receive": true,
-                        "microphone": false, "camera": false,
+                        "microphone": action.microphoneCapability, "camera": false,
                         "audio_profiles": [Self.pcmProfile],
                     ],
                     "limits": [
@@ -270,6 +355,13 @@ public final class ReceiverServer: @unchecked Sendable {
         [
             "codec": "pcm_s16le", "sample_rate_hz": 48_000, "channels": 2,
             "channel_layout": "stereo", "frames_per_packet": 240,
+        ]
+    }
+
+    private static var microphoneProfile: [String: Any] {
+        [
+            "codec": "pcm_s16le", "sample_rate_hz": 48_000, "channels": 1,
+            "channel_layout": "mono", "frames_per_packet": 240,
         ]
     }
 
