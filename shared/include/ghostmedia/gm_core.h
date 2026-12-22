@@ -45,6 +45,14 @@
 #define GM_REPLAY_WINDOW_BITS 1024u
 #define GM_AUDIO_PCM_S16LE_PAYLOAD_BYTES 960u
 #define GM_MICROPHONE_PAYLOAD_BYTES 480u
+
+/* The camera's own TCP connection (docs/04 section 6). */
+#define GM_VIDEO_TOKEN_BYTES 32u
+#define GM_VIDEO_TOKEN_HEX_BYTES 64u
+#define GM_VIDEO_ATTACH_BYTES 56u
+#define GM_VIDEO_FRAME_HEADER_BYTES 24u
+#define GM_VIDEO_MAX_FRAME_BYTES 1048576u
+#define GM_VIDEO_FRAME_KEYFRAME 1u
 #define GM_AUDIO_OPUS_MAX_PAYLOAD_BYTES 1128u
 #define GM_FEEDBACK_PAYLOAD_BYTES 32u
 #define GM_AUDIO_SAMPLE_RATE_HZ 48000u
@@ -101,13 +109,15 @@ typedef enum gm_control_message_kind {
     GM_CONTROL_REQUEST_STATUS_GET = 8,
     GM_CONTROL_REQUEST_PING = 9,
     GM_CONTROL_REQUEST_SESSION_CLOSE = 10,
+    GM_CONTROL_REQUEST_CAMERA_KEYFRAME = 11,
     GM_CONTROL_RESPONSE_RESULT = 100,
     GM_CONTROL_RESPONSE_ERROR = 101,
     GM_CONTROL_EVENT_STREAM_STARTED = 200,
     GM_CONTROL_EVENT_STREAM_STOPPED = 201,
     GM_CONTROL_EVENT_OUTPUT_STATE = 202,
     GM_CONTROL_EVENT_SESSION_EXPIRING = 203,
-    GM_CONTROL_EVENT_MICROPHONE_PERMITTED = 204
+    GM_CONTROL_EVENT_MICROPHONE_PERMITTED = 204,
+    GM_CONTROL_EVENT_CAMERA_PERMITTED = 205
 } gm_control_message_kind;
 
 typedef enum gm_audio_codec {
@@ -173,6 +183,7 @@ typedef enum gm_control_action_kind {
     GM_CONTROL_ACTION_SEND_STATUS_RESULT = 8,
     GM_CONTROL_ACTION_SEND_PING_RESULT = 9,
     GM_CONTROL_ACTION_SEND_SESSION_CLOSE_RESULT = 10,
+    GM_CONTROL_ACTION_SEND_CAMERA_KEYFRAME_RESULT = 11,
     GM_CONTROL_ACTION_PATH_VALIDATED = 20,
     GM_CONTROL_ACTION_SEND_ERROR_RESULT = 100,
     GM_CONTROL_ACTION_SEND_ERROR_CLOSE = 101
@@ -224,6 +235,37 @@ typedef struct gm_audio_profile {
     uint32_t payload_bytes;
 } gm_audio_profile;
 
+typedef enum gm_video_codec {
+    GM_VIDEO_CODEC_UNKNOWN = 0,
+    GM_VIDEO_CODEC_H264 = 1
+} gm_video_codec;
+
+/* All zero in anything that does not concern the camera. */
+typedef struct gm_video_profile {
+    uint32_t codec;
+    uint32_t width;
+    uint32_t height;
+    uint32_t frames_per_second;
+} gm_video_profile;
+
+/* The first message on a video connection, sent by Windows. */
+typedef struct gm_video_attach {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t stream_id;
+    uint8_t session_id[GM_SESSION_ID_BYTES];
+    uint8_t token[GM_VIDEO_TOKEN_BYTES];
+} gm_video_attach;
+
+/* Precedes every frame on a video connection, sent by the Apple side. */
+typedef struct gm_video_frame_header {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t flags; /* GM_VIDEO_FRAME_KEYFRAME or 0. */
+    uint32_t payload_length;
+    uint64_t capture_time_us;
+} gm_video_frame_header;
+
 typedef struct gm_control_message_info {
     size_t struct_size;
     uint32_t abi_version;
@@ -258,6 +300,10 @@ typedef struct gm_control_message_info {
     uint8_t microphone; /* Offered in a hello request, or supported in its result. */
     uint8_t reserved_microphone[3];
     char error_code[GM_CONTROL_REASON_MAX_BYTES + 1u]; /* Of an error response. */
+    uint8_t camera; /* Offered in a hello request, or supported in its result. */
+    uint8_t reserved_camera[3];
+    gm_video_profile video_profile; /* Set in a camera stream.open request or its result. */
+    char attach_token[GM_VIDEO_TOKEN_HEX_BYTES + 1u]; /* A secret from a camera start result. Never log it. */
 } gm_control_message_info;
 
 typedef struct gm_media_header {
@@ -309,6 +355,8 @@ typedef struct gm_control_session_config {
     char session_id[GM_CONTROL_SESSION_ID_HEX_BYTES + 1u];
     uint8_t microphone_supported;
     uint8_t reserved_microphone[3];
+    uint8_t camera_supported;
+    uint8_t reserved_camera[3];
 } gm_control_session_config;
 
 /* The microphone stream, which is independent of the speaker stream. Zero stream_id means
@@ -326,6 +374,18 @@ typedef struct gm_control_microphone {
     uint8_t reserved[3];
     gm_audio_profile profile;
 } gm_control_microphone;
+
+/* The camera stream, which is independent of both audio streams. It has no UDP path and no
+ * media keys, because it uses its own TLS connection. Zero stream_id means closed. */
+typedef struct gm_control_camera {
+    uint32_t stream_id;
+    uint32_t last_closed_stream_id;
+    uint8_t supported;
+    uint8_t offered;
+    uint8_t permitted;
+    uint8_t started;
+    gm_video_profile profile;
+} gm_control_camera;
 
 typedef struct gm_control_session {
     size_t struct_size;
@@ -361,6 +421,7 @@ typedef struct gm_control_session {
     char session_id[GM_CONTROL_SESSION_ID_HEX_BYTES + 1u];
     char first_media_timestamp[GM_CONTROL_DECIMAL_U64_MAX_BYTES + 1u];
     gm_control_microphone microphone;
+    gm_control_camera camera;
 } gm_control_session;
 
 typedef struct gm_control_action {
@@ -392,6 +453,9 @@ typedef struct gm_control_action {
     uint32_t direction; /* gm_media_direction of the stream this concerns, or unknown. */
     uint8_t microphone; /* The capability to return in a hello result. */
     uint8_t reserved_microphone[3];
+    uint8_t camera; /* The capability to return in a hello result. */
+    uint8_t reserved_camera[3];
+    gm_video_profile video_profile; /* A known codec means that this concerns the camera stream. */
 } gm_control_action;
 
 typedef struct gm_control_metrics {
@@ -580,6 +644,8 @@ GM_API gm_status gm_control_session_mark_path_validated(gm_control_session *sess
 /* Applies the local owner's provide_microphone permission, which starts denied. Denying it
  * stops the microphone stream; the host must stop capturing at once. */
 GM_API gm_status gm_control_session_set_microphone_permitted(gm_control_session *session, uint8_t permitted);
+/* The same for provide_camera. The host must also close the video connection. */
+GM_API gm_status gm_control_session_set_camera_permitted(gm_control_session *session, uint8_t permitted);
 GM_API gm_status gm_control_session_get_metrics(const gm_control_session *session, gm_control_metrics *out_metrics);
 GM_API gm_status gm_audio_calculate_timing_plan(const gm_audio_profile *profile, uint32_t playout_target_ms, gm_audio_timing_plan *out_plan);
 GM_API const char *gm_tls_exporter_label(void);
@@ -595,6 +661,14 @@ GM_API gm_status gm_media_build_aad(const gm_media_header *header, gm_mut_bytes 
 GM_API gm_status gm_crypto_validate_aead_inputs(gm_bytes key, gm_bytes nonce, gm_bytes aad, gm_bytes payload, gm_bytes tag);
 /* The microphone's only profile. gm_audio_profile_validate covers the speaker profiles. */
 GM_API gm_status gm_microphone_profile_validate(const gm_audio_profile *profile);
+GM_API gm_status gm_video_profile_validate(const gm_video_profile *profile);
+/* Each writes or reads exactly GM_VIDEO_ATTACH_BYTES or GM_VIDEO_FRAME_HEADER_BYTES. */
+GM_API gm_status gm_video_encode_attach(const gm_video_attach *attach, gm_mut_bytes output);
+GM_API gm_status gm_video_decode_attach(gm_bytes input, gm_video_attach *out_attach);
+GM_API gm_status gm_video_encode_frame_header(const gm_video_frame_header *header, gm_mut_bytes output);
+/* Check this before allocating the frame. keyframe_required is 1 for the first frame of a
+ * connection and after decoding failed, and 0 otherwise. */
+GM_API gm_status gm_video_decode_frame_header(gm_bytes input, uint8_t keyframe_required, gm_video_frame_header *out_header);
 /* samples holds at least GM_JITTER_STORAGE_SAMPLES values and must outlive buffer. */
 GM_API gm_status gm_jitter_buffer_init(gm_jitter_buffer *buffer, const gm_audio_profile *profile, uint32_t playout_target_ms, int16_t *samples, size_t sample_count);
 /* Discards buffered audio and primes. Call for stream.start and local route changes. */

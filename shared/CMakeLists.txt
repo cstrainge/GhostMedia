@@ -6,7 +6,8 @@ add_library(gm_core STATIC
     core/gm_core.cpp
     core/gm_jitter.cpp
     core/gm_media.cpp
-    core/gm_state.cpp)
+    core/gm_state.cpp
+    core/gm_video.cpp)
 
 add_library(GhostMedia::Core ALIAS gm_core)
 
@@ -77,6 +78,15 @@ if(GM_BUILD_TESTS)
         target_compile_options(gm_microphone_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME gm_microphone_tests COMMAND gm_microphone_tests)
+
+    add_executable(gm_camera_tests tests/gm_camera_tests.cpp)
+    target_link_libraries(gm_camera_tests PRIVATE GhostMedia::Core)
+    if(MSVC)
+        target_compile_options(gm_camera_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(gm_camera_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME gm_camera_tests COMMAND gm_camera_tests)
 
     add_executable(gm_core_c_abi_tests
         tests/gm_core_c_abi_tests.c)

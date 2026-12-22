@@ -8,7 +8,8 @@ GhostMedia presents a persistent Windows playback device and delivers its audio
 to a configured Apple output server over the network. Windows development belongs in
 `WinDevice/`. The macOS application belongs in `AppleOutputServer/`; an iOS application
 uses the same output-server role.
-Microphone input and webcam input are future extensions, not version 1 features.
+Version 1 also carries the Apple microphone and camera to Windows when both sides
+support them and the owner of the Apple device permits each one.
 
 ## Read in this order
 
@@ -26,8 +27,8 @@ Microphone input and webcam input are future extensions, not version 1 features.
    interface design, buffer ownership, timekeeping, and failure containment.
 7. [Lifecycle and recovery](07-lifecycle-and-recovery.md): state machines,
    reconnect rules, limits, observability, and failure handling.
-8. [Future microphone and camera support](08-future-media.md): reserved
-   extension boundaries and decisions intentionally deferred.
+8. [Microphone and camera constraints](08-future-media.md): the original
+   requirements, where each is now specified, and the rules for further extensions.
 9. [Conformance and examples](09-conformance.md): end-to-end trace, acceptance
    tests, byte examples, and cross-platform verification requirements.
 10. [Cross-platform implementation plan](10-implementation-plan.md): phased

@@ -101,10 +101,10 @@ only the following per-request fields:
 | --- | --- |
 | `session.hello` | `version`, `role`, `server_id`, `session_id`, `boot_id`, `udp_port`, `capabilities`, `limits` |
 | `transport.bind` | `udp_port`, `path_state` |
-| `stream.open` | `stream_id`, `key_epoch`, `profile`, `packet_interval_us`, `path_state` |
+| `stream.open` | `stream_id`, `key_epoch`, `profile`, `packet_interval_us`, `path_state`; for the camera only `stream_id`, `profile` |
 | `stream.rekey` | `stream_id`, `key_epoch`, `state` |
-| `stream.start` | `state`; for the microphone also `first_media_timestamp` |
-| `stream.stop`, `stream.close` | `stream_id`, `state` |
+| `stream.start` | `state`; for the microphone also `first_media_timestamp`, for the camera also `attach_token` |
+| `stream.stop`, `stream.close`, `camera.keyframe` | `stream_id`, `state` |
 | `status.get` | `output_state`, `session_stream_state`, `transport_state`, `feedback_age_ms` |
 | `ping` | `token`, `monotonic_ns` |
 | `session.close` | `state` |
@@ -116,6 +116,7 @@ result, `capabilities` has exactly boolean `audio_send`, `audio_receive`,
 `microphone`, and `camera`, plus `audio_profiles`: an array of 1 through 2 closed
 profile objects from section 4.2. The latter is empty when `audio_receive` is false. It lists speaker profiles only.
 `microphone` is true only if the server supports section 4.6 and the request offered it.
+`camera` is the same for section 4.7.
 `limits` has exactly integer `max_audio_subscribers`,
 `playout_target_ms_min`, and `playout_target_ms_max`, each in 0..u32.
 `output_state` is the Apple output server's local state: `available`, `unavailable`,
@@ -147,7 +148,9 @@ strictly descending unique array of integers in 1..255 and v1 requires it includ
 1. `udp_port` is a prebound local UDP port in 1..65535 on the TCP-selected address
 family/interface. It does not validate reachability by itself. The `versions` array
 contains at most 8 elements. The request may also have a boolean `microphone`, which is
-true when Windows offers to use section 4.6. A server does not expose per-device state, profile
+true when Windows offers to use section 4.6, and a boolean `camera` for section 4.7. Windows
+offers the camera only to a server that is known to accept the field, or repeats the
+connection without it after a server closes on a hello that has it. A server does not expose per-device state, profile
 details, or an allocated session ID until TLS authentication, trust lookup, role
 check, and this schema validation have all succeeded.
 
@@ -328,6 +331,47 @@ Windows keeps refreshing the path so that a start takes one round trip.
 
 `stream.stop`, `stream.close` and `stream.rekey` work as for the speakers.
 
+### 4.7 Camera stream
+
+Both peers use this section only after hello negotiated `camera`, which means supported,
+not permitted. An open without it is `STATE_CONFLICT`.
+
+```json
+{"v":1,"id":9,"type":"stream.open","kind":"video","direction":"apple_to_win",
+ "profile":{"codec":"h264","width":1280,"height":720,"frames_per_second":30}}
+{"v":1,"id":10,"type":"stream.start","stream_id":3,"direction":"apple_to_win"}
+{"v":1,"id":11,"type":"camera.keyframe","stream_id":3}
+```
+
+The profiles are 1280x720 and 1920x1080, both at 30 frames per second. The size is fixed
+for the life of a stream: the server scales or letterboxes if its camera changes, and
+another size needs `stream.close` and a new open. A session has at most one camera
+stream. Opening it again with the same profile returns the same one, and with another
+profile is `STATE_CONFLICT`. The stream has no UDP path, key epoch or `stream.rekey`; its
+frames travel on their own TLS connection (document 04 section 6).
+
+The server checks `provide_camera` at `stream.open` and at every `stream.start`, and
+returns `FORBIDDEN` without closing the session. Windows may ask again when an
+application next opens the camera or when it receives `event.camera.permitted`, not on a
+timer. That event and `event.stream.stopped` work as in section 4.6.
+
+Windows starts the stream when a local application opens the camera and stops it when the
+last one closes it. The start result is `{"state":"started","attach_token":"<64 lowercase
+hex>"}`: 32 bytes from a CSPRNG, bound to this session and stream, usable once and only
+within 5 seconds. Every accepted start returns a new token, cancels the previous one and
+closes any earlier video connection. Neither side ever logs a token. The server opens the
+camera only after a connection has attached with it.
+
+If the video connection ends while the stream is started, the server stops capturing and
+the session and both audio streams continue. While an application still uses the camera,
+Windows sends another `stream.start`, at most once every 2 seconds. `stream.stop`,
+`stream.close`, revocation and the end of the session all stop capture and close the
+video connection.
+
+`camera.keyframe` asks for a keyframe as soon as possible, for example after Windows
+could not decode a frame. Windows sends it at most once per second. The result is
+`{"stream_id":3,"state":"requested"}`, and `STATE_CONFLICT` if the stream is not started.
+
 ## 5. Events and error codes
 
 Events are ordered with responses over the TCP byte stream. Events are emitted
@@ -341,6 +385,7 @@ Apple output states and a fixed reason enumeration, never a platform error:
 | `event.output.state` | `state`, `reason` | Apple output availability changed |
 | `event.session.expiring` | `reason`, `deadline_monotonic_ns` | reconnect before key/session limit |
 | `event.microphone.permitted` | none | The owner granted `provide_microphone`; see section 4.6 |
+| `event.camera.permitted` | none | The owner granted `provide_camera`; see section 4.7 |
 
 `OK` is never an error. Defined error codes are `BAD_REQUEST`, `UNSUPPORTED_VERSION`,
 `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `STATE_CONFLICT`, `RESOURCE_BUSY`,

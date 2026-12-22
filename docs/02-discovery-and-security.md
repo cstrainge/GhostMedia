@@ -138,8 +138,7 @@ and removes paths.
 
 For the fixed v1 Windows-to-Apple stream, the Apple output server grants
 `receive_system_audio` and `view_status` to the paired Windows client; Windows needs
-only its local `connect` trust record for the selected Apple server. `provide_camera`
-has no v1 effect. A permission on one peer never grants a permission on the other.
+only its local `connect` trust record for the selected Apple server. A permission on one peer never grants a permission on the other.
 
 `provide_microphone` on the Apple server's trust record means that this server may
 send its microphone to that Windows peer. It is denied by default and is granted by a
@@ -147,6 +146,18 @@ separate explicit approval, never as part of pairing or of `receive_system_audio
 grant is remembered. The server captures only while that peer's microphone stream is
 started, shows a distinct local indicator while it captures, and offers a local mute
 that the peer cannot override. Revoking the permission stops capture at once.
+
+`provide_camera` means the same for the server's camera, and is separate: granting
+either one never grants the other. The owner chooses the camera on the Apple side, and
+Windows is not told which one it is. The server opens the camera only while that peer's
+camera stream is started and its video connection is attached. Revoking the permission
+stops capture and closes the video connection at once.
+
+A video connection (document 04 section 6) uses the same TCP port, TLS profile, pinned
+identities and `connect` check as a control connection. The server decides what a new
+connection is from its first four bytes after the handshake, runs at most 4 handshakes
+at once, and closes any further ones. A slow, silent or refused connection MUST NOT
+delay an existing session.
 
 `receive_system_audio` is persistent authorization, not a hidden background grant.
 Every active stream MUST produce a local, user-visible streaming indicator in the

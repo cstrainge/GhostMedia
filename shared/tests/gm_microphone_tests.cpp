@@ -136,7 +136,7 @@ void test_messages() {
     check(hello(",\"microphone\":true") == GM_OK && info.microphone == 1u, "a hello can offer the microphone");
     check(hello(",\"microphone\":false") == GM_OK && info.microphone == 0u, "a hello can decline the microphone");
     check(hello(",\"microphone\":1") == GM_BAD_MESSAGE, "the offer is a boolean");
-    check(hello(",\"camera\":true") == GM_BAD_MESSAGE, "other extra fields are still rejected");
+    check(hello(",\"screen\":true") == GM_BAD_MESSAGE, "other extra fields are still rejected");
 
     const auto result = [&](const std::string &body) {
         return parse("{\"v\":1,\"id\":3,\"type\":\"result\",\"result\":" + body + "}", &info);
@@ -152,7 +152,7 @@ void test_messages() {
     };
     check(capabilities("true", "false", kStereo) == GM_OK && info.microphone == 1u, "the capability is reported");
     check(capabilities("false", "false", kStereo) == GM_OK && info.microphone == 0u, "its absence is reported");
-    check(capabilities("true", "true", kStereo) == GM_BAD_MESSAGE, "a camera is still rejected");
+    check(capabilities("true", "true", kStereo) == GM_OK && info.camera == 1u, "a camera is reported separately");
     check(capabilities("true", "false", kMono) == GM_BAD_MESSAGE, "speaker profiles stay stereo");
     check(result("{\"state\":\"started\",\"first_media_timestamp\":\"4800\"}") == GM_OK &&
               std::strcmp(info.first_media_timestamp, "4800") == 0, "a microphone start returns its timestamp");
