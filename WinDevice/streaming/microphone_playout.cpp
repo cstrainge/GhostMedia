@@ -14,6 +14,7 @@ constexpr uint32_t kDeviceFrames = 720u; // 15 ms
 constexpr uint32_t kBlocksPerCorrection = 4u;
 constexpr double kAveraging = 1.0 / 400.0; // About two seconds of 5 ms steps.
 constexpr double kTolerance = 144.0;       // 3 ms
+constexpr double kLargeError = 960.0;      // 20 ms. Then corrects every block, 0.4 %.
 
 }
 
@@ -67,6 +68,8 @@ void MicrophonePlayout::insert(uint64_t timestamp, std::span<const uint8_t> payl
     }
     if (result == GM_JITTER_INSERT_LATE) {
         ++stats_.stale;
+    } else if (result == GM_JITTER_INSERT_EARLY) {
+        ++stats_.early;
     } else if (result == GM_JITTER_INSERT_ACCEPTED || result == GM_JITTER_INSERT_DISCONTINUITY) {
         ++stats_.received;
     }
@@ -81,7 +84,8 @@ uint32_t MicrophonePlayout::buffered() const {
 // Adds one block, stretched or squeezed by one frame when the level needs it.
 void MicrophonePlayout::append_block(const int16_t *stereo) {
     uint32_t frames = kBlockFrames;
-    if (++blocks_since_correction_ >= kBlocksPerCorrection && std::abs(average_level_ - target_frames_) > kTolerance) {
+    const double error = std::abs(average_level_ - target_frames_);
+    if (++blocks_since_correction_ >= kBlocksPerCorrection ? error > kTolerance : error > kLargeError) {
         frames = average_level_ > target_frames_ ? kBlockFrames - 1u : kBlockFrames + 1u;
         blocks_since_correction_ = 0u;
         ++stats_.corrections;

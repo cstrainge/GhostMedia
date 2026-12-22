@@ -232,6 +232,7 @@ struct StreamSession::Impl {
     }
 
     void start_microphone(uint64_t recording) {
+        const auto asked = Clock::now();
         const auto started =
             request_or_error("stream.start", "\"stream_id\":" + std::to_string(microphone->stream_id()) +
                                                  ",\"direction\":\"apple_to_win\"");
@@ -252,7 +253,8 @@ struct StreamSession::Impl {
         microphone_problem.clear();
         microphone_started = true;
         config.microphone->begin(std::stoull(started.first_media_timestamp));
-        log("microphone started");
+        log("microphone started; the Mac answered in " +
+            std::to_string(std::chrono::duration_cast<milliseconds>(Clock::now() - asked).count()) + " ms");
     }
 
     void stop_microphone() {

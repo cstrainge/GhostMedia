@@ -4,6 +4,7 @@
 #include "microphone_playout.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -43,6 +44,8 @@ public:
     void packet(uint64_t timestamp, std::span<const uint8_t> payload) override;
 
     MicrophoneStats stats() const;
+    // Returns the highest sample level since the last call, from 0 to 32768.
+    int take_peak() { return peak_.exchange(0); }
 
 private:
     void run();
@@ -52,6 +55,9 @@ private:
     const Log log_;
     mutable std::mutex mutex_; // Guards playout_.
     MicrophonePlayout playout_;
+    std::chrono::steady_clock::time_point began_{}; // Guarded by mutex_, like the next line.
+    bool awaiting_first_ = false;
+    std::atomic<int> peak_{0};
     std::atomic<uint64_t> recording_{0u};
     std::atomic<bool> closing_{false};
     std::thread thread_;

@@ -145,3 +145,4 @@ which needs Secure Boot to be off. The clock and buffer arithmetic is checked by
 CTest. With the driver installed, `GhostMediaWinEndpointTests [seconds]` plays a tone
 into the endpoint, captures it back and checks the samples and the clock, and
 `GhostMediaWinEndpointTests microphone [seconds]` checks the microphone the same way.
+Run that one without a client that uses `--microphone`, which would supply audio too.

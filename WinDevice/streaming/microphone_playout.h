@@ -12,6 +12,7 @@ namespace ghostmedia::win {
 struct MicrophoneStats {
     uint64_t received = 0u;    // Packets for the current recordings.
     uint64_t stale = 0u;       // Packets from before a recording, or that came too late.
+    uint64_t early = 0u;       // Packets dropped because the buffer was already full.
     uint64_t concealed = 0u;   // Packets that never came in time.
     uint64_t corrections = 0u; // Frames added or removed to follow the Mac's clock.
     uint32_t buffered_frames = 0u;
