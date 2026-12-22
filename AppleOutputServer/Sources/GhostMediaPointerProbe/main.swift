@@ -173,7 +173,7 @@ final class Probe: NSObject, NSApplicationDelegate, NSWindowDelegate {
             every: .milliseconds(8)
         ) { _ in center }
 
-        // Hold the pointer the way winit does for a locked cursor.
+        // Switch the pointer off and lock it. winit locks it too, but gives it an empty picture.
         CGWarpMouseCursorPosition(center)
         NSCursor.hide()
         CGAssociateMouseAndMouseCursorPosition(0)

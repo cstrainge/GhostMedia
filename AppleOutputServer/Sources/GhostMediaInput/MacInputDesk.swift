@@ -29,20 +29,37 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
 
     private let lock = NSLock()
     private let watcher = LocalMouseWatcher()
+    private let pointerQueue = DispatchQueue(
+        label: "com.ghostmedia.pointer-picture", qos: .userInteractive)
 
     // Guarded by lock.
     private var cachedLock = Cached(for: 0.1, readIsLocked)
     private var cachedLayout = Cached(for: 0.25, readLayout)
-    private var cachedHidden = Cached(for: 0.02) { !gm_cursor_is_visible() }
+    private var isHidden = false
+    private var hiddenReadAt = 0.0
+    private var isReadingHidden = false
     private var keyCount: UInt32 = 0
     private var wokeAt = 0.0
     private var activity = IOPMAssertionID(0)
 
-    public init() {}
+    public init() {
+        // The first look is slow, so it is done before control begins.
+        lock.withLock { readHidden() }
+    }
 
     public var isLocked: Bool { lock.withLock { cachedLock.get(at: Self.now) } }
     public var layout: ScreenLayout? { lock.withLock { cachedLayout.get(at: Self.now) } }
-    public var isPointerHeld: Bool { lock.withLock { cachedHidden.get(at: Self.now) } }
+    public var isPointerHeld: Bool {
+        lock.withLock {
+            if Self.now - hiddenReadAt >= 0.02 { readHidden() }
+            return isHidden
+        }
+    }
+    public func checkPointerHeld() -> Bool {
+        let isHidden = Self.readIsHidden()
+        lock.withLock { (self.isHidden, hiddenReadAt) = (isHidden, Self.now) }
+        return isHidden
+    }
     public var doubleClickInterval: Double { NSEvent.doubleClickInterval }
     public var pointerPosition: CGPoint? { CGEvent(source: nil)?.location }
 
@@ -51,6 +68,7 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         guard isControlled else { return }
         lock.withLock {
             keyCount = Self.keyPresses
+            readHidden()
             stayAwake(at: Self.now)
         }
     }
@@ -65,6 +83,24 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
             if now - wokeAt > 20 { stayAwake(at: now) }
         }
         return input
+    }
+
+    /// Looks again without making the client's movement wait. Called with the lock held.
+    private func readHidden() {
+        guard !isReadingHidden else { return }
+        isReadingHidden = true
+        pointerQueue.async { [self] in
+            let isHidden = Self.readIsHidden()
+            lock.withLock {
+                self.isHidden = isHidden
+                hiddenReadAt = Self.now
+                isReadingHidden = false
+            }
+        }
+    }
+
+    private static func readIsHidden() -> Bool {
+        !gm_cursor_is_visible() || !PointerPicture.isShown
     }
 
     /// Asks macOS to let this app control the Mac, and may show its message. Returns whether

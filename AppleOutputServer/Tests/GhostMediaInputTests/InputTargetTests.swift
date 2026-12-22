@@ -34,6 +34,12 @@ private final class Desk: InputTargetEnvironment {
     var layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
     var homeEdge = InputEdge.left
     var isPointerHeld = false
+    /// What a new look would find, when the last answer is out of date.
+    var isHeldByNow: Bool?
+    func checkPointerHeld() -> Bool {
+        isPointerHeld = isHeldByNow ?? isPointerHeld
+        return isPointerHeld
+    }
     var doubleClickInterval = 0.5
     var pointerPosition: CGPoint?
     var local = LocalInput()
@@ -214,6 +220,21 @@ private final class Rig {
     // The counts still arrive, though the pointer stays.
     #expect(rig.recorder.actions.last == .move(position, -50, 0, nil))
     #expect(rig.target.isControlled)
+}
+
+@Test func aPointerTakenSinceTheLastLookNeverGoesHome() throws {
+    let rig = Rig()
+    try rig.enter()
+    try rig.reachEdge()
+    rig.desk.isHeldByNow = true
+    for _ in 0..<10 { #expect(try rig.move(-50).isEmpty) }
+    #expect(rig.target.isControlled)
+    #expect(rig.target.wasPointerHeld)
+    // The way home works again once the app lets go.
+    rig.desk.isHeldByNow = false
+    rig.desk.isPointerHeld = false
+    for _ in 0..<10 where rig.target.isControlled { try rig.move(-50) }
+    #expect(!rig.target.isControlled)
 }
 
 @Test func aHeldPointerStaysWhereTheAppPutIt() throws {
