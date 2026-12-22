@@ -13,29 +13,13 @@ Swift imports the public C ABI through the Clang module map at
 import GhostMediaCore
 ```
 
-When testing from the repository root on macOS, build the static library and run the
-C/C++ smoke tests before wiring it into the Apple output server:
-
-```sh
-cmake -S . -B out/build/macos -DGM_BUILD_WINDOWS=OFF -DGM_BUILD_TESTS=ON
-cmake --build out/build/macos --target gm_core gm_core_tests gm_core_c_abi_tests gm_phase2_vectors_tests
-ctest --test-dir out/build/macos --output-on-failure
-```
-
-For a direct Swift CLI smoke, point Swift at the include directory and built library
-directory:
-
-```sh
-swiftc -I shared/include -L out/build/macos/shared -lgm_core Sources/main.swift
-```
-
-The first Apple harness should call `gm_get_version`, feed control JSON through
-`gm_control_parse_message`, and use the media header/nonce/replay helpers directly.
-It should not duplicate JSON schema decisions in Swift.
+`Package.swift` builds the core for the Mac app, and CMake builds it for Windows. Both apps
+use its parsing, media headers, nonces and replay checks directly, and do not repeat the
+message rules in their own code.
 
 ## Phase 2 crypto and identity vectors
 
-The shared C ABI now exposes the deterministic parts of the Phase 2 security
+The shared C ABI exposes the deterministic parts of the Phase 2 security
 contract. Platform TLS and certificate parsing stay outside the core, but adapters
 must feed their observed facts and exporter bytes through these functions:
 
