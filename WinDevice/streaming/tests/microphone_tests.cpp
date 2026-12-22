@@ -127,6 +127,39 @@ void test_restart() {
     check(playout.stats().received == received, "a packet of the wrong length is ignored");
 }
 
+// Seen on a real Mac: audio runs 60 ms late for the first second and then catches up.
+void test_late_start() {
+    MicrophonePlayout playout(120u);
+    playout.begin(0u, 0u);
+    uint64_t next = 0u;
+    uint32_t queued = 0u;
+    int largest_step = 0;
+    int16_t previous = 0;
+    double early_level = 0.0;
+    double level = 0.0;
+    for (uint64_t step = 0u; step < 25u * 200u; ++step) {
+        const uint64_t now = step * kStepNs;
+        const uint64_t captured = step < 200u ? (step < 12u ? 0u : step - 12u) : step;
+        for (; next < captured; ++next) {
+            playout.insert(next * kStepFrames, tone(next * kStepFrames), now);
+        }
+        for (const int16_t sample : playout.pull(queued, now)) {
+            largest_step = (std::max)(largest_step, std::abs(sample - previous));
+            previous = sample;
+            ++queued;
+        }
+        queued -= (std::min)(queued, kStepFrames);
+        const double now_level = playout.stats().buffered_frames + queued;
+        early_level = step == 400u ? now_level : early_level;
+        level = step >= 20u * 200u ? (std::max)(level, now_level) : level;
+    }
+    std::cout << "late start: level " << early_level / 48.0 << " ms after 2 s, " << level / 48.0
+              << " ms after 20 s, largest step " << largest_step << '\n';
+    check(early_level > 160.0 * 48.0, "the catch-up adds delay at first");
+    check(level < 135.0 * 48.0, "that delay is gone within 20 seconds");
+    check(playout.stats().concealed == 0u && largest_step < 480, "removing it is inaudible");
+}
+
 // While muted the Mac sends nothing, but its timeline goes on.
 void test_mute() {
     MicrophonePlayout playout(120u);
@@ -162,6 +195,7 @@ int main() {
     test_drift(300.0);
     test_drift(-300.0);
     test_restart();
+    test_late_start();
     test_mute();
     return failures == 0 ? 0 : 1;
 }
