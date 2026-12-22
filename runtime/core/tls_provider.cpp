@@ -136,6 +136,7 @@ bool handshake_complete(SSL *connection, bool &complete) {
     if (complete) {
         return true;
     }
+    ERR_clear_error();
     const int result = SSL_do_handshake(connection);
     if (result == 1) {
         complete = true;
@@ -392,6 +393,7 @@ gm_status TlsSession::send_all(gm_bytes plaintext) {
     size_t written_total = 0u;
     while (written_total < plaintext.size) {
         size_t written = 0u;
+        ERR_clear_error();  // SSL_get_error also reads what other connections left.
         const int result = SSL_write_ex(
             impl_->connection.get(),
             plaintext.data + written_total,
@@ -432,6 +434,7 @@ gm_status TlsSession::receive(gm_mut_bytes output, size_t &received) {
     }
     for (int iteration = 0; iteration < 256; ++iteration) {
         size_t plaintext_size = 0u;
+        ERR_clear_error();  // SSL_get_error also reads what other connections left.
         const int result = SSL_read_ex(
             impl_->connection.get(),
             output.data,
