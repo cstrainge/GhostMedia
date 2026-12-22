@@ -215,7 +215,7 @@ Core Audio output.
 - [x] UDP path validation sender.
 - [x] Synthetic PCM packetizer and 5 ms pacer.
 - [ ] Client-side connection limits.
-- [ ] Sender-initiated rekey.
+- [x] Sender-initiated rekey.
 
 ### Apple output server
 
@@ -234,7 +234,7 @@ Core Audio output.
 - [ ] IPv6 link-local trace with scope handling.
 - [ ] Wi-Fi loss, reorder, duplicate, and flood tests.
 - [ ] Windows-initiated path expiry and retry.
-- [ ] Sender-initiated rekey.
+- [x] Sender-initiated rekey.
 - [ ] Service restart and receiver loss tests.
 - [ ] Simulated 30-minute epoch rollover.
 - [ ] Local stop, revoke, and headless-mode checks.
