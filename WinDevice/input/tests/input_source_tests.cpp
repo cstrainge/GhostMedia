@@ -287,6 +287,18 @@ void test_answers() {
     check(old.source.controlling(), "a message about an earlier control is ignored");
 }
 
+void test_restart() {
+    Bench bench;
+    bench.take();
+    bench.source.release(InputSource::End::stopped, bench.now);
+    bench.source.restart();
+    bench.wait(600);
+    bench.push();
+    check(bench.sent.back().kind == GM_INPUT_ENTER && bench.sent.back().control == 1u, "a new connection starts its numbers again");
+    bench.reply(GM_INPUT_ACCEPT);
+    check(bench.source.controlling(), "and works");
+}
+
 void test_alive() {
     Bench bench;
     bench.take();
@@ -371,6 +383,7 @@ int main() {
     test_return();
     test_getting_home();
     test_answers();
+    test_restart();
     test_alive();
     test_violations();
     test_no_bouncing();

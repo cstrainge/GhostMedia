@@ -1,8 +1,9 @@
-# Decides when the mouse goes to the other computer and when it comes home. It uses no
-# Windows interface, so that every case can be tested.
-add_library(GhostMediaWinInput STATIC input_source.cpp)
+# input_source decides when the mouse goes to the other computer and when it comes home. It
+# uses no Windows interface, so that every case can be tested. mouse_capture connects it to
+# the real mouse.
+add_library(GhostMediaWinInput STATIC input_source.cpp mouse_capture.cpp)
 target_include_directories(GhostMediaWinInput PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(GhostMediaWinInput PUBLIC GhostMedia::Core)
+target_link_libraries(GhostMediaWinInput PUBLIC GhostMedia::Core PRIVATE user32 wtsapi32)
 target_compile_features(GhostMediaWinInput PUBLIC cxx_std_20)
 if(MSVC)
     target_compile_options(GhostMediaWinInput PRIVATE /W4 /permissive-)
@@ -15,4 +16,11 @@ if(GM_BUILD_TESTS)
         target_compile_options(GhostMediaWinInputTests PRIVATE /W4 /permissive-)
     endif()
     add_test(NAME win_input_source COMMAND GhostMediaWinInputTests)
+
+    # Injects a little movement of its own, so it is run by hand on a desktop.
+    add_executable(GhostMediaWinMouseTests tests/mouse_capture_tests.cpp)
+    target_link_libraries(GhostMediaWinMouseTests PRIVATE GhostMediaWinInput user32)
+    if(MSVC)
+        target_compile_options(GhostMediaWinMouseTests PRIVATE /W4 /permissive-)
+    endif()
 endif()

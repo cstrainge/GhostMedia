@@ -1,0 +1,168 @@
+// Runs the capture on a real desktop with injected events that only it handles. The real
+// mouse keeps working, and nothing injected reaches another app.
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "mouse_capture.h"
+
+#include <windows.h>
+
+#include <cstdio>
+
+using namespace ghostmedia::win;
+
+namespace {
+
+constexpr ULONG_PTR kTag = 0x474D5432u;
+int failures = 0;
+
+void check(bool condition, const char *what) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL: %s\n", what);
+        ++failures;
+    }
+}
+
+void inject(DWORD flags, LONG x = 0, LONG y = 0, DWORD data = 0u) {
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    input.mi.dx = x;
+    input.mi.dy = y;
+    input.mi.mouseData = data;
+    input.mi.dwFlags = flags;
+    input.mi.dwExtraInfo = kTag;
+    SendInput(1u, &input, sizeof(input));
+}
+
+template <typename Condition> bool eventually(Condition condition) {
+    for (int wait = 0; wait < 200; ++wait) {
+        if (condition()) {
+            return true;
+        }
+        Sleep(5);
+    }
+    return false;
+}
+
+struct Peer {
+    void send(const gm_input_message &message) {
+        std::lock_guard lock(mutex);
+        sent.push_back(message);
+    }
+    size_t count(uint32_t kind) {
+        std::lock_guard lock(mutex);
+        size_t found = 0u;
+        for (const auto &message : sent) {
+            found += message.kind == kind ? 1u : 0u;
+        }
+        return found;
+    }
+    gm_input_message last(uint32_t kind) {
+        std::lock_guard lock(mutex);
+        for (auto message = sent.rbegin(); message != sent.rend(); ++message) {
+            if (message->kind == kind) {
+                return *message;
+            }
+        }
+        return {};
+    }
+    std::mutex mutex;
+    std::vector<gm_input_message> sent;
+};
+
+}
+
+int main() {
+    Peer peer;
+    MouseCapture::Config config;
+    config.only_tag = kTag;
+    config.send = [&](const gm_input_message &message) { peer.send(message); };
+    config.log = [](const std::string &text) { std::printf("  %s\n", text.c_str()); };
+    config.pointer = [] { return InputSource::Pointer{true, false, true, 777u}; };
+    MouseCapture capture(config);
+
+    const auto push = [] {
+        for (int index = 0; index < 20; ++index) { // Right for this test's edge, then undone.
+            inject(MOUSEEVENTF_MOVE, 5);
+            Sleep(2);
+        }
+    };
+    const auto reply = [&](uint32_t kind, uint32_t state = 0u) {
+        gm_input_message message{};
+        message.kind = kind;
+        message.control = peer.last(GM_INPUT_ENTER).control;
+        message.state = state;
+        capture.received(message);
+    };
+    POINT home{};
+    GetCursorPos(&home);
+
+    push();
+    Sleep(50);
+    check(peer.count(GM_INPUT_ENTER) == 0u, "nothing happens without a connection");
+    capture.connected(true);
+    push();
+    check(eventually([&] { return peer.count(GM_INPUT_ENTER) == 1u; }) && peer.last(GM_INPUT_ENTER).code == 777u, "a push asks");
+    reply(GM_INPUT_ACCEPT);
+    check(eventually([&] { return capture.controlling(); }), "accept takes the mouse");
+    if (!capture.controlling()) {
+        SetCursorPos(home.x, home.y);
+        return 1; // Never inject a click that could reach another app.
+    }
+    POINT before{};
+    GetCursorPos(&before);
+
+    // Each click must carry exactly the movement made before it.
+    LONG total = 0;
+    bool placed = true;
+    LARGE_INTEGER frequency{}, begin{}, end{};
+    QueryPerformanceFrequency(&frequency);
+    double slowest = 0.0;
+    for (int round = 0; round < 50; ++round) {
+        for (int step = 0; step < 20; ++step) {
+            QueryPerformanceCounter(&begin);
+            inject(MOUSEEVENTF_MOVE, 7, -2);
+            QueryPerformanceCounter(&end);
+            slowest = std::max(slowest, static_cast<double>(end.QuadPart - begin.QuadPart) * 1e3 / static_cast<double>(frequency.QuadPart));
+        }
+        total += 140;
+        inject(MOUSEEVENTF_XDOWN, 0, 0, XBUTTON2);
+        inject(MOUSEEVENTF_XUP, 0, 0, XBUTTON2);
+        const size_t expected = static_cast<size_t>(round + 1) * 2u;
+        check(eventually([&] { return peer.count(GM_INPUT_BUTTON) == expected; }), "a click arrives");
+        const auto click = peer.last(GM_INPUT_BUTTON);
+        placed = placed && click.total_x == total && click.total_y == -total * 2 / 7 && click.code == 5u;
+    }
+    check(placed, "every click lands where the mouse was");
+    inject(MOUSEEVENTF_WHEEL, 0, 0, static_cast<DWORD>(-240));
+    check(eventually([&] { return peer.last(GM_INPUT_WHEEL).wheel_vertical == -240; }), "scrolling arrives");
+    std::printf("  1000 movements and 50 clicks; the slowest movement held Windows up for %.2f ms\n", slowest);
+    POINT after{};
+    GetCursorPos(&after);
+    std::printf("  the pointer here moved %ld,%ld meanwhile (0,0 unless the real mouse moved)\n", after.x - before.x, after.y - before.y);
+
+    // The peer never answers `alive`, so the mouse must come home by itself.
+    const ULONGLONG silent = GetTickCount64();
+    check(eventually([&] { return !capture.controlling(); }) || eventually([&] { return !capture.controlling(); }), "silence brings it home");
+    std::printf("  home %llu ms after the last test input\n", GetTickCount64() - silent);
+
+    Sleep(600);
+    push();
+    check(eventually([&] { return peer.count(GM_INPUT_ENTER) == 2u; }), "it can cross again");
+    reply(GM_INPUT_ACCEPT);
+    check(eventually([&] { return capture.controlling(); }), "and take control again");
+    reply(GM_INPUT_MOVE);
+    check(eventually([&] { return capture.failed() && !capture.controlling(); }), "a broken peer loses the mouse at once");
+    push();
+    Sleep(50);
+    check(peer.count(GM_INPUT_ENTER) == 2u, "and gets nothing more");
+    capture.connected(true);
+    Sleep(600);
+    push();
+    check(eventually([&] { return peer.count(GM_INPUT_ENTER) == 3u; }) && peer.last(GM_INPUT_ENTER).control == 1u && !capture.failed(),
+          "a new connection starts afresh");
+    SetCursorPos(home.x, home.y);
+    std::puts(failures == 0 ? "all mouse capture tests passed" : "mouse capture tests FAILED");
+    return failures == 0 ? 0 : 1;
+}

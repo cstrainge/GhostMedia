@@ -35,7 +35,14 @@ InputSource::End reason_of(uint32_t reason) {
 }
 
 InputSource::InputSource(gm_input_edge edge, bool is_client, Send send, InputSourceTuning tuning)
-    : edge_(edge), send_(std::move(send)), tuning_(tuning), next_control_(is_client ? 1u : 2u) {}
+    : edge_(edge), send_(std::move(send)), tuning_(tuning), first_control_(is_client ? 1u : 2u), next_control_(first_control_) {}
+
+void InputSource::restart() {
+    next_control_ = first_control_;
+    control_ = 0u;
+    answer_due_ = false;
+    round_trip_.reset();
+}
 
 void InputSource::moved(int32_t x, int32_t y, const Pointer &pointer, Time now) {
     if (state_ == State::controlling) {

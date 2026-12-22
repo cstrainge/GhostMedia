@@ -66,6 +66,9 @@ public:
     // Takes the mouse back, whatever the other side does.
     void release(End reason, Time now);
 
+    // For a new connection, whose control numbers start again. Release the mouse first.
+    void restart();
+
     // What happened since the last call, if anything.
     std::optional<Ended> take_ended();
     std::optional<gm_input_refusal> take_refusal();
@@ -90,6 +93,7 @@ private:
     const InputSourceTuning tuning_;
 
     State state_ = State::local;
+    const uint32_t first_control_;
     uint32_t next_control_;
     uint32_t control_ = 0u;          // The last one asked for; 0 before the first.
     bool answer_due_ = false;        // control_ was given up before the target answered.
