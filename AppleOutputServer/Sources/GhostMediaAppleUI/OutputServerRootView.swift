@@ -43,10 +43,14 @@ public struct OutputServerRootView: View {
                     row("Buffered audio", "\(Int(health.bufferedMilliseconds.rounded())) ms")
                 }
             }
+            if model.pairing != nil || model.pairingError != nil {
+                Divider()
+                PairingView(model: model)
+            }
             Spacer(minLength: 0)
         }
         .padding(28)
-        .frame(minWidth: 480, minHeight: 260, alignment: .topLeading)
+        .frame(minWidth: 520, minHeight: 260, alignment: .topLeading)
     }
 
     private func row(_ label: String, _ value: String) -> some View {

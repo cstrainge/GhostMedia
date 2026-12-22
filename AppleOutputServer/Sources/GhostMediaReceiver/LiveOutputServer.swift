@@ -6,7 +6,7 @@ import GhostMediaAudio
 /// Runs a `ReceiverServer` for as long as the app is open, one client after another.
 /// The output device is open only during a session, so an idle app lets the Mac sleep.
 public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
-    private let configuration: @Sendable () throws -> ReceiverConfiguration
+    private let configuration: @Sendable () throws -> ReceiverConfiguration?
     private let output: AppleAudioOutput
     private let sink: PausableSink
     private let lock = NSLock()
@@ -18,8 +18,9 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private var clientLabel = "Windows PC"
     private var continuations: [UUID: AsyncStream<OutputServerSnapshot>.Continuation] = [:]
 
-    /// `configuration` is evaluated at each start, off the main thread.
-    public init(configuration: @escaping @Sendable () throws -> ReceiverConfiguration) throws {
+    /// `configuration` is evaluated at each start, off the main thread. Nil means that no
+    /// client is paired yet.
+    public init(configuration: @escaping @Sendable () throws -> ReceiverConfiguration?) throws {
         self.configuration = configuration
         output = try AppleAudioOutput()
         sink = PausableSink(output)
@@ -28,7 +29,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     public func start() async {
         let current = lock.withLock { () -> Int? in
             switch state {
-            case .stopped, .failed: break
+            case .stopped, .needsPairing, .failed: break
             default: return nil
             }
             generation += 1
@@ -37,11 +38,15 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         }
         guard let current else { return }
         do {
-            let created = try ReceiverServer(
-                configuration: configuration(), sink: sink,
-                onEvent: { [weak self] in self?.handle($0, generation: current) }
-            )
-            lock.withLock { server = created }
+            guard let configuration = try configuration() else {
+                return update(.needsPairing, generation: current)
+            }
+            guard let created = try await open(configuration, generation: current) else { return }
+            let isCurrent = lock.withLock { () -> Bool in
+                if generation == current { server = created }
+                return generation == current
+            }
+            guard isCurrent else { return }
             publish()
             let thread = Thread { [weak self] in
                 Self.serve(created) { self?.sessionEnded(lost: $0, generation: current) }
@@ -52,6 +57,26 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         } catch {
             update(.failed(message: "Could not start: \(error)"), generation: current)
         }
+    }
+
+    /// Retries while the previous control thread still holds the ports. Returns nil if
+    /// stopped meanwhile.
+    private func open(
+        _ configuration: ReceiverConfiguration, generation: Int
+    ) async throws -> ReceiverServer? {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while lock.withLock({ self.generation == generation }) {
+            do {
+                return try ReceiverServer(
+                    configuration: configuration, sink: sink,
+                    onEvent: { [weak self] in self?.handle($0, generation: generation) }
+                )
+            } catch {
+                guard ContinuousClock.now < deadline else { throw error }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        return nil
     }
 
     /// Silences output at once. The control thread ends at its next message or timeout,

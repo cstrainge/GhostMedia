@@ -555,3 +555,43 @@ func trustStoreApprovalAndRevocationFailClosed() throws {
     let revoked = try #require(try trustStore.record(for: peer))
     #expect(revoked.isRevoked)
 }
+
+@Test
+func peerIDsParseLeniently() throws {
+    let digest = Data((0..<32).map { UInt8(truncatingIfNeeded: $0 * 37 + 5) })
+    let peerID = try ProtocolCore.peerID(forSPKIDigest: digest)
+    #expect(try ProtocolCore.spkiDigest(forPeerID: peerID) == digest)
+    let pasted = " " + peerID.uppercased().enumerated()
+        .map { $0.offset % 4 == 3 ? "\($0.element)\r\n" : "\($0.element)" }.joined()
+    #expect(try ProtocolCore.spkiDigest(forPeerID: pasted) == digest)
+    #expect(throws: PeerIDError.wrongLength(51)) {
+        try ProtocolCore.spkiDigest(forPeerID: String(peerID.dropLast()))
+    }
+    #expect(throws: PeerIDError.invalidCharacter("1")) {
+        try ProtocolCore.spkiDigest(forPeerID: "1" + peerID.dropFirst())
+    }
+    // The last character carries one digest bit and four padding bits.
+    #expect(throws: PeerIDError.notCanonical) {
+        try ProtocolCore.spkiDigest(forPeerID: peerID.dropLast() + "b")
+    }
+}
+
+@Test
+func approvingAnotherClientRevokesTheFirst() throws {
+    let store = MemorySecureStore()
+    let clients = PairedClientStore(store: store)
+    let trust = AppleTrustStore(store: store)
+    let first = Data(repeating: 1, count: 32), second = Data(repeating: 2, count: 32)
+    #expect(try clients.current() == nil)
+    try clients.approve(spkiDigest: first, label: "Desk")
+    #expect(try clients.current()?.label == "Desk")
+    #expect(try !trust.authorizes(peerSPKIDigest: first, permission: .provideMicrophone))
+    #expect(try !trust.authorizes(peerSPKIDigest: first, permission: .provideCamera))
+    try clients.approve(spkiDigest: second, label: "Laptop")
+    #expect(try clients.current()?.spkiDigest == second)
+    #expect(try !trust.authorizes(peerSPKIDigest: first, permission: .connect))
+    try clients.forget()
+    #expect(try clients.current() == nil)
+    try clients.approve(spkiDigest: second, label: "Laptop")
+    #expect(try clients.current()?.spkiDigest == second)
+}

@@ -14,14 +14,42 @@ struct GhostMediaMacApp: App {
         Window("GhostMedia", id: "main") {
             OutputServerRootView(configuration: configuration, model: delegate.model)
         }
-        .defaultSize(width: 520, height: 300)
+        .defaultSize(width: 560, height: 460)
 
         MenuBarExtra {
             OutputServerMenu(model: delegate.model) { NSApplication.shared.terminate(nil) }
         } label: {
-            Image(systemName: delegate.model.menuBarSymbol)
+            menuBarIcon
                 .accessibilityLabel("GhostMedia: \(delegate.model.snapshot.statusText)")
         }
+    }
+
+    /// The ghost, faded while nothing is connected; a symbol when paused or failed.
+    private var menuBarIcon: Image {
+        let snapshot = delegate.model.snapshot
+        if case .failed = snapshot.state { return Image(systemName: delegate.model.menuBarSymbol) }
+        if snapshot.isPaused { return Image(systemName: "speaker.slash") }
+        let isConnected = switch snapshot.state {
+        case .connected, .streaming: true
+        default: false
+        }
+        guard let icon = isConnected ? Self.ghost : Self.fadedGhost else {
+            return Image(systemName: delegate.model.menuBarSymbol)  // Not run from the app bundle.
+        }
+        return Image(nsImage: icon)
+    }
+
+    private static let ghost = templateGhost(opacity: 1)
+    private static let fadedGhost = templateGhost(opacity: 0.5)
+
+    private static func templateGhost(opacity: CGFloat) -> NSImage? {
+        guard let source = Bundle.main.image(forResource: "MenuBarTemplate") else { return nil }
+        let image = NSImage(size: source.size, flipped: false) { bounds in
+            source.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: opacity)
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 }
 
@@ -45,10 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func makeModel() -> OutputServerModel {
-        guard CommandLine.arguments.contains("--phase3-test") else {
-            return OutputServerModel(service: nil, unavailableReason: "Pairing is not available yet")
-        }
         do {
+            guard CommandLine.arguments.contains("--phase3-test") else {
+                let pairing = LocalPairing()
+                return OutputServerModel(
+                    service: try LiveOutputServer { try pairing.receiverConfiguration() },
+                    pairing: pairing
+                )
+            }
             let server = try LiveOutputServer { try .phase3Test() }
             return OutputServerModel(
                 service: server,

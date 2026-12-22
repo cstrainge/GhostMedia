@@ -133,7 +133,7 @@ let package = Package(
         .testTarget(
             name: "GhostMediaReceiverTests",
             dependencies: [
-                "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
                 "GhostMediaProtocolBridge", "GhostMediaReceiver",
             ],
             path: "AppleOutputServer/Tests/GhostMediaReceiverTests"

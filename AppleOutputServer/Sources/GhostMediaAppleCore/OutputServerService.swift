@@ -2,6 +2,8 @@ import Foundation
 
 public enum OutputServerState: Equatable, Sendable {
     case stopped
+    /// Nothing listens until a client is approved.
+    case needsPairing
     /// Waiting for a client. `connectionLost` is true after a session ended unexpectedly.
     case listening(connectionLost: Bool)
     case connected(clientLabel: String)
@@ -51,6 +53,7 @@ public struct OutputServerSnapshot: Equatable, Sendable {
     public var statusText: String {
         switch state {
         case .stopped: "Not running"
+        case .needsPairing: "Not paired"
         case .listening(connectionLost: true): "Connection lost"
         case .listening(connectionLost: false): isPaused ? "Audio paused" : "Ready to receive"
         case .connected(let client): "Connected to \(client)"

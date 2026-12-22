@@ -121,9 +121,12 @@ final class MediaWorker: @unchecked Sendable {
         thread.start()
     }
 
+    /// Stops accepting media without waiting for the thread.
+    func requestExit() { lock.withLock { isExiting = true } }
+
     /// Waits for the thread to end, so the socket and sink are free afterwards.
     func shutDown() {
-        lock.withLock { isExiting = true }
+        requestExit()
         finished.wait()
     }
 

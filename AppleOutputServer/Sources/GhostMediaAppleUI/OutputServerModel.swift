@@ -6,16 +6,21 @@ import Observation
 @Observable
 public final class OutputServerModel {
     public private(set) var snapshot = OutputServerSnapshot(state: .stopped)
+    public private(set) var pairing: PairingStatus?
+    public private(set) var pairingError: String?
     /// Shown prominently, for example while public test keys are in use.
     public let warning: String?
 
     @ObservationIgnored private let service: (any OutputServerService)?
+    @ObservationIgnored private let pairingService: (any PairingService)?
 
     /// A nil service shows `unavailableReason` and starts nothing.
     public init(
-        service: (any OutputServerService)?, warning: String? = nil, unavailableReason: String = ""
+        service: (any OutputServerService)?, pairing: (any PairingService)? = nil,
+        warning: String? = nil, unavailableReason: String = ""
     ) {
         self.service = service
+        pairingService = pairing
         self.warning = warning
         if service == nil { snapshot = OutputServerSnapshot(state: .failed(message: unavailableReason)) }
     }
@@ -25,6 +30,7 @@ public final class OutputServerModel {
     /// Starts the service and follows it until the task is cancelled.
     public func run() async {
         guard let service else { return }
+        await loadPairing()
         let snapshots = service.snapshots()
         await service.start()
         for await snapshot in snapshots { self.snapshot = snapshot }
@@ -33,11 +39,53 @@ public final class OutputServerModel {
     public func togglePause() { service?.setPaused(!snapshot.isPaused) }
     public func stop() async { await service?.stop() }
 
+    // MARK: - Pairing
+
+    /// Returns the canonical ID to compare, or nil after setting `pairingError`.
+    func checkPeerID(_ text: String) async -> String? {
+        var result: String?
+        await reportingErrors { result = try await $0.canonicalPeerID(from: text) }
+        return result
+    }
+
+    func approveClient(peerID: String, label: String) async {
+        await reportingErrors { try await $0.approve(peerID: peerID, label: label) }
+        await restart()
+    }
+
+    func forgetClient() async {
+        await reportingErrors { try await $0.forget() }
+        await restart()
+    }
+
+    private func restart() async {
+        await service?.stop()
+        await loadPairing()
+        await service?.start()
+    }
+
+    private func loadPairing() async {
+        guard let pairingService else { return }
+        do { pairing = try await pairingService.status() } catch {
+            pairingError = "Could not read the Keychain: \(error)"
+        }
+    }
+
+    private func reportingErrors(_ body: (any PairingService) async throws -> Void) async {
+        guard let pairingService else { return }
+        pairingError = nil
+        do { try await body(pairingService) } catch let error as PairingInputError {
+            pairingError = error.message
+        } catch {
+            pairingError = "Could not update pairing: \(error)"
+        }
+    }
+
     public var menuBarSymbol: String {
         switch snapshot.state {
         case .streaming: snapshot.isPaused ? "speaker.slash" : "hifispeaker.2.fill"
         case .connected: "hifispeaker.2.fill"
-        case .listening, .stopped: "hifispeaker.2"
+        case .listening, .stopped, .needsPairing: "hifispeaker.2"
         case .failed: "exclamationmark.triangle"
         }
     }

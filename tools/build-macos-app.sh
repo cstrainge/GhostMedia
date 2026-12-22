@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Builds dist/GhostMedia.app, signed ad hoc for use on this Mac only.
+# Builds dist/GhostMedia.app for use on this Mac only. Set GM_SIGN_IDENTITY to a code-signing
+# identity so that the Keychain recognizes the app after a rebuild; the default is ad hoc.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 scratch_path="${GM_SCRATCH_PATH:-$repo_root/.build}"
 dist_path="${GM_DIST_PATH:-$repo_root/dist}"
+sign_identity="${GM_SIGN_IDENTITY:--}"
 
 build=(xcrun swift build --package-path "$repo_root" --scratch-path "$scratch_path"
     --configuration release --product GhostMediaMac)
@@ -41,8 +43,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/GhostMedia"
-codesign --force --sign - "$app/Contents/Frameworks/OpenSSL.framework"
-codesign --force --sign - "$app"
+codesign --force --sign "$sign_identity" "$app/Contents/Frameworks/OpenSSL.framework"
+codesign --force --sign "$sign_identity" "$app"
 codesign --verify --strict --deep "$app"
 
 rm -rf "$dist_path/GhostMedia.app"

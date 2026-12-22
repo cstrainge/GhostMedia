@@ -7,15 +7,19 @@ public struct ReceiverConfiguration: Sendable {
     public var identity: AppleOutputIdentity
     /// The one Windows client allowed to connect.
     public var clientSPKIDigest: Data
+    /// The user's name for that client. Nil shows the name it gives itself.
+    public var clientLabel: String?
     /// Zero picks a free port.
     public var tcpPort: UInt16
     public var udpPort: UInt16
 
     public init(
-        identity: AppleOutputIdentity, clientSPKIDigest: Data, tcpPort: UInt16, udpPort: UInt16
+        identity: AppleOutputIdentity, clientSPKIDigest: Data, clientLabel: String? = nil,
+        tcpPort: UInt16, udpPort: UInt16
     ) {
         self.identity = identity
         self.clientSPKIDigest = clientSPKIDigest
+        self.clientLabel = clientLabel
         self.tcpPort = tcpPort
         self.udpPort = udpPort
     }
@@ -77,8 +81,14 @@ public final class ReceiverServer: @unchecked Sendable {
 
     public var isCancelled: Bool { lock.withLock { cancelled } }
 
-    /// Makes `serveOne` throw `ReceiverError.cancelled` within the control timeout.
-    public func cancel() { lock.withLock { cancelled = true } }
+    /// Stops media at once, and makes `serveOne` throw `ReceiverError.cancelled` within
+    /// the control timeout.
+    public func cancel() {
+        lock.withLock {
+            cancelled = true
+            worker?.requestExit()
+        }
+    }
 
     /// Waits for one connection and blocks until it closes. Returns normally only if
     /// the client closed the session properly.
@@ -165,9 +175,14 @@ public final class ReceiverServer: @unchecked Sendable {
                 let created = MediaWorker(
                     socket: udp, sink: sink, peerHost: host, peerPort: port, sessionID: sessionID
                 )
-                lock.withLock { worker = created }
+                lock.withLock {
+                    worker = created
+                    if cancelled { created.requestExit() }
+                }
                 created.start()
-                onEvent(.identified(clientName: message.clientName ?? ""))
+                onEvent(.identified(
+                    clientName: configuration.clientLabel ?? message.clientName ?? ""
+                ))
                 try sendResult(tls, id: id, [
                     "version": 1, "role": "apple-output-server", "server_id": serverID,
                     "session_id": sessionText, "boot_id": bootID, "udp_port": Int(udpPort),
