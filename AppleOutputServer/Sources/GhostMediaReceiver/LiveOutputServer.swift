@@ -50,9 +50,10 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
             logTotals("changed, live: \(self?.microphone?.isRunning ?? false)")
         }
         camera?.observe { [weak self] in self?.publish() }
-        microphone?.observeDeviceChange { [output] isChanging in
+        microphone?.observeDeviceChange { [weak self, output] isChanging in
             output.setQuiet(isChanging)
             logTotals(isChanging ? "device changing" : "device settled")
+            self?.logTotals()
         }
     }
 
@@ -228,8 +229,10 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private func logTotals() {
         if let metrics = lock.withLock({ server })?.metrics, let jitter = metrics.playout?.jitter {
             Self.log.notice("""
-                audio totals: \(metrics.audioPackets) received, \(jitter.latePackets) late, \
-                \(jitter.concealedPackets) concealed, \(metrics.outputUnderflows) underflows
+                audio totals: \(metrics.audioPackets) received, \(metrics.missingPackets) missing, \
+                \(metrics.droppedDatagrams) dropped (\(jitter.earlyPackets) early, \
+                \(jitter.latePackets) late), \(jitter.concealedPackets) concealed, \
+                \(jitter.reprimes) reprimes, \(metrics.outputUnderflows) underflows
                 """)
         }
         if let video = camera?.statistics {

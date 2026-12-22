@@ -7,6 +7,8 @@ public struct ReceiverMetrics: Equatable, Sendable {
     public internal(set) var audioPackets: UInt64 = 0
     /// Datagrams dropped for any reason before reaching the jitter buffer.
     public internal(set) var droppedDatagrams: UInt64 = 0
+    /// Gaps in the speaker stream's sequence numbers: packets that never reached this app.
+    public internal(set) var missingPackets: UInt64 = 0
     public internal(set) var challengesAnswered: UInt64 = 0
     public internal(set) var feedbackSent: UInt64 = 0
     public internal(set) var outputUnderflows: UInt64 = 0
@@ -21,6 +23,7 @@ struct MediaEpoch {
     let reverse: DirectionalKeys
     var replay: ReplayWindow
     var nextSequence: UInt64
+    var highestReceived: UInt64?
     /// Set once a newer epoch replaces this one.
     var expiresAt: UInt64?
 
@@ -346,6 +349,15 @@ final class MediaWorker: @unchecked Sendable {
               (try? stream.epochs[index].replay.accept(sequence: header.sequence)) == .accepted
         else { return false }
         let isMicrophone = stream.audioDirection == .appleToWindows
+        if !isMicrophone {
+            if let highest = stream.epochs[index].highestReceived, header.sequence < highest {
+                if metrics.missingPackets > 0 { metrics.missingPackets -= 1 }  // Only delayed.
+            } else {
+                let highest = stream.epochs[index].highestReceived ?? header.sequence &- 1
+                metrics.missingPackets &+= header.sequence &- highest &- 1
+                stream.epochs[index].highestReceived = header.sequence
+            }
+        }
         if isMicrophone { microphone = stream } else { speakers = stream }
 
         if header.kind == .pathChallenge {

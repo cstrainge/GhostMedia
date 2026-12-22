@@ -116,6 +116,7 @@ func audioIsAcceptedOnlyAuthenticatedFreshAndAfterStart() throws {
     let metrics = client.finish()
     #expect(metrics.audioPackets == 2)
     #expect(metrics.droppedDatagrams == 5)
+    #expect(metrics.missingPackets == 0)
     #expect(metrics.challengesAnswered == 2)
 }
 
@@ -136,6 +137,31 @@ func restartDropsAudioFromTheEarlierSegment() throws {
     #expect(metrics.audioPackets == 2)
     #expect(metrics.droppedDatagrams == 2)
     #expect(metrics.playout?.jitter.bufferedFrames == 240)
+}
+
+@Test
+func missingPacketsAreSequenceGapsNotReordering() throws {
+    let client = try Client()
+    client.worker.send(.start(firstMediaTimestamp: 0))
+    for sequence: UInt64 in [100, 101, 105, 103] {
+        try client.send(.audio, sequence: sequence, timestamp: (sequence - 100) * 240)
+    }
+    try client.sync(sequence: 106)
+    #expect(client.finish().missingPackets == 2)  // 102 and 104; 103 was only delayed.
+}
+
+@Test
+func audioArrivingWhileNoDeviceIsPlayingIsCountedAsEarly() throws {
+    let client = try Client()  // Its output never opens.
+    client.worker.send(.start(firstMediaTimestamp: 0))
+    for index: UInt64 in 0..<140 {  // 0.7 s, about as long as opening the microphone takes.
+        try client.send(.audio, sequence: index, timestamp: index * 240)
+    }
+    try client.sync(sequence: 140)
+    let metrics = client.finish()
+    let early = try #require(metrics.playout).jitter.earlyPackets
+    #expect(early > 0 && metrics.audioPackets + early == 140)
+    #expect(metrics.droppedDatagrams == early && metrics.missingPackets == 0)
 }
 
 @Test
