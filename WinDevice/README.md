@@ -65,3 +65,27 @@ For the secured Phase 3 synthetic-media fixture, see
 TLS, TLS-exporter keys, protected UDP path validation, and a deterministic PCM sender.
 Use `--expect-server-id <uuid>` once the Mac harness has a stable test server ID so
 the Windows probe rejects an unexpected peer identity during `session.hello`.
+
+
+## Continuous streaming
+
+`GhostMediaWinStreaming` under `streaming/` runs one continuous, secured 48 kHz
+stereo PCM stream: 5 ms pacing, path refresh, pings, and a clean restart after
+120 ms of dropped audio. `GhostMediaStreamClient` under `tools/stream_client/`
+drives it from the command line. It needs an Apple receiver that accepts a
+continuous stream; the Phase 3 harness stops after 8 packets.
+
+```powershell
+.\out\build\windows-msvc\WinDevice\tools\stream_client\Debug\GhostMediaStreamClient.exe --connect <apple-ipv4> 51837 --phase3-test --source system
+```
+
+`--source system` captures the default output device through WASAPI loopback and
+follows changes of default device. This is an interim source until the virtual
+driver exists, so the PC's own output keeps playing. `--source tone` (the
+default) sends a 440 Hz tone. Press Ctrl+C to stop.
+
+Rekey is not implemented, so a run ends itself after 29 minutes. The client uses
+the public Phase 3 test identities; use it only on a private network.
+
+CTest covers streaming and the capture queue. To check capture on the real output
+device, run `GhostMediaWinCaptureTests device`, which plays a near-silent tone.

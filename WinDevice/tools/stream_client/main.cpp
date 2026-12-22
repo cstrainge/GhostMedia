@@ -1,5 +1,6 @@
-// Streams a steady 440 Hz tone to an Apple output server until Ctrl+C.
+// Streams a test tone or this PC's audio to an Apple output server until Ctrl+C.
 
+#include "loopback_source.h"
 #include "stream_session.h"
 
 #define NOMINMAX
@@ -40,8 +41,9 @@ BOOL WINAPI on_console_event(DWORD event) {
 }
 
 void print_usage() {
-    std::cerr << "usage: GhostMediaStreamTone --connect <ipv4> <port> --phase3-test\n"
-                 "           [--seconds <1..1700>] [--udp-port <1..65535>]\n"
+    std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> --phase3-test\n"
+                 "           [--source tone|system] [--seconds <1..1700>] [--udp-port <1..65535>]\n"
+                 "--source system sends what this PC is playing; the default is a 440 Hz tone.\n"
                  "--phase3-test uses public lab identities; use it only on a private network.\n";
 }
 
@@ -75,6 +77,7 @@ int main(int argument_count, char **arguments) {
     StreamConfig config;
     std::chrono::seconds duration{0};
     bool phase3_test = false;
+    bool system_audio = false;
     try {
         for (int index = 1; index < argument_count; ++index) {
             const std::string_view argument = arguments[index];
@@ -84,6 +87,12 @@ int main(int argument_count, char **arguments) {
             } else if (argument == "--connect" && remaining >= 2) {
                 config.host = arguments[++index];
                 config.port = static_cast<uint16_t>(parse_number(arguments[++index], 1u, 65535u));
+            } else if (argument == "--source" && remaining >= 1) {
+                const std::string_view source = arguments[++index];
+                if (source != "tone" && source != "system") {
+                    throw std::invalid_argument("--source must be tone or system");
+                }
+                system_audio = source == "system";
             } else if (argument == "--seconds" && remaining >= 1) {
                 duration = std::chrono::seconds(parse_number(arguments[++index], 1u, 1700u));
             } else if (argument == "--udp-port" && remaining >= 1) {
@@ -103,6 +112,8 @@ int main(int argument_count, char **arguments) {
 
     int exit_code = 0;
     std::unique_ptr<StreamSession> session;
+    std::unique_ptr<LoopbackSource> system;
+    const auto log = [](const std::string &message) { std::cout << (message + '\n') << std::flush; };
     try {
         const Identity client = make_identity(kPhase3WindowsPrivateKey);
         const Identity server = make_identity(kPhase3ApplePrivateKey);
@@ -114,12 +125,16 @@ int main(int argument_count, char **arguments) {
         config.expected_server_id = kPhase3ServerId;
         SetConsoleCtrlHandler(on_console_event, TRUE);
 
-        session = std::make_unique<StreamSession>(
-            config, [](const std::string &message) { std::cout << message << std::endl; });
+        session = std::make_unique<StreamSession>(config, log);
         session->connect();
-        std::cout << "streaming a 440 Hz tone; press Ctrl+C to stop" << std::endl;
+        log(std::string("streaming ") + (system_audio ? "system audio" : "a 440 Hz tone") +
+            "; press Ctrl+C to stop");
         ToneSource tone;
-        session->run(tone, stop_requested, duration);
+        if (system_audio) {
+            system = std::make_unique<LoopbackSource>(log);
+        }
+        AudioSource &source = system_audio ? static_cast<AudioSource &>(*system) : tone;
+        session->run(source, stop_requested, duration);
     } catch (const std::exception &error) {
         std::cerr << "error: " << error.what() << '\n';
         exit_code = 1;
@@ -132,6 +147,12 @@ int main(int argument_count, char **arguments) {
                   << ", feedback packets: " << stats.feedback_received << '\n'
                   << "latest packet: " << stats.max_late_us / 1000.0 << " ms late, " << stats.late_over_2ms
                   << " more than 2 ms late\n";
+    }
+    if (system) {
+        const CaptureStats stats = system->stats();
+        std::cout << "captured frames: " << stats.frames_captured << ", dropped: " << stats.frames_dropped
+                  << ", silent packets: " << stats.silent_packets << ", drift corrections: "
+                  << stats.adjusted_packets << '\n';
     }
     return exit_code;
 }

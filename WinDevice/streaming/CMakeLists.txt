@@ -1,4 +1,6 @@
 add_library(GhostMediaWinStreaming STATIC
+    capture_queue.cpp
+    loopback_source.cpp
     media_crypto.cpp
     packet_pacer.cpp
     stream_session.cpp
@@ -10,7 +12,8 @@ target_link_libraries(GhostMediaWinStreaming
         GhostMedia::Core
         GhostMedia::Runtime
     PRIVATE
-        avrt)
+        avrt
+        ole32)
 target_compile_features(GhostMediaWinStreaming PUBLIC cxx_std_20)
 
 if(MSVC)
@@ -25,6 +28,17 @@ if(GM_BUILD_TESTS)
     if(MSVC)
         target_compile_options(GhostMediaWinStreamingTests PRIVATE /W4 /permissive-)
     endif()
+
+    add_executable(GhostMediaWinCaptureTests tests/capture_tests.cpp)
+    target_link_libraries(GhostMediaWinCaptureTests PRIVATE GhostMediaWinStreaming ole32)
+    if(MSVC)
+        target_compile_options(GhostMediaWinCaptureTests PRIVATE /W4 /permissive-)
+    endif()
+    # The "device" scenario needs an audio device, so it is run by hand.
+    foreach(scenario queue drift_none drift_fast drift_slow)
+        add_test(NAME win_capture_${scenario}
+            COMMAND GhostMediaWinCaptureTests ${scenario})
+    endforeach()
 
     # Separate CTest entries so the timed scenarios run in parallel.
     foreach(scenario steady stall path_loss)
