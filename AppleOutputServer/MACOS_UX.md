@@ -27,8 +27,8 @@ Quit
 Connection status is a concise, human-readable line, such as:
 
 - `Ready to receive`
-- `Connected to Windows PC`
-- `Streaming from Windows PC`
+- `Connected to Windows client`
+- `Streaming from Windows client`
 - `Audio paused`
 - `Connection lost`
 

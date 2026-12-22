@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Builds dist/GhostMedia-<version>.dmg for other people's Macs: the app, a link to
 # /Applications to drag it to, and the licences. The app is signed ad hoc, so macOS blocks a
-# downloaded copy until its owner allows it. Set GM_RELEASE_IDENTITY to a Developer ID
-# Application identity to sign with that; this script does not notarize.
+# downloaded copy until its owner allows it. Set GM_RELEASE_IDENTITY to sign with an identity
+# instead, so that macOS recognizes the app after an update; this script does not notarize.
+# An Apple Development identity publishes your email address, so it also needs
+# GM_ALLOW_EMAIL_IN_SIGNATURE=1.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,9 +21,9 @@ GM_DIST_PATH="$stage/app" GM_SIGN_IDENTITY="${GM_RELEASE_IDENTITY:--}" \
     "$repo_root/tools/build-macos-app.sh"
 app="$stage/app/GhostMedia.app"
 
-# Nothing public may identify the person who built it.
+# Nothing public may identify the person who built it, unless they chose that.
 signature="$(codesign -dvv "$app" 2>&1)"
-if [[ "$signature" == *"Authority=Apple Development"* ]]; then
+if [[ "$signature" == *"Authority=Apple Development"* && -z "${GM_ALLOW_EMAIL_IN_SIGNATURE:-}" ]]; then
     echo "error: this signature contains an email address" >&2
     exit 1
 fi

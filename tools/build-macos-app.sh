@@ -42,16 +42,16 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Apps on your paired PC can record from this Mac's microphone, only after you allow it in GhostMedia.</string>
+    <string>Apps on your paired client can record from this Mac's microphone, only after you allow it in GhostMedia.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Apps on your paired PC can use this Mac's camera, only after you allow it in GhostMedia.</string>
+    <string>Apps on your paired client can use this Mac's camera, only after you allow it in GhostMedia.</string>
     <key>NSCameraUseContinuityCameraDeviceType</key><true/>
     <key>NSBonjourServices</key>
     <array>
         <string>_ghostmedia._tcp</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>GhostMedia receives audio from your Windows PC over the local network.</string>
+    <string>GhostMedia receives audio from your paired client over the local network.</string>
 </dict>
 </plist>
 PLIST

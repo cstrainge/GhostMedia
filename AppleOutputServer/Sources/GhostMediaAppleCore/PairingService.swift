@@ -37,7 +37,7 @@ public enum PairingInputError: Error, Equatable, Sendable {
     public var message: String {
         switch self {
         case .invalidPeerID: "That isn't a complete GhostMedia ID. Copy all 52 characters."
-        case .ownPeerID: "That's this Mac's own ID. Enter the ID shown on your PC."
+        case .ownPeerID: "That's this server's own ID. Enter the ID shown on the client."
         case .microphoneBlocked:
             "macOS is blocking the microphone. Allow GhostMedia in System Settings > "
                 + "Privacy & Security > Microphone, then try again."
