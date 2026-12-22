@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="202 246 620 620">
+  <path fill-rule="evenodd" d="M 344 770 V 500 A 168 168 0 0 1 680 500 V 770 C 680 840 640.8 840 612.8 770 C 594.8 725 563.6 725 545.6 770 C 517.6 840 506.4 840 478.4 770 C 460.4 725 429.2 725 411.2 770 C 383.2 840 344 840 344 770 Z M 400 560 a 42 58 0 1 0 84 0 a 42 58 0 1 0 -84 0 Z M 540 560 a 42 58 0 1 0 84 0 a 42 58 0 1 0 -84 0 Z" fill="#000"/><path d="M 290 520 V 500 A 222 222 0 0 1 734 500 V 520" fill="none" stroke="#000" stroke-width="42" stroke-linecap="round"/><rect x="230" y="472" width="80" height="164" rx="38" fill="#000"/><rect x="714" y="472" width="80" height="164" rx="38" fill="#000"/>
+</svg>
