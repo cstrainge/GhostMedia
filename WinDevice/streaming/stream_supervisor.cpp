@@ -40,10 +40,35 @@ milliseconds ReconnectBackoff::next(double random) {
 }
 
 StreamSupervisor::StreamSupervisor(StreamConfig config, StreamSession::Log log)
-    : config_(std::move(config)), log_(std::move(log)) {
+    : config_(std::move(config)), last_good_{config_.host, config_.port}, log_(std::move(log)) {
     if (!log_) {
         log_ = [](const std::string &) {};
     }
+}
+
+void StreamSupervisor::follow_server(Find find, Connected connected) {
+    find_ = std::move(find);
+    connected_ = std::move(connected);
+}
+
+// Goes through whatever is announced, then back to the last address that worked.
+void StreamSupervisor::try_next_address(const std::atomic<bool> &stop) {
+    if (!find_) {
+        return;
+    }
+    const ServerAddress current{config_.host, config_.port};
+    if (current == last_good_) {
+        untried_ = find_(stop);
+        std::erase(untried_, last_good_);
+    }
+    ServerAddress next = last_good_;
+    if (!untried_.empty()) {
+        next = untried_.back();
+        untried_.pop_back();
+        log_("trying the address announced at " + next.host + ":" + std::to_string(next.port));
+    }
+    config_.host = next.host;
+    config_.port = next.port;
 }
 
 void StreamSupervisor::run_session(AudioSource &source, const std::atomic<bool> &stop) {
@@ -64,6 +89,10 @@ void StreamSupervisor::run_session(AudioSource &source, const std::atomic<bool> 
     {
         const std::lock_guard lock(mutex_);
         ++sessions_;
+    }
+    last_good_ = {config_.host, config_.port};
+    if (connected_) {
+        connected_(last_good_);
     }
     session->run(source, stop);
 }
@@ -95,6 +124,9 @@ void StreamSupervisor::run(AudioSource &source, const std::atomic<bool> &stop) {
         if (problem != last_problem) {
             log_(problem + "; retrying until the server answers");
             last_problem = problem;
+        }
+        if (sessions() == sessions_before) {
+            try_next_address(stop);
         }
         const auto resume = Clock::now() + backoff.next(uniform(generator));
         while (!stop && Clock::now() < resume) {

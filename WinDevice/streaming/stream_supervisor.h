@@ -1,9 +1,12 @@
 #pragma once
 
+#include "server_browser.h"
 #include "stream_session.h"
 
 #include <chrono>
+#include <functional>
 #include <mutex>
+#include <vector>
 
 namespace ghostmedia::win {
 
@@ -24,6 +27,13 @@ class StreamSupervisor {
 public:
     StreamSupervisor(StreamConfig config, StreamSession::Log log);
 
+    // Optional. find looks for other addresses when the current one does not answer, and
+    // connected reports each address that led to the authenticated server. Both run on
+    // the thread that calls run(); set them first.
+    using Find = std::function<std::vector<ServerAddress>(const std::atomic<bool> &stop)>;
+    using Connected = std::function<void(const ServerAddress &)>;
+    void follow_server(Find find, Connected connected);
+
     // Returns once stop is set, which can take one network timeout.
     void run(AudioSource &source, const std::atomic<bool> &stop);
 
@@ -34,7 +44,13 @@ public:
 private:
     void run_session(AudioSource &source, const std::atomic<bool> &stop);
 
-    StreamConfig config_;
+    void try_next_address(const std::atomic<bool> &stop);
+
+    StreamConfig config_; // Its address is the one to try next.
+    ServerAddress last_good_;
+    std::vector<ServerAddress> untried_;
+    Find find_;
+    Connected connected_;
     StreamSession::Log log_;
     mutable std::mutex mutex_; // Guards everything below.
     std::shared_ptr<StreamSession> current_;

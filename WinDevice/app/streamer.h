@@ -1,9 +1,11 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -36,7 +38,9 @@ public:
         bool microphone_in_use = false;
     };
 
-    Streamer(std::string host, uint16_t port, LogFile &log);
+    // save_address is called, on another thread, when the Mac was reached at a new address.
+    using SaveAddress = std::function<void(const std::string &host, uint16_t port)>;
+    Streamer(std::string host, uint16_t port, SaveAddress save_address, LogFile &log);
     ~Streamer();
     Streamer(const Streamer &) = delete;
     Streamer &operator=(const Streamer &) = delete;
@@ -52,8 +56,9 @@ private:
     void set_state(State state);
     void pause(std::chrono::milliseconds length) const;
 
-    const std::string host_;
-    const uint16_t port_;
+    std::string host_;  // Used only by the thread, like port_.
+    uint16_t port_;
+    const SaveAddress save_address_;
     LogFile &log_;
     mutable std::mutex mutex_; // Guards status_.
     Status status_;

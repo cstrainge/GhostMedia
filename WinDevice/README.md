@@ -108,8 +108,9 @@ cmake --build --preset windows-msvc --config Release --target GhostMediaApp
 ./WinDevice/app/Install-App.ps1 -Connect <apple-ipv4>   # the address is remembered
 ```
 
-It does not find the Mac by itself yet, so run it again with `-Connect` if the Mac's
-address changes. The log is `%LOCALAPPDATA%\GhostMedia\ghostmedia.log`.
+If the Mac stops answering at that address, the app looks for `_ghostmedia._tcp` on the
+local network and tries what it finds. Only the paired Mac passes the TLS check, and the
+app then remembers its new address. The log is `%LOCALAPPDATA%\GhostMedia\ghostmedia.log`.
 
 ## Pairing
 

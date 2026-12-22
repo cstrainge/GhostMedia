@@ -52,8 +52,8 @@ void LogFile::write(const std::string &message) {
     file_ << time << message << std::endl;
 }
 
-Streamer::Streamer(std::string host, uint16_t port, LogFile &log)
-    : host_(std::move(host)), port_(port), log_(log), thread_([this] { run(); }) {}
+Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, LogFile &log)
+    : host_(std::move(host)), port_(port), save_address_(std::move(save_address)), log_(log), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
     quit_ = true;
@@ -133,6 +133,15 @@ void Streamer::stream_while_paired() {
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     config.microphone = &microphone;
     StreamSupervisor supervisor(config, log);
+    supervisor.follow_server([](const std::atomic<bool> &stop) { return find_servers(seconds(3), stop); },
+                             [this](const ServerAddress &address) {
+                                 if (address != ServerAddress{host_, port_}) {
+                                     host_ = address.host;
+                                     port_ = address.port;
+                                     save_address_(host_, port_);
+                                     log_.write("the Mac's address is now " + host_ + ":" + std::to_string(port_));
+                                 }
+                             });
 
     std::atomic<bool> stop{false};
     std::atomic<bool> done{false};

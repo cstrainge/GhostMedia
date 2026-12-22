@@ -51,6 +51,12 @@ bool write_text(const wchar_t *key, const wchar_t *name, const std::wstring &tex
                            static_cast<DWORD>((text.size() + 1u) * sizeof(wchar_t))) == ERROR_SUCCESS;
 }
 
+void save_address(const std::string &host, uint16_t port) {
+    if (!write_text(kSettingsKey, L"Host", widen(host)) || !write_text(kSettingsKey, L"Port", std::to_wstring(port))) {
+        log_file->write("could not save the Mac's address");
+    }
+}
+
 std::wstring start_command() {
     wchar_t path[MAX_PATH]{};
     GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -189,7 +195,7 @@ int run(HINSTANCE instance) {
     const std::wstring port = read_text(kSettingsKey, L"Port");
     if (!host.empty() && !port.empty()) {
         streamer = std::make_unique<Streamer>(std::filesystem::path(host).string(),
-                                              static_cast<uint16_t>(std::stoul(port)), *log_file);
+                                              static_cast<uint16_t>(std::stoul(port)), save_address, *log_file);
     } else {
         log_file->write("no Mac address is set; start once with --connect <ipv4> <port>");
     }
