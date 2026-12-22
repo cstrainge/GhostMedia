@@ -40,6 +40,13 @@ tools/build-macos-dist.sh
 The script also places the required `OpenSSL.framework` beside the executables,
 so `dist/GhostMediaAppleHarness-macos-<architecture>` can run directly.
 
+Check local audio output without a network, using a quiet tone or silence:
+
+```sh
+xcrun swift run GhostMediaAudioProbe --tone 440 --seconds 5
+xcrun swift run GhostMediaAudioProbe --silence --target-ms 15
+```
+
 Run the one-shot pre-TLS listener for the Windows control probe:
 
 ```sh

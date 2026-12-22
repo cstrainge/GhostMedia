@@ -15,7 +15,9 @@ let package = Package(
         .library(name: "GhostMediaAppleCore", targets: ["GhostMediaAppleCore"]),
         .library(name: "GhostMediaAppleSecurity", targets: ["GhostMediaAppleSecurity"]),
         .library(name: "GhostMediaAppleUI", targets: ["GhostMediaAppleUI"]),
+        .library(name: "GhostMediaAudio", targets: ["GhostMediaAudio"]),
         .executable(name: "GhostMediaAppleHarness", targets: ["GhostMediaAppleHarness"]),
+        .executable(name: "GhostMediaAudioProbe", targets: ["GhostMediaAudioProbe"]),
         .executable(name: "GhostMediaWinControlProbe", targets: ["GhostMediaWinControlProbe"]),
         .executable(name: "GhostMediaMac", targets: ["GhostMediaMac"]),
     ],
@@ -65,6 +67,21 @@ let package = Package(
             dependencies: ["GhostMediaAppleCore", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaAppleUI"
         ),
+        .target(
+            name: "GhostMediaAudioRealtime",
+            path: "AppleOutputServer/Sources/GhostMediaAudioRealtime",
+            linkerSettings: [.linkedFramework("AudioToolbox")]
+        ),
+        .target(
+            name: "GhostMediaAudio",
+            dependencies: ["GhostMediaAudioRealtime"],
+            path: "AppleOutputServer/Sources/GhostMediaAudio"
+        ),
+        .executableTarget(
+            name: "GhostMediaAudioProbe",
+            dependencies: ["GhostMediaAudio"],
+            path: "AppleOutputServer/Sources/GhostMediaAudioProbe"
+        ),
         .executableTarget(
             name: "GhostMediaAppleHarness",
             dependencies: ["GhostMediaProtocolBridge", "GhostMediaAppleSecurity"],
@@ -92,6 +109,11 @@ let package = Package(
             name: "GhostMediaAppleCoreTests",
             dependencies: ["GhostMediaAppleCore"],
             path: "AppleOutputServer/Tests/GhostMediaAppleCoreTests"
+        ),
+        .testTarget(
+            name: "GhostMediaAudioTests",
+            dependencies: ["GhostMediaAudio", "GhostMediaAudioRealtime"],
+            path: "AppleOutputServer/Tests/GhostMediaAudioTests"
         ),
         .testTarget(
             name: "GhostMediaProtocolBridgeTests",

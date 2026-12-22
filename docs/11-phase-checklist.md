@@ -230,7 +230,7 @@ Core Audio output.
 
 - [x] Pre-TLS Windows-to-Mac control/framing probe reaches `stream.open`.
 - [x] Loopback secure transport trace.
-- [ ] Two-host IPv4 trace.
+- [x] Two-host IPv4 trace.
 - [ ] IPv6 link-local trace with scope handling.
 - [ ] Wi-Fi loss, reorder, duplicate, and flood tests.
 - [ ] Windows-initiated path expiry and retry.
@@ -246,10 +246,10 @@ Goal: replace the discard sink with reliable audible playback.
 ### Components
 
 - [x] Swift app shell.
-- [ ] `AppleAudioOutput` adapter.
-- [ ] Output AudioUnit.
-- [ ] Preallocated PCM ring.
-- [ ] System-output-route monitor.
+- [x] Partial: `AppleAudioOutput` adapter for macOS, fed only by the local audio probe.
+- [x] Output AudioUnit.
+- [x] Preallocated PCM ring.
+- [x] Partial: system-output-route monitor, not yet tested with real route changes.
 - [ ] Route-change discontinuity handling.
 - [ ] Feedback worker.
 
@@ -268,8 +268,8 @@ Goal: replace the discard sink with reliable audible playback.
 
 ### Apple output server
 
-- [ ] Allocate rings before stream start.
-- [ ] Keep callback limited to ring read and silence fill.
+- [x] Allocate rings before stream start.
+- [x] Keep callback limited to ring read and silence fill.
 - [ ] Keep resampling, logging, Swift allocation, locks, and network work off the callback.
 - [ ] Observe current Apple system route only.
 - [ ] Flush and reprime on route or sample-rate change.

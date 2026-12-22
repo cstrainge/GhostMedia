@@ -81,11 +81,23 @@ pinned mutual TLS, exporter-derived AES-GCM UDP path validation, and an ordered
 synthetic PCM discard sink using test-only identities. It has no DNS-SD or Apple
 audio-output path.
 
+`GhostMediaAudioRealtime` is the C++ PCM ring and Core Audio render callback. The
+callback runs no Swift and never allocates, locks, logs, or waits.
+
+`GhostMediaAudio` owns `AppleAudioOutput`, the macOS adapter that plays through the
+system-default output and reopens when that device or its sample rate changes. Each
+route has an epoch and sample rate; writes for an earlier epoch are rejected, so the
+producer must reprime. The jitter buffer, resampler, and network receiver are not
+connected yet.
+
+`GhostMediaAudioProbe` plays a local tone or silence through `AppleAudioOutput` and
+prints its counters.
+
 ## Planned adapter targets
 
 | Target | Responsibility | Expected portability |
 | --- | --- | --- |
-| `GhostMediaAudio` | Jitter-to-output ring and audio device integration | Shared primitives; separate macOS/iOS output adapters |
+| `GhostMediaAudio` (extend) | Jitter buffer, drift resampler, and iOS output adapter | Shared primitives; separate macOS/iOS output adapters |
 | `GhostMediaDiagnostics` | Typed local metrics and privacy-safe support data | macOS and iOS |
 
 The package graph points toward the shared contracts and protocol bridge. Platform
