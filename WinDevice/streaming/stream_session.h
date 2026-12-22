@@ -1,0 +1,70 @@
+#pragma once
+
+#include "audio_source.h"
+#include "media_crypto.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace ghostmedia::win {
+
+struct StreamConfig {
+    std::string host;  // Numeric IPv4 address of the Apple output server.
+    uint16_t port = 0u;
+    uint16_t udp_port = 0u;  // 0 picks a free local port.
+    uint16_t playout_target_ms = 30u;
+    std::string client_name = "GhostMedia Windows";
+    std::string expected_server_id;
+    const gm_runtime_identity *identity = nullptr;
+    SpkiDigest server_digest{};
+
+    // Protocol timings from docs/03 and docs/04. Tests shorten them.
+    std::chrono::milliseconds path_refresh_interval{20'000};
+    std::chrono::milliseconds path_retry_interval{1'000};
+    std::chrono::milliseconds path_deadline{5'000};
+    std::chrono::milliseconds ping_interval{2'000};
+    std::chrono::milliseconds feedback_warning{3'000};
+};
+
+struct StreamStats {
+    uint64_t packets_sent = 0u;
+    uint64_t packets_skipped = 0u;  // Dropped as stale; the timeline still advances.
+    uint64_t send_failures = 0u;
+    uint64_t restarts = 0u;  // stop/start transactions after 120 ms of drops.
+    uint64_t paths_validated = 0u;
+    uint64_t feedback_received = 0u;
+    uint64_t late_over_2ms = 0u;
+    uint32_t max_late_us = 0u;
+};
+
+// One secured connection carrying one 48 kHz stereo PCM stream. Rekey is not
+// implemented, so a stream ends itself before the 30-minute epoch limit.
+class StreamSession {
+public:
+    using Log = std::function<void(const std::string &)>;
+
+    StreamSession(StreamConfig config, Log log);
+    ~StreamSession();
+    StreamSession(const StreamSession &) = delete;
+    StreamSession &operator=(const StreamSession &) = delete;
+
+    // Establishes TLS and control, opens the stream, and validates the UDP path.
+    void connect();
+
+    // Streams until stop is set or max_duration passes (zero: no limit beyond
+    // the epoch limit), then closes the session. Throws if the stream fails.
+    void run(AudioSource &source, const std::atomic<bool> &stop,
+             std::chrono::milliseconds max_duration = {});
+
+    StreamStats stats() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}

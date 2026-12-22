@@ -1,0 +1,137 @@
+// Streams a steady 440 Hz tone to an Apple output server until Ctrl+C.
+
+#include "stream_session.h"
+
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <charconv>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace {
+using namespace ghostmedia::win;
+
+// The public Phase 3 lab identities, matching the control probe and the Apple
+// harness. They protect nothing and are used only with --phase3-test.
+constexpr std::array<uint8_t, 32> kPhase3WindowsPrivateKey{
+    0x01, 0x72, 0x65, 0x9f, 0x44, 0x3a, 0x8c, 0xd1, 0x20, 0x6e, 0x55, 0x11, 0x93, 0x27, 0xba, 0x6f,
+    0x32, 0xe8, 0x09, 0x4c, 0xa1, 0x7d, 0xf0, 0x58, 0x6b, 0xc3, 0x16, 0x84, 0x2d, 0x97, 0x3e, 0xfa,
+};
+constexpr std::array<uint8_t, 32> kPhase3ApplePrivateKey{
+    0xa2, 0x8b, 0x45, 0x19, 0xde, 0x70, 0x36, 0xc4, 0x5f, 0x0d, 0x91, 0x2a, 0x68, 0xb7, 0xe3, 0x54,
+    0x9c, 0x21, 0xf6, 0x80, 0x3b, 0xad, 0x47, 0xd2, 0x75, 0x0e, 0x6a, 0x98, 0xc5, 0x14, 0xbf, 0x62,
+};
+constexpr char kPhase3ServerId[] = "01234567-89ab-cdef-0123-456789abcdef";
+
+std::atomic<bool> stop_requested{false};
+
+BOOL WINAPI on_console_event(DWORD event) {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) {
+        return FALSE;
+    }
+    stop_requested = true;
+    return TRUE;
+}
+
+void print_usage() {
+    std::cerr << "usage: GhostMediaStreamTone --connect <ipv4> <port> --phase3-test\n"
+                 "           [--seconds <1..1700>] [--udp-port <1..65535>]\n"
+                 "--phase3-test uses public lab identities; use it only on a private network.\n";
+}
+
+uint32_t parse_number(std::string_view text, uint32_t minimum, uint32_t maximum) {
+    uint32_t value = 0u;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || value < minimum ||
+        value > maximum) {
+        throw std::invalid_argument("invalid number: " + std::string(text));
+    }
+    return value;
+}
+
+struct IdentityDeleter {
+    void operator()(gm_runtime_identity *identity) const { gm_runtime_identity_destroy(identity); }
+};
+using Identity = std::unique_ptr<gm_runtime_identity, IdentityDeleter>;
+
+Identity make_identity(const std::array<uint8_t, 32> &private_key) {
+    gm_runtime_identity *identity = nullptr;
+    if (gm_runtime_identity_renew_raw_ed25519(gm_bytes{private_key.data(), private_key.size()}, &identity) !=
+        GM_OK) {
+        throw std::runtime_error("could not create a test identity");
+    }
+    return Identity(identity);
+}
+
+}
+
+int main(int argument_count, char **arguments) {
+    StreamConfig config;
+    std::chrono::seconds duration{0};
+    bool phase3_test = false;
+    try {
+        for (int index = 1; index < argument_count; ++index) {
+            const std::string_view argument = arguments[index];
+            const int remaining = argument_count - index - 1;
+            if (argument == "--phase3-test") {
+                phase3_test = true;
+            } else if (argument == "--connect" && remaining >= 2) {
+                config.host = arguments[++index];
+                config.port = static_cast<uint16_t>(parse_number(arguments[++index], 1u, 65535u));
+            } else if (argument == "--seconds" && remaining >= 1) {
+                duration = std::chrono::seconds(parse_number(arguments[++index], 1u, 1700u));
+            } else if (argument == "--udp-port" && remaining >= 1) {
+                config.udp_port = static_cast<uint16_t>(parse_number(arguments[++index], 1u, 65535u));
+            } else {
+                throw std::invalid_argument("unknown or incomplete argument: " + std::string(argument));
+            }
+        }
+        if (config.host.empty() || !phase3_test) {
+            throw std::invalid_argument("--connect and --phase3-test are required");
+        }
+    } catch (const std::invalid_argument &error) {
+        std::cerr << "error: " << error.what() << '\n';
+        print_usage();
+        return 2;
+    }
+
+    int exit_code = 0;
+    std::unique_ptr<StreamSession> session;
+    try {
+        const Identity client = make_identity(kPhase3WindowsPrivateKey);
+        const Identity server = make_identity(kPhase3ApplePrivateKey);
+        if (gm_runtime_identity_spki_sha256(
+                server.get(), gm_mut_bytes{config.server_digest.data(), config.server_digest.size()}) != GM_OK) {
+            throw std::runtime_error("could not read the test server identity");
+        }
+        config.identity = client.get();
+        config.expected_server_id = kPhase3ServerId;
+        SetConsoleCtrlHandler(on_console_event, TRUE);
+
+        session = std::make_unique<StreamSession>(
+            config, [](const std::string &message) { std::cout << message << std::endl; });
+        session->connect();
+        std::cout << "streaming a 440 Hz tone; press Ctrl+C to stop" << std::endl;
+        ToneSource tone;
+        session->run(tone, stop_requested, duration);
+    } catch (const std::exception &error) {
+        std::cerr << "error: " << error.what() << '\n';
+        exit_code = 1;
+    }
+    if (session) {
+        const StreamStats stats = session->stats();
+        std::cout << "packets sent: " << stats.packets_sent << ", skipped as stale: " << stats.packets_skipped
+                  << ", failed sends: " << stats.send_failures << ", restarts: " << stats.restarts << '\n'
+                  << "path checks answered: " << stats.paths_validated
+                  << ", feedback packets: " << stats.feedback_received << '\n'
+                  << "latest packet: " << stats.max_late_us / 1000.0 << " ms late, " << stats.late_over_2ms
+                  << " more than 2 ms late\n";
+    }
+    return exit_code;
+}
