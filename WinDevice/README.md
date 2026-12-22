@@ -89,3 +89,24 @@ the public Phase 3 test identities; use it only on a private network.
 
 CTest covers streaming and the capture queue. To check capture on the real output
 device, run `GhostMediaWinCaptureTests device`, which plays a near-silent tone.
+
+## Virtual audio driver
+
+`driver/` contains the GhostMedia output device: a 48 kHz stereo 16-bit WaveRT
+render endpoint with no hardware behind it. Windows shows it as **Speakers
+(GhostMedia)**. It keeps real time by itself and never waits for the network. For
+now `GhostMediaStreamClient --source system` captures its audio through WASAPI
+loopback when it is the default output; the private bridge in
+`docs/06-windows-driver-boundary.md` is not implemented yet.
+
+Building needs the Windows Driver Kit
+(`winget install Microsoft.WindowsWDK.10.0.28000`):
+
+```powershell
+./WinDevice/driver/Build-Driver.ps1             # add -Analyze for code analysis
+```
+
+This writes an **unsigned** package to `out/driver/Release/package` and changes
+nothing in Windows. Loading it needs a test signature and Windows test-signing
+mode. The clock and buffer arithmetic is checked by the `win_driver_render_clock`
+CTest.
