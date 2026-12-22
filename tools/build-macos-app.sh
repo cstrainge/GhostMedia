@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Builds dist/GhostMedia.app for use on this Mac only. Set GM_SIGN_IDENTITY to a code-signing
-# identity so that the Keychain recognizes the app after a rebuild; the default is ad hoc.
+# Builds dist/GhostMedia.app. Set GM_SIGN_IDENTITY to a code-signing identity so that the
+# Keychain recognizes the app after a rebuild; the default is ad hoc. Do not share an app
+# signed with an Apple Development certificate: it contains your email address. For a public
+# build, use build-macos-dmg.sh.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 scratch_path="${GM_SCRATCH_PATH:-$repo_root/.build}"
 dist_path="${GM_DIST_PATH:-$repo_root/dist}"
 sign_identity="${GM_SIGN_IDENTITY:--}"
+version="$(plutil -extract version-string raw "$repo_root/vcpkg.json")"
 
 build=(xcrun swift build --package-path "$repo_root" --scratch-path "$scratch_path"
     --configuration release --product GhostMediaMac)
@@ -19,6 +22,7 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/GhostMedia.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp "$bin_path/GhostMediaMac" "$app/Contents/MacOS/GhostMedia"
+strip -S "$app/Contents/MacOS/GhostMedia"  # Debug symbols name this Mac's folders.
 cp -R "$bin_path/OpenSSL.framework" "$app/Contents/Frameworks/"
 iconutil -c icns "$repo_root/assets/icon/GhostMedia.iconset" \
     -o "$app/Contents/Resources/GhostMedia.icns"
@@ -33,8 +37,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.ghostmedia.output-server</string>
     <key>CFBundleName</key><string>GhostMedia</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.0.0</string>
+    <key>CFBundleVersion</key><string>0.0.0</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
@@ -51,6 +55,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+for key in CFBundleShortVersionString CFBundleVersion; do
+    plutil -replace "$key" -string "$version" "$app/Contents/Info.plist"
+done
 install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/GhostMedia"
 codesign --force --sign "$sign_identity" "$app/Contents/Frameworks/OpenSSL.framework"
 codesign --force --sign "$sign_identity" "$app"
