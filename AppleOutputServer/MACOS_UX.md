@@ -33,7 +33,8 @@ Connection status is a concise, human-readable line, such as:
 connection/session when the protocol permits it. It changes to `Start Audio`
 while audio is paused.
 
-While the microphone is live, the menu-bar icon becomes a microphone. `Mute Microphone`
+While the microphone is live, macOS shows its own indicator, so the GhostMedia icon does not
+change. The menu and window still show the microphone's status. `Mute Microphone`
 sends nothing at all, and the PC cannot override it. The app window holds the permission
 itself, which is separate from pairing, off by default, and remembered.
 
