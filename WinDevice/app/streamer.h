@@ -37,16 +37,20 @@ public:
         std::string server;  // The label from pairing.
         bool microphone_in_use = false;
         bool camera_in_use = false;
+        bool mouse_away = false; // On the other computer.
     };
 
     // save_address is called, on another thread, when the Mac was reached at a new address.
     using SaveAddress = std::function<void(const std::string &host, uint16_t port)>;
-    Streamer(std::string host, uint16_t port, SaveAddress save_address, LogFile &log);
+    Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, LogFile &log);
     ~Streamer();
     Streamer(const Streamer &) = delete;
     Streamer &operator=(const Streamer &) = delete;
 
     Status status() const;
+
+    // Takes effect within a moment, without interrupting the sound.
+    void share_mouse(bool shared) { share_mouse_ = shared; }
 
     // Asks it to stop, and returns whether it did so in time.
     bool stop(std::chrono::milliseconds timeout);
@@ -63,6 +67,7 @@ private:
     LogFile &log_;
     mutable std::mutex mutex_; // Guards status_.
     Status status_;
+    std::atomic<bool> share_mouse_;
     std::atomic<bool> quit_{false};
     std::atomic<bool> finished_{false};
     std::thread thread_;

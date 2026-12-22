@@ -162,6 +162,22 @@ int main() {
     push();
     check(eventually([&] { return peer.count(GM_INPUT_ENTER) == 3u; }) && peer.last(GM_INPUT_ENTER).control == 1u && !capture.failed(),
           "a new connection starts afresh");
+    reply(GM_INPUT_ACCEPT);
+    check(eventually([&] { return capture.controlling(); }), "control for the shortcut");
+    // Sent as Windows would send it, so that no key is pressed on this computer.
+    const HWND window = FindWindowExW(HWND_MESSAGE, nullptr, L"GhostMedia mouse capture", nullptr);
+    DWORD process = 0u;
+    GetWindowThreadProcessId(window, &process);
+    if (process == GetCurrentProcessId()) {
+        check(!RegisterHotKey(nullptr, 9, MOD_CONTROL | MOD_ALT, VK_HOME), "the shortcut is taken during control");
+        PostMessageW(window, WM_HOTKEY, 1, 0);
+        check(eventually([&] { return !capture.controlling(); }), "the shortcut brings the mouse home");
+        check(peer.last(GM_INPUT_LEAVE).state == GM_INPUT_LEAVE_SHORTCUT, "and tells the other computer");
+        check(RegisterHotKey(nullptr, 9, MOD_CONTROL | MOD_ALT, VK_HOME) != FALSE, "and is free again");
+        UnregisterHotKey(nullptr, 9);
+    } else {
+        check(false, "the capture's window was not found");
+    }
     SetCursorPos(home.x, home.y);
     std::puts(failures == 0 ? "all mouse capture tests passed" : "mouse capture tests FAILED");
     return failures == 0 ? 0 : 1;

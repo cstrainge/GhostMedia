@@ -1,6 +1,7 @@
 #include "streamer.h"
 
 #include "camera_feeder.h"
+#include "mouse_sharing.h"
 #include "loopback_source.h"
 #include "microphone_feeder.h"
 #include "pairing_store.h"
@@ -93,8 +94,9 @@ void LogFile::write(const std::string &message) {
     file_ << time << message << std::endl;
 }
 
-Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, LogFile &log)
-    : host_(std::move(host)), port_(port), save_address_(std::move(save_address)), log_(log), thread_([this] { run(); }) {}
+Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, LogFile &log)
+    : host_(std::move(host)), port_(port), save_address_(std::move(save_address)), log_(log),
+      share_mouse_(share_mouse), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
     quit_ = true;
@@ -156,7 +158,7 @@ void Streamer::stream_while_paired() {
     }
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::connecting, server->label, false, false};
+        status_ = {State::connecting, server->label, false, false, false};
     }
 
     const RuntimeIdentity client = store.load_or_create_identity();
@@ -173,6 +175,8 @@ void Streamer::stream_while_paired() {
     LoopbackSource source(log);
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     config.microphone = &microphone;
+    MouseSharing mouse(share_mouse_, log);
+    config.input = &mouse;
     // The sound works without the camera, for example before it is installed.
     std::unique_ptr<CameraFeeder> camera;
     std::unique_ptr<CameraInWindows> camera_in_windows;
@@ -222,6 +226,7 @@ void Streamer::stream_while_paired() {
                 status_.state = now.packets_sent != last.packets_sent ? State::streaming : State::connecting;
                 status_.microphone_in_use = status_.state == State::streaming && microphone.recording() != 0u;
                 status_.camera_in_use = status_.state == State::streaming && config.camera != nullptr && camera->in_use() != 0u;
+                status_.mouse_away = mouse.away();
             }
             last = now;
             if (second % 60 == 0) {

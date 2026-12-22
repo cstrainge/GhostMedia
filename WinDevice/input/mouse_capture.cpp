@@ -19,6 +19,7 @@ constexpr wchar_t kWindowClass[] = L"GhostMedia mouse capture";
 constexpr UINT kWork = WM_APP + 1u;
 constexpr UINT_PTR kTimer = 1u;
 constexpr UINT kTimerMs = 50u;
+constexpr int kReturnShortcut = 1; // Ctrl+Alt+Home
 constexpr LONG kClearPixels = 120;
 constexpr LONG kReturnInset = 80;
 
@@ -204,8 +205,16 @@ struct MouseCapture::Impl {
             }
         }
         const bool controls = source.controlling();
-        if (controls != owner.controlling_.exchange(controls) && controls) {
-            say("the mouse is on the other computer");
+        if (controls != owner.controlling_.exchange(controls)) {
+            // Taken only for this long, so that other apps keep the shortcut otherwise.
+            if (!controls) {
+                UnregisterHotKey(window, kReturnShortcut);
+            } else {
+                say("the mouse is on the other computer");
+                if (!RegisterHotKey(window, kReturnShortcut, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_HOME)) {
+                    say("another app uses Ctrl+Alt+Home, so it cannot bring the mouse back");
+                }
+            }
         }
         if (const auto refusal = source.take_refusal()) {
             const char *const reasons[]{"it has not given permission", "it is locked", "it is busy", "it cannot do it now"};
@@ -345,6 +354,9 @@ struct MouseCapture::Impl {
             switch (message) {
             case WM_INPUT: current->raw_input(reinterpret_cast<HRAWINPUT>(second)); break;
             case kWork: current->do_work(); return 0;
+            case WM_HOTKEY:
+                current->guarded([] { current->source.release(InputSource::End::shortcut, now()); });
+                return 0;
             case WM_TIMER: current->guarded([] { current->source.tick(now()); }); return 0;
             case WM_WTSSESSION_CHANGE:
                 if (first == WTS_SESSION_LOCK || first == WTS_CONSOLE_DISCONNECT || first == WTS_REMOTE_DISCONNECT) {

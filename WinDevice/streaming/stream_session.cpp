@@ -870,6 +870,9 @@ void StreamSession::connect() {
     self.microphone_offered = self.config.microphone != nullptr && hello.microphone != 0u;
     self.camera_offered = self.config.camera != nullptr && hello.camera != 0u;
     self.input_offered = self.config.input != nullptr && hello.input != 0u;
+    if (self.config.input != nullptr && self.config.input->enabled() && !self.input_offered) {
+        self.log("the mouse stays here: this Mac app cannot receive it yet");
+    }
     self.server_udp_port = static_cast<uint16_t>(hello.udp_port);
 
     const auto bound = self.request(

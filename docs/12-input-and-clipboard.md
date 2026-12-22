@@ -184,7 +184,8 @@ Control ends, and the target releases every key and button that it was holding, 
 
 - either side sends `leave`, or the input connection or the session ends;
 - nothing arrives for 1 second, which each side times for itself;
-- the user presses the shortcut for returning, which the source handles without the target;
+- the user presses the shortcut for returning, which the source handles without the target
+  (Ctrl+Alt+Home on Windows, taken from other apps only during control);
 - the permission is withdrawn, or either computer locks, sleeps or switches user;
 - someone presses a key on the target's own keyboard, or moves its mouse further than a
   bumped desk would (tune);

@@ -27,6 +27,7 @@ constexpr UINT kAutostart = 1u;
 constexpr UINT kOpenLog = 2u;
 constexpr UINT kQuit = 3u;  // Install-App.ps1 sends this too.
 constexpr UINT kPair = 4u;
+constexpr UINT kShareMouse = 5u;
 constexpr uint16_t kDefaultPort = 51837u;
 
 std::unique_ptr<LogFile> log_file;
@@ -76,11 +77,25 @@ void set_start_at_sign_in(bool enabled) {
                            : enabled ? "starts at sign-in from now on" : "no longer starts at sign-in");
 }
 
+bool shares_mouse() { return read_text(kSettingsKey, L"ShareMouse") == L"1"; }
+
+void set_share_mouse(bool shared) {
+    if (!write_text(kSettingsKey, L"ShareMouse", shared ? L"1" : L"0")) {
+        log_file->write("could not save the mouse setting");
+        return;
+    }
+    streamer->share_mouse(shared);
+    log_file->write(shared ? "the mouse is shared from now on" : "the mouse is no longer shared");
+}
+
 std::wstring status_text() {
     const Streamer::Status status = streamer->status();
     const std::wstring server = status.server.empty() ? L"the server" : widen(status.server);
     switch (status.state) {
     case Streamer::State::streaming:
+        if (status.mouse_away) {
+            return L"Your mouse is on " + server + L"\nPress Ctrl+Alt+Home to bring it back";
+        }
         return L"Streaming to " + server + (status.microphone_in_use && status.camera_in_use ? L"\nMicrophone and camera in use"
                                                     : status.microphone_in_use  ? L"\nMicrophone in use"
                                                     : status.camera_in_use      ? L"\nCamera in use"
@@ -109,6 +124,7 @@ void show_menu(HWND window) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0u, status.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
+    AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse through the right edge");
     AppendMenuW(menu, MF_STRING, kPair, L"Pair with a server...");
     AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
@@ -137,6 +153,8 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
     case WM_COMMAND:
         if (LOWORD(wide) == kAutostart) {
             set_start_at_sign_in(!starts_at_sign_in());
+        } else if (LOWORD(wide) == kShareMouse) {
+            set_share_mouse(!shares_mouse());
         } else if (LOWORD(wide) == kOpenLog) {
             ShellExecuteW(window, L"open", log_file->path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         } else if (LOWORD(wide) == kPair) {
@@ -206,7 +224,7 @@ int run(HINSTANCE instance) {
     const bool known = !host.empty() && !port.empty(); // Otherwise it looks on the local network.
     streamer = std::make_unique<Streamer>(known ? std::filesystem::path(host).string() : std::string(),
                                           known ? static_cast<uint16_t>(std::stoul(port)) : kDefaultPort, save_address,
-                                          *log_file);
+                                          shares_mouse(), *log_file);
 
     WNDCLASSW type{};
     type.lpfnWndProc = on_message;
