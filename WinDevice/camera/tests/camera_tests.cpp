@@ -178,6 +178,52 @@ void read_frames(IMFMediaSource *source, double seconds, bool playing) {
     check(playing ? changed * 10u >= frames * 8u : changed <= 1u, playing ? "the picture moves" : "black does not move");
 }
 
+// Reads the camera as RGB. The colors are right only if its media type says how to convert.
+void check_rgb(IMFMediaSource *source) {
+    ComPtr<IMFAttributes> options;
+    require(MFCreateAttributes(&options, 1u), "options");
+    require(options->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE), "options");
+    ComPtr<IMFSourceReader> reader;
+    require(MFCreateSourceReaderFromMediaSource(source, options.Get(), &reader), "source reader");
+    ComPtr<IMFMediaType> type;
+    require(MFCreateMediaType(&type), "RGB type");
+    require(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "RGB type");
+    require(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32), "RGB type");
+    const DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    require(reader->SetCurrentMediaType(video, nullptr, type.Get()), "RGB type");
+    // 75% bars: every channel is 0 or 191. Red, green, blue.
+    constexpr int kBars[8][3] = {{191, 191, 191}, {191, 191, 0}, {0, 191, 191}, {0, 191, 0},
+                                 {191, 0, 191},   {191, 0, 0},   {0, 0, 191},   {0, 0, 0}};
+    int worst = 255;
+    for (int frame = 0; frame < 45; ++frame) { // Black frames can come first.
+        DWORD flags = 0u;
+        LONGLONG time = 0;
+        ComPtr<IMFSample> sample;
+        require(reader->ReadSample(video, 0u, nullptr, &flags, &time, &sample), "read a frame");
+        if (sample == nullptr) {
+            continue;
+        }
+        ComPtr<IMFMediaBuffer> buffer;
+        require(sample->ConvertToContiguousBuffer(&buffer), "frame data");
+        BYTE *data = nullptr;
+        DWORD size = 0u;
+        require(buffer->Lock(&data, nullptr, &size), "lock a frame");
+        if (size == kCameraWidth * kCameraHeight * 4u) {
+            int difference = 0;
+            for (unsigned bar = 0u; bar < 8u; ++bar) {
+                const BYTE *pixel = data + (size_t{kCameraWidth} * (kCameraHeight / 2u) + kCameraWidth * (bar * 2u + 1u) / 16u) * 4u;
+                for (int channel = 0; channel < 3; ++channel) {
+                    difference = std::max(difference, std::abs(pixel[2 - channel] - kBars[bar][channel]));
+                }
+            }
+            worst = std::min(worst, difference); // The white line can cover one bar.
+        }
+        buffer->Unlock();
+    }
+    std::printf("RGB colors differ by at most %d\n", worst);
+    check(worst <= 8, "the colors are right after conversion to RGB");
+}
+
 void test_source(const std::wstring &path) {
     const HMODULE library = LoadLibraryW(path.c_str());
     require(library == nullptr ? HRESULT_FROM_WIN32(GetLastError()) : S_OK, "load the DLL");
@@ -218,6 +264,16 @@ void test_source(const std::wstring &path) {
         DWORD characteristics = 0u;
         check(FAILED(source->GetCharacteristics(&characteristics)), "it stays shut down");
     }
+    ComPtr<IMFActivate> activate;
+    require(factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate)), "create");
+    require(activate->SetString(kPipeNameAttribute, pipe.c_str()), "pipe name");
+    ComPtr<IMFMediaSource> source;
+    require(activate->ActivateObject(IID_PPV_ARGS(&source)), "activate");
+    {
+        const TestVideo playing(feeder);
+        check_rgb(source.Get());
+    }
+    require(activate->ShutdownObject(), "shut down");
 }
 
 void test_decoder() {
