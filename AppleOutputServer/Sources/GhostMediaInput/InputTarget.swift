@@ -23,6 +23,42 @@ public protocol InputTargetEnvironment: AnyObject {
     /// An app seems to be holding or hiding the pointer, so an edge means nothing.
     var isPointerHeld: Bool { get }
     var doubleClickInterval: Double { get }
+    /// Where the pointer really is, or nil if unknown.
+    var pointerPosition: CGPoint? { get }
+    /// What this computer's own mouse and keyboard did since the last call.
+    func takeLocalInput() -> LocalInput
+    /// Called just before control begins, and after it ends and everything is released.
+    func controlChanged(isControlled: Bool)
+}
+
+extension InputTargetEnvironment {
+    public var pointerPosition: CGPoint? { nil }
+    public func takeLocalInput() -> LocalInput { LocalInput() }
+    public func controlChanged(isControlled: Bool) {}
+}
+
+/// Use of this computer's own mouse and keyboard. It never says which key.
+public struct LocalInput: Equatable, Sendable {
+    public var movement = 0.0
+    public var isPressed = false
+
+    public init(movement: Double = 0, isPressed: Bool = false) {
+        self.movement = movement
+        self.isPressed = isPressed
+    }
+}
+
+/// How long messages take to the peer and back, in seconds.
+public struct InputRoundTrips: Equatable, Sendable {
+    public private(set) var count = 0
+    public private(set) var total = 0.0
+    public private(set) var longest = 0.0
+
+    mutating func add(_ seconds: Double) {
+        count += 1
+        total += seconds
+        longest = max(longest, seconds)
+    }
 }
 
 /// Everything marked for tuning in docs/12. Times are in seconds.
@@ -40,6 +76,8 @@ public struct InputTargetTuning: Sendable {
     public var localCounts = 40.0
     public var localWindow = 0.5
     public var clickDistance: CGFloat = 5
+    /// After this long without a move, look where the pointer really is.
+    public var pointerCheckDelay = 0.05
     public var curve = PointerCurve()
 
     public init() {}
@@ -116,6 +154,8 @@ public final class InputTarget {
     }
 
     public var isControlled: Bool { control != nil }
+    /// For the current period of control, or the last one.
+    public private(set) var roundTrips = InputRoundTrips()
 
     public func receive(_ message: InputMessage, at now: Double) throws -> [InputMessage] {
         // Check the time first: a message that arrives too late must not revive control.
@@ -146,7 +186,10 @@ public final class InputTarget {
             replies.append(
                 InputMessage(
                     control: message.control, event: .aliveReply(microseconds: microseconds)))
-        case .key, .aliveReply, .enter, .accept, .refuse:
+        case .aliveReply(let microseconds):
+            let taken = now - Double(microseconds) / 1_000_000
+            if taken >= 0, taken < 60 { roundTrips.add(taken) }
+        case .key, .enter, .accept, .refuse:
             // Version 1 has no keyboard yet.
             break
         }
@@ -163,6 +206,12 @@ public final class InputTarget {
         }
         if !isControlAllowed() { return end(.permission) }
         if environment.isLocked { return end(.locked) }
+        let local = environment.takeLocalInput()
+        if local.isPressed { return localKeyOrButtonPressed() }
+        if local.movement > 0 {
+            let ending = localMouseMoved(x: local.movement, y: 0, at: now)
+            if !ending.isEmpty { return ending }
+        }
         guard let layout = environment.layout else { return end(.ending) }
         control?.position = layout.nearestPoint(to: current.position)
         guard now - current.lastAlive >= tuning.aliveInterval else { return [] }
@@ -185,6 +234,7 @@ public final class InputTarget {
         for button in ended.held.reversed() {
             injector.button(button, isDown: false, at: ended.position, clickCount: 1)
         }
+        environment.controlChanged(isControlled: false)
     }
 
     /// Someone moved this computer's own mouse. A bumped desk is not enough to take over.
@@ -220,6 +270,8 @@ public final class InputTarget {
         guard isControlAllowed() else { return refuse(.permission) }
         guard !environment.isLocked else { return refuse(.locked) }
         guard let layout = environment.layout else { return refuse(.unavailable) }
+        roundTrips = InputRoundTrips()
+        environment.controlChanged(isControlled: true)
         let arrival = layout.arrival(
             through: environment.homeEdge, position: position, inset: tuning.arrivalInset)
         control = Control(
@@ -232,6 +284,8 @@ public final class InputTarget {
     private func move(
         to totals: InputTotals, at now: Double, mayGoHome: Bool
     ) -> [InputMessage] {
+        let isHeld = environment.isPointerHeld
+        findPointer(isHeld: isHeld, at: now)
         guard var current = control, let layout = environment.layout else { return [] }
         let countsX = totals.x &- current.totals.x
         let countsY = totals.y &- current.totals.y
@@ -239,7 +293,6 @@ public final class InputTarget {
         let counts = CGVector(dx: Double(countsX), dy: Double(countsY))
         let edge = environment.homeEdge
         let wasAtEdge = layout.distance(from: current.position, to: edge).map { $0 < 1 } ?? false
-        let isHeld = environment.isPointerHeld
         current.totals = totals
         if !isHeld {
             current.position = layout.moving(
@@ -276,6 +329,17 @@ public final class InputTarget {
         control = current
         guard pushed >= tuning.pushCounts else { return [] }
         return end(.edge(position: layout.position(of: current.position, along: edge)))
+    }
+
+    /// An app that holds the pointer keeps it in place, but macOS would still move it to any
+    /// position sent, perhaps out of the app's window. So send the place where it is.
+    /// Otherwise look only after a pause, when an app may have put it somewhere else.
+    private func findPointer(isHeld: Bool, at now: Double) {
+        guard let current = control, isHeld || now - current.lastMove > tuning.pointerCheckDelay,
+            let actual = environment.pointerPosition,
+            hypot(actual.x - current.position.x, actual.y - current.position.y) > 2
+        else { return }
+        pointerWasPlaced(at: actual)
     }
 
     private func press(_ button: InputButton, isDown: Bool, at now: Double) {

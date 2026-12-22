@@ -64,7 +64,7 @@ public struct OutputServerRootView: View {
     }
 }
 
-/// The menu in MACOS_UX.md: status, pause, the microphone and camera if allowed, details, and quit.
+/// The menu in MACOS_UX.md: status, pause, the microphone, camera and control if allowed, details, and quit.
 public struct OutputServerMenu: View {
     private let model: OutputServerModel
     private let showDetails: () -> Void
@@ -94,6 +94,10 @@ public struct OutputServerMenu: View {
         if let camera = model.snapshot.camera, camera.isAllowed {
             Divider()
             Text(camera.statusText)
+        }
+        if let control = model.snapshot.control, control.isAllowed {
+            Divider()
+            Text(control.statusText)
         }
         Divider()
         Button("Show Details") { showDetails() }

@@ -26,7 +26,8 @@ public protocol PairingService: Sendable {
     func setMicrophoneAllowed(_ isAllowed: Bool) async throws
     /// The same for the camera, which is a separate choice.
     func setCameraAllowed(_ isAllowed: Bool) async throws
-    /// Remembers whether the paired client may control this Mac. Refusing takes effect at once.
+    /// Remembers whether the paired client may control this Mac. Allowing it may show the
+    /// macOS message about Accessibility; refusing takes effect at once.
     func setControlAllowed(_ isAllowed: Bool) async throws
 }
 
@@ -35,6 +36,7 @@ public enum PairingInputError: Error, Equatable, Sendable {
     case ownPeerID
     case microphoneBlocked
     case cameraBlocked
+    case controlBlocked
 
     public var message: String {
         switch self {
@@ -46,6 +48,9 @@ public enum PairingInputError: Error, Equatable, Sendable {
         case .cameraBlocked:
             "macOS is blocking the camera. Allow GhostMedia in System Settings > "
                 + "Privacy & Security > Camera, then try again."
+        case .controlBlocked:
+            "macOS has to allow this first. Turn on GhostMedia in System Settings > "
+                + "Privacy & Security > Accessibility, then try again."
         }
     }
 }

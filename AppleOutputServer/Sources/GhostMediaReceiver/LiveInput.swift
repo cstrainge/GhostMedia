@@ -2,6 +2,7 @@ import Foundation
 import GhostMediaAppleCore
 import GhostMediaInput
 import GhostMediaProtocolBridge
+import os
 
 /// Lets one client control this Mac's pointer over the input connection: it applies the
 /// owner's permission, matches connections to the stream that was started, and makes sure
@@ -12,11 +13,14 @@ public final class LiveInput: @unchecked Sendable {
     /// How long one wait for the client lasts, and so how soon a change takes effect.
     private static let pollMilliseconds: UInt32 = 20
 
+    private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "input")
+
     /// One accepted connection.
     private final class Run {}
 
     private let injector: any InputInjector
     private let environment: any InputTargetEnvironment
+    private let hasAccess: @Sendable () -> Bool
     /// Held while a connection may inject, so that a new one waits for the old to release.
     private let injecting = NSLock()
     private let lock = NSLock()
@@ -28,7 +32,12 @@ public final class LiveInput: @unchecked Sendable {
     private var run: Run?
     private var onChange: @Sendable () -> Void = {}
 
-    public init(injector: any InputInjector, environment: any InputTargetEnvironment) {
+    /// `requestAccess` asks macOS for what the injector needs, and says whether it is there.
+    public init(
+        injector: any InputInjector, environment: any InputTargetEnvironment,
+        requestAccess: @escaping @Sendable () -> Bool = { true }
+    ) {
+        hasAccess = requestAccess
         self.injector = injector
         self.environment = environment
     }
@@ -39,6 +48,8 @@ public final class LiveInput: @unchecked Sendable {
 
     /// `body` runs on whichever thread made the change.
     public func observe(_ body: @escaping @Sendable () -> Void) { lock.withLock { onChange = body } }
+
+    func requestAccess() -> Bool { hasAccess() }
 
     /// Withdrawing it ends control but keeps the connection, which may also carry control
     /// the other way.
@@ -87,12 +98,24 @@ public final class LiveInput: @unchecked Sendable {
             isControlAllowed: { [self] in lock.withLock { permitted } })
         var codec = InputMessageCodec()
         func send(_ messages: [InputMessage]) throws {
-            for message in messages { try connection.tls.sendAll(codec.encode(message)) }
+            for message in messages {
+                try connection.tls.sendAll(codec.encode(message))
+                // Only why control began and ended, never what was done with it.
+                switch message.event {
+                case .accept: Self.log.notice("control began")
+                case .refuse(let reason):
+                    Self.log.notice("control refused: \(String(describing: reason), privacy: .public)")
+                case .leave(let reason):
+                    let why = if case .edge = reason { "edge" } else { String(describing: reason) }
+                    Self.log.notice("control given back: \(why, privacy: .public)")
+                default: break
+                }
+            }
         }
         defer {
             // Release first: telling the client may fail or take time.
             let goodbye = target.end(.ending)
-            setControlling(false)
+            if setControlling(false) { Self.logEnd(target.roundTrips) }
             try? send(goodbye)
         }
         do {
@@ -102,7 +125,9 @@ public final class LiveInput: @unchecked Sendable {
                     try send(target.receive(message, at: Self.now))
                 }
                 try send(target.tick(at: Self.now))
-                setControlling(target.isControlled)
+                if setControlling(target.isControlled), !target.isControlled {
+                    Self.logEnd(target.roundTrips)
+                }
                 try connection.receive(waitingUpTo: Self.pollMilliseconds)
             }
         } catch {
@@ -114,12 +139,22 @@ public final class LiveInput: @unchecked Sendable {
         Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
     }
 
-    private func setControlling(_ isControlling: Bool) {
+    private static func logEnd(_ trips: InputRoundTrips) {
+        let average = trips.count == 0 ? 0 : trips.total / Double(trips.count) * 1_000
+        log.notice("""
+            control ended; there and back \(average, format: .fixed(precision: 1)) ms on average, \
+            \(trips.longest * 1_000, format: .fixed(precision: 1)) ms at most, \(trips.count) times
+            """)
+    }
+
+    /// Returns whether this is a change.
+    private func setControlling(_ isControlling: Bool) -> Bool {
         let isChange = lock.withLock { () -> Bool in
             defer { controlling = isControlling }
             return controlling != isControlling
         }
         if isChange { notify() }
+        return isChange
     }
 
     private func notify() { lock.withLock { onChange }() }

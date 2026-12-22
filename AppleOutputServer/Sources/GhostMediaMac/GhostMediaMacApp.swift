@@ -1,6 +1,7 @@
 import AppKit
 import GhostMediaAppleCore
 import GhostMediaAppleUI
+import GhostMediaInput
 import GhostMediaReceiver
 import GhostMediaVideo
 import SwiftUI
@@ -68,9 +69,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = makeModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.ignoreInjectedClicks()
         // The service belongs to the app, not to a window that can be closed.
         Task { await model.run() }
         if Self.wasOpenedAtLogin { NSApplication.shared.windows.first { $0.canBecomeMain }?.close() }
+    }
+
+    /// The window holds the permissions, so a client in control must not reach it.
+    private static func ignoreInjectedClicks() {
+        NSEvent.addLocalMonitorForEvents(matching: [
+            .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
+            .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+        ]) { event in
+            event.cgEvent.map(MacInputEvents.isInjected) ?? false ? nil : event
+        }
     }
 
     /// True only while the launch event is being handled.
@@ -96,9 +108,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard CommandLine.arguments.contains("--phase3-test") else {
                 let microphone = LiveMicrophone()
                 let camera = LiveCamera(capture: AppleCameraCapture())
-                let pairing = LocalPairing(microphone: microphone, camera: camera)
+                let input = LiveInput(
+                    injector: MacInputEvents.live(), environment: MacInputDesk(),
+                    requestAccess: MacInputDesk.requestAccess)
+                let pairing = LocalPairing(microphone: microphone, camera: camera, input: input)
                 return OutputServerModel(
-                    service: try LiveOutputServer(microphone: microphone, camera: camera) {
+                    service: try LiveOutputServer(
+                        microphone: microphone, camera: camera, input: input
+                    ) {
                         try pairing.receiverConfiguration()
                     },
                     pairing: pairing

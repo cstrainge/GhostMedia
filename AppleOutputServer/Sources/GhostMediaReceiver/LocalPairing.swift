@@ -93,9 +93,13 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     }
 
     public func setControlAllowed(_ isAllowed: Bool) async throws {
-        if !isAllowed { input?.setPermitted(false) }
-        try clients.setAllowed(.controlInput, isAllowed)
-        if isAllowed { input?.setPermitted(true) }
+        guard isAllowed else {
+            input?.setPermitted(false)
+            return try clients.setAllowed(.controlInput, false)
+        }
+        guard input?.requestAccess() ?? true else { throw PairingInputError.controlBlocked }
+        try clients.setAllowed(.controlInput, true)
+        input?.setPermitted(true)
     }
 
     private func digest(from text: String) throws -> Data {
