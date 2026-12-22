@@ -64,13 +64,17 @@ public struct OutputServerRootView: View {
     }
 }
 
-/// The menu in MACOS_UX.md: status, pause, the microphone if allowed, and quit.
+/// The menu in MACOS_UX.md: status, pause, the microphone if allowed, details, and quit.
 public struct OutputServerMenu: View {
     private let model: OutputServerModel
+    private let showDetails: () -> Void
     private let quit: () -> Void
 
-    public init(model: OutputServerModel, quit: @escaping () -> Void) {
+    public init(
+        model: OutputServerModel, showDetails: @escaping () -> Void, quit: @escaping () -> Void
+    ) {
         self.model = model
+        self.showDetails = showDetails
         self.quit = quit
     }
 
@@ -86,8 +90,9 @@ public struct OutputServerMenu: View {
             Button(microphone.isMuted ? "Unmute Microphone" : "Mute Microphone") {
                 model.toggleMicrophoneMute()
             }
-            Divider()
         }
+        Divider()
+        Button("Show Details") { showDetails() }
         Button("Quit") { quit() }
     }
 }

@@ -18,6 +18,7 @@ Pause Audio / Start Audio
 <microphone status>
 Mute Microphone / Unmute Microphone
 
+Show Details
 Quit
 ```
 
@@ -37,6 +38,9 @@ While the microphone is live, macOS shows its own indicator, so the GhostMedia i
 change. The menu and window still show the microphone's status. `Mute Microphone`
 sends nothing at all, and the PC cannot override it. The app window holds the permission
 itself, which is separate from pairing, off by default, and remembered.
+
+`Show Details` opens the app window, or brings it to the front. Closing the window leaves
+GhostMedia running.
 
 `Quit` stops output, cleanly closes any active session, withdraws discovery,
 and exits the application.

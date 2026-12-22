@@ -7,6 +7,7 @@ import SwiftUI
 @main
 struct GhostMediaMacApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
 
     private let configuration = HostConfiguration(displayName: "GhostMedia", platform: .macOS)
 
@@ -17,7 +18,14 @@ struct GhostMediaMacApp: App {
         .windowResizability(.contentSize)
 
         MenuBarExtra {
-            OutputServerMenu(model: delegate.model) { NSApplication.shared.terminate(nil) }
+            OutputServerMenu(
+                model: delegate.model,
+                showDetails: {
+                    openWindow(id: "main")  // Or brings the open one forward.
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                },
+                quit: { NSApplication.shared.terminate(nil) }
+            )
         } label: {
             menuBarIcon
                 .accessibilityLabel("GhostMedia: \(delegate.model.snapshot.statusText)")
