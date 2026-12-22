@@ -89,7 +89,14 @@ system-default output and reopens when that device or its sample rate changes. E
 route has an epoch and sample rate; writes for an earlier epoch are rejected, so the
 producer must reprime. `PlayoutEngine` runs on one worker: it pulls from the shared
 jitter buffer, resamples to the device rate with a drift correction of at most 300
-ppm, and tops up the ring. The network receiver is not connected yet.
+ppm, and tops up the ring.
+
+`GhostMediaReceiver` is the live receiver. `ReceiverServer` accepts one pinned client
+over TLS and answers control requests. `MediaWorker` owns the UDP socket and
+`PlayoutEngine` on one real-time thread, answers path challenges, and sends feedback.
+It does not yet emit `event.*` messages, react to interface loss, or enforce the
+12-hour session limit. `GhostMediaReceiverTool` runs it from the command line with the
+public test identities; the Mac app does not use it yet.
 
 `GhostMediaAudioProbe` plays a local tone or silence through `AppleAudioOutput` and
 prints its counters.

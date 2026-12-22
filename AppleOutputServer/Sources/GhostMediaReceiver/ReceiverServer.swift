@@ -1,0 +1,300 @@
+import Foundation
+import GhostMediaAppleSecurity
+import GhostMediaAudio
+import GhostMediaProtocolBridge
+
+public struct ReceiverConfiguration: Sendable {
+    public var identity: AppleOutputIdentity
+    /// The one Windows client allowed to connect.
+    public var clientSPKIDigest: Data
+    /// Zero picks a free port.
+    public var tcpPort: UInt16
+    public var udpPort: UInt16
+
+    public init(
+        identity: AppleOutputIdentity, clientSPKIDigest: Data, tcpPort: UInt16, udpPort: UInt16
+    ) {
+        self.identity = identity
+        self.clientSPKIDigest = clientSPKIDigest
+        self.tcpPort = tcpPort
+        self.udpPort = udpPort
+    }
+}
+
+public enum ReceiverEvent: Equatable, Sendable {
+    case connected(host: String)
+    case pathReady
+    case started(firstMediaTimestamp: UInt64)
+    case stopped
+    case closed
+}
+
+/// Accepts one pinned Windows client at a time and plays its stream through a sink.
+///
+/// It listens on every IPv4 interface and does not yet send `event.*` messages, react to
+/// interface loss, or enforce the 12-hour session limit.
+public final class ReceiverServer: @unchecked Sendable {
+    /// A connection with no control message for this long is dropped (docs/03 section 6).
+    private static let controlTimeoutMilliseconds: UInt32 = 6_000
+
+    private let configuration: ReceiverConfiguration
+    private let sink: any PlayoutSink
+    private let onEvent: @Sendable (ReceiverEvent) -> Void
+    private let listener: TCPSocket
+    private let udp: UDPSocket
+    private let bootID = UUID().uuidString.lowercased()
+    private let lock = NSLock()
+    private var worker: MediaWorker?  // Guarded by lock.
+    private var lastMetrics = ReceiverMetrics()  // Guarded by lock.
+
+    /// Binds both sockets. `onEvent` runs on the thread that calls `serveOne`.
+    public init(
+        configuration: ReceiverConfiguration,
+        sink: any PlayoutSink,
+        onEvent: @escaping @Sendable (ReceiverEvent) -> Void = { _ in }
+    ) throws {
+        self.configuration = configuration
+        self.sink = sink
+        self.onEvent = onEvent
+        _ = try ProtocolCore.version()
+        listener = try TCPSocket.listen(
+            port: configuration.tcpPort, timeoutMilliseconds: Self.controlTimeoutMilliseconds
+        )
+        udp = try UDPSocket(
+            port: configuration.udpPort, timeoutMilliseconds: MediaWorker.pollMilliseconds
+        )
+    }
+
+    public func tcpPort() throws -> UInt16 { try listener.localPort() }
+
+    /// Safe to call from any thread.
+    public var metrics: ReceiverMetrics {
+        lock.withLock { worker?.latestMetrics ?? lastMetrics }
+    }
+
+    /// Waits for one connection and blocks until it closes. Returns normally only if
+    /// the client closed the session properly.
+    public func serveOne(waitingUpTo wait: Duration) throws {
+        let deadline = ContinuousClock.now + wait
+        var accepted: TCPSocket?
+        while accepted == nil {
+            guard ContinuousClock.now < deadline else { throw ReceiverError.noConnection }
+            let began = ContinuousClock.now
+            accepted = listener.accept(timeoutMilliseconds: Self.controlTimeoutMilliseconds)
+            if accepted == nil, ContinuousClock.now - began < .seconds(1) {
+                Thread.sleep(forTimeInterval: 0.1)  // An error rather than the timeout.
+            }
+        }
+        guard let connection = accepted else { throw ReceiverError.noConnection }
+        // The TLS session borrows the socket, so the socket must outlive it.
+        try withExtendedLifetime(connection) { try serve(connection) }
+    }
+
+    private func serve(_ connection: TCPSocket) throws {
+        let host = try connection.peerHost()
+        let tls = try AppleRuntimeTLSSession.accept(
+            connection: connection.pointer,
+            identity: configuration.identity,
+            expectedClientSPKIDigest: configuration.clientSPKIDigest
+        )
+        try tls.handshake()
+        onEvent(.connected(host: host))
+        try serve(tls: tls, host: host)
+    }
+
+    private func serve(tls: AppleRuntimeTLSSession, host: String) throws {
+        let sessionID = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
+        let sessionText = sessionID.map { String(format: "%02x", $0) }.joined()
+        let udpPort = try udp.localPort()
+        let serverID = configuration.identity.serverID.uuidString.lowercased()
+        var control = try ControlSession(configuration: ControlSessionConfiguration(
+            serverID: serverID, bootID: bootID, sessionID: sessionText, appleUDPPort: UInt32(udpPort)
+        ))
+        var decoder = ControlFrameDecoder()
+        var pathEpoch: UInt32?
+        var rekeyedEpoch: UInt32?
+        var streamID: UInt32 = 0  // Zero while no stream is open.
+
+        defer {
+            let ending = lock.withLock { worker }
+            ending?.shutDown()
+            lock.withLock {
+                if let ending { lastMetrics = ending.latestMetrics }
+                worker = nil
+            }
+        }
+
+        while true {
+            let payload = try receive(tls, decoder: &decoder)
+            let message = try ProtocolCore.parseControlMessage(payload)
+            guard let id = message.id else {
+                throw ReceiverError.unexpectedRequest(message.type)
+            }
+            if let failure = worker?.failureDescription {
+                throw ReceiverError.mediaWorkerFailed(failure)
+            }
+            if let epoch = worker?.answeredPathEpoch, epoch != pathEpoch,
+               (try? control.markPathValidated(streamID: streamID, keyEpoch: epoch)) != nil {
+                pathEpoch = epoch
+                onEvent(.pathReady)
+            }
+
+            let now = DispatchTime.now().uptimeNanoseconds
+            let action: ControlSessionAction
+            do {
+                action = try control.ingest(payload, nowNanoseconds: now)
+            } catch ProtocolCoreError.callFailed(_, status: "GM_STATE_CONFLICT") {
+                try sendError(tls, id: id, code: "STATE_CONFLICT")
+                continue
+            }
+
+            switch action.kind {
+            case .sessionHelloResult:
+                guard message.role == "win-client", let port = message.udpPort.flatMap(UInt16.init(exactly:))
+                else { throw ReceiverError.unexpectedRequest(message.type) }
+                let created = MediaWorker(
+                    socket: udp, sink: sink, peerHost: host, peerPort: port, sessionID: sessionID
+                )
+                lock.withLock { worker = created }
+                created.start()
+                try sendResult(tls, id: id, [
+                    "version": 1, "role": "apple-output-server", "server_id": serverID,
+                    "session_id": sessionText, "boot_id": bootID, "udp_port": Int(udpPort),
+                    "capabilities": [
+                        "audio_send": false, "audio_receive": true,
+                        "microphone": false, "camera": false,
+                        "audio_profiles": [Self.pcmProfile],
+                    ],
+                    "limits": [
+                        "max_audio_subscribers": 1,
+                        "playout_target_ms_min": 15, "playout_target_ms_max": 120,
+                    ],
+                ])
+            case .transportBindResult:
+                try sendResult(tls, id: id, ["udp_port": Int(udpPort), "path_state": "bound"])
+            case .streamOpenResult:
+                guard message.profile?.codec == .pcmS16LE,
+                      let target = message.playoutTargetMilliseconds else {
+                    try sendError(tls, id: id, code: "UNSUPPORTED_PROFILE")
+                    throw ReceiverError.unexpectedRequest("stream.open profile")
+                }
+                if action.streamID != streamID {
+                    streamID = action.streamID
+                    pathEpoch = nil
+                    rekeyedEpoch = nil
+                    worker?.send(.open(
+                        streamID: streamID,
+                        epoch: try deriveEpoch(
+                            tls, sessionID: sessionID, streamID: streamID, epoch: action.keyEpoch
+                        ),
+                        playoutTargetMilliseconds: target
+                    ))
+                }
+                try sendResult(tls, id: id, [
+                    "stream_id": Int(action.streamID), "key_epoch": Int(action.keyEpoch),
+                    "profile": Self.pcmProfile, "packet_interval_us": 5_000,
+                    "path_state": "probing",
+                ])
+            case .streamStartResult:
+                guard let first = message.firstMediaTimestamp.flatMap({ UInt64($0) }) else {
+                    throw ReceiverError.unexpectedRequest(message.type)
+                }
+                worker?.send(.start(firstMediaTimestamp: first))
+                try sendResult(tls, id: id, ["state": "started"])
+                onEvent(.started(firstMediaTimestamp: first))
+            case .streamStopResult:
+                worker?.send(.stop)
+                try sendResult(tls, id: id, ["stream_id": Int(action.streamID), "state": "stopped"])
+                onEvent(.stopped)
+            case .streamCloseResult:
+                worker?.send(.close)
+                streamID = 0
+                try sendResult(tls, id: id, ["stream_id": Int(action.streamID), "state": "closed"])
+            case .streamRekeyResult:
+                if rekeyedEpoch != action.keyEpoch {
+                    rekeyedEpoch = action.keyEpoch
+                    worker?.send(.rekey(try deriveEpoch(
+                        tls, sessionID: sessionID, streamID: streamID, epoch: action.keyEpoch
+                    )))
+                }
+                try sendResult(tls, id: id, [
+                    "stream_id": Int(action.streamID), "key_epoch": Int(action.keyEpoch),
+                    "state": "rekeying",
+                ])
+            case .pingResult:
+                try sendResult(tls, id: id, [
+                    "token": message.token ?? "", "monotonic_ns": String(now),
+                ])
+            case .statusResult:
+                // Needs the view_status permission, which no client can be granted yet.
+                try sendError(tls, id: id, code: "FORBIDDEN")
+            case .sessionCloseResult:
+                worker?.send(.close)
+                // The client may already have gone; it accepts either outcome.
+                try? sendResult(tls, id: id, ["state": "closed"])
+                onEvent(.closed)
+                return
+            case .pathValidated, .errorResult, .errorClose, .unknown:
+                throw ReceiverError.unexpectedRequest(message.type)
+            }
+        }
+    }
+
+    private static var pcmProfile: [String: Any] {
+        [
+            "codec": "pcm_s16le", "sample_rate_hz": 48_000, "channels": 2,
+            "channel_layout": "stereo", "frames_per_packet": 240,
+        ]
+    }
+
+    private func deriveEpoch(
+        _ tls: AppleRuntimeTLSSession, sessionID: [UInt8], streamID: UInt32, epoch: UInt32
+    ) throws -> MediaEpoch {
+        let server = configuration.identity.spkiDigest
+        let client = configuration.clientSPKIDigest
+        func keys(_ direction: MediaDirection, from: Data, to: Data) throws -> DirectionalKeys {
+            try ProtocolCore.splitExporterOutput(tls.exporter(context: ProtocolCore.exporterContext(
+                ExporterContextInput(
+                    sessionID: Data(sessionID), streamID: streamID, direction: direction,
+                    keyEpoch: epoch, senderSPKIDigest: from, receiverSPKIDigest: to
+                )
+            )))
+        }
+        return try MediaEpoch(
+            epoch: epoch,
+            forward: keys(.windowsToApple, from: client, to: server),
+            reverse: keys(.appleToWindows, from: server, to: client)
+        )
+    }
+
+    private func receive(
+        _ tls: AppleRuntimeTLSSession, decoder: inout ControlFrameDecoder
+    ) throws -> Data {
+        var bytes = [UInt8](repeating: 0, count: 4_096)
+        while true {
+            if let payload = try decoder.nextPayload() { return payload }
+            let count = try tls.receive(into: &bytes)
+            decoder.append(Data(bytes.prefix(count)))
+        }
+    }
+
+    private func sendResult(_ tls: AppleRuntimeTLSSession, id: UInt32, _ result: [String: Any]) throws {
+        try send(tls, ["v": 1, "id": Int(id), "type": "result", "result": result])
+    }
+
+    private func sendError(_ tls: AppleRuntimeTLSSession, id: UInt32, code: String) throws {
+        try send(tls, [
+            "v": 1, "id": Int(id), "type": "error",
+            "error": ["code": code, "message": "request refused", "retryable": false],
+        ])
+    }
+
+    private func send(_ tls: AppleRuntimeTLSSession, _ object: [String: Any]) throws {
+        let data = try JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        let json = String(decoding: data, as: UTF8.self)
+        _ = try ProtocolCore.parseControlMessage(json)  // Never emit an invalid message.
+        try tls.sendAll(ProtocolCore.encodeControlFrame(json))
+    }
+}

@@ -64,6 +64,7 @@ private final class SimulatedDevice: PlayoutSink {
     private(set) var route: AudioOutputRoute?
     private(set) var bufferedFrames = 0
     private(set) var underflows = 0
+    var underflowEvents: UInt64 { UInt64(underflows) }
     private(set) var peak: Float = 0
     private let clockPPM: Double
     private var isPlaying = false
@@ -135,6 +136,9 @@ private struct Simulation {
         engine = try PlayoutEngine(sink: device, playoutTargetMilliseconds: targetMilliseconds)
         try engine.start(nowNanoseconds: 0)
     }
+
+    /// The worker does not run, while the sender and the device carry on.
+    mutating func stall(seconds: Double) { now += seconds }
 
     mutating func run(seconds: Double) throws {
         let end = now + seconds
@@ -228,6 +232,26 @@ func engineRecoversFromAnOutageWithoutUnderflowingTheDevice() throws {
     #expect(metrics.jitter.isPlaying)
     #expect(metrics.jitter.reprimes == 1)
     #expect(simulation.device.underflows == 0)
+}
+
+@Test
+func engineRidesOutShortStallsAndCatchesUpAfterLongOnes() throws {
+    var simulation = try Simulation(device: SimulatedDevice())
+    try simulation.run(seconds: 10)
+    simulation.stall(seconds: 0.008)
+    try simulation.run(seconds: 1)
+    #expect(simulation.device.underflows == 0)
+
+    let before = try simulation.engine.metrics()
+    simulation.stall(seconds: 0.06)
+    try simulation.run(seconds: 0.1)
+    let after = try simulation.engine.metrics()
+    #expect(simulation.device.underflows > 0)
+    #expect(abs(after.bufferedMilliseconds - after.targetMilliseconds) < 12)
+    try simulation.run(seconds: 10)
+    let settled = try simulation.engine.metrics()
+    #expect(abs(settled.driftPPM - before.driftPPM) < 60)
+    #expect(settled.unstableReprimes == 0 && settled.jitter.reprimes == 0)
 }
 
 @Test

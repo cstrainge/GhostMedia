@@ -380,38 +380,9 @@ enum GhostMediaAppleHarness {
         try requireRuntimeOK(status, operation: "UDP send")
     }
 
-    private static func sealMedia(
-        header: MediaHeader,
-        plaintext: Data,
-        key: Data
-    ) throws -> Data {
-        let aad = try ProtocolCore.buildMediaAAD(header)
-        let nonce = try ProtocolCore.buildMediaNonce(
-            keyEpoch: header.keyEpoch,
-            sequence: header.sequence
-        )
-        let sealed = try AppleAESGCM.seal(plaintext, key: key, nonce: nonce, authenticating: aad)
-        return aad + sealed.ciphertext + sealed.tag
-    }
-
     private static func openMedia(_ datagram: Data, key: Data) throws -> (MediaHeader, Data) {
         let header = try ProtocolCore.decodeMediaHeader(from: datagram)
-        let payloadStart = Int(GM_MEDIA_HEADER_BYTES)
-        let payloadEnd = payloadStart + Int(header.payloadLength)
-        guard datagram.count == payloadEnd + Int(GM_MEDIA_TAG_BYTES) else {
-            throw HarnessError.unexpectedMessage("protected UDP datagram length changed after header decode")
-        }
-        let nonce = try ProtocolCore.buildMediaNonce(keyEpoch: header.keyEpoch, sequence: header.sequence)
-        let plaintext = try AppleAESGCM.open(
-            AESGCMSealedPayload(
-                ciphertext: datagram.subdata(in: payloadStart..<payloadEnd),
-                tag: datagram.subdata(in: payloadEnd..<datagram.count)
-            ),
-            key: key,
-            nonce: nonce,
-            authenticating: datagram.prefix(payloadStart)
-        )
-        return (header, plaintext)
+        return (header, try ProtectedMedia.open(datagram, header: header, key: key))
     }
 
     private static func runSecureListener(
@@ -501,7 +472,7 @@ enum GhostMediaAppleHarness {
         )
         try sendUDP(
             udpSocket, host: sourceHost, port: sourcePort,
-            datagram: try sealMedia(header: responseHeader, plaintext: challenge, key: reverse.pathKey)
+            datagram: try ProtectedMedia.seal(header: responseHeader, plaintext: challenge, key: reverse.pathKey)
         )
         try require(
             try control.markPathValidated(streamID: 1, keyEpoch: 1).kind == .pathValidated,

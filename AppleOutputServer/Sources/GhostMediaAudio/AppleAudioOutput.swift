@@ -52,6 +52,7 @@ public final class AppleAudioOutput: PlayoutSink, @unchecked Sendable {
     }
     public var bufferedFrames: Int { ring.bufferedFrames }
     public var statistics: AudioOutputStatistics { ring.statistics }
+    public var underflowEvents: UInt64 { ring.statistics.underflowEvents }
 
     /// Opens the default output. It plays silence until `beginPlayout`. If no output is
     /// usable the state becomes `unavailable` and a later route change retries.

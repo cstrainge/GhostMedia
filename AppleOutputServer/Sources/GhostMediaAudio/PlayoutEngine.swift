@@ -7,6 +7,8 @@ public protocol PlayoutSink: AnyObject {
     /// Nil while there is no usable output.
     var route: AudioOutputRoute? { get }
     var bufferedFrames: Int { get }
+    /// Times the device ran out of audio since the sink was created.
+    var underflowEvents: UInt64 { get }
     func write(_ samples: UnsafeBufferPointer<Float>, epoch: UInt64) -> AudioWriteResult
     func beginPlayout(epoch: UInt64) -> Bool
 }
@@ -23,6 +25,8 @@ public struct PlayoutMetrics: Equatable, Sendable {
     /// Audio waiting in the jitter buffer and the output ring.
     public let bufferedMilliseconds: Double
     public let targetMilliseconds: Double
+    /// Sender timestamp the device is now taking, or nil if nothing has played.
+    public let renderedMediaTimestamp: UInt64?
     /// Flushes because occupancy stayed over 20 ms from target for 3 s.
     public let unstableReprimes: UInt64
     public let routeChanges: UInt64
@@ -36,7 +40,10 @@ public struct PlayoutMetrics: Equatable, Sendable {
 /// playout target stays in the jitter buffer where it can absorb network delay.
 public final class PlayoutEngine {
     private static let sourceRate = 48_000.0
-    private static let ringMarginMilliseconds = 5.0
+    /// How late the worker may run without the device running dry.
+    private static let ringMarginMilliseconds = 10.0
+    /// Time for packets that arrived during a stall to reach the jitter buffer.
+    private static let catchUpDelayNanoseconds: UInt64 = 20_000_000
     private static let maximumReserveMilliseconds = 85.0
 
     private let sink: any PlayoutSink
@@ -51,6 +58,10 @@ public final class PlayoutEngine {
     private let silence = [Int16](repeating: 0, count: JitterBuffer.blockSamples)
     private var unstableReprimes: UInt64 = 0
     private var routeChanges: UInt64 = 0
+    private var seenUnderflows: UInt64 = 0
+    private var catchUpAt: UInt64?
+    /// End of the last block pulled from the jitter buffer.
+    private var pulledTimestamp: UInt64?
 
     public init(sink: any PlayoutSink, playoutTargetMilliseconds: UInt32) throws {
         jitter = try JitterBuffer(playoutTargetMilliseconds: playoutTargetMilliseconds)
@@ -69,6 +80,7 @@ public final class PlayoutEngine {
     public func start(nowNanoseconds: UInt64) throws {
         try jitter.start(nowNanoseconds: nowNanoseconds)
         drift = DriftController()
+        pulledTimestamp = nil
         isStarted = true
     }
 
@@ -109,8 +121,18 @@ public final class PlayoutEngine {
             return
         }
 
+        let underflows = sink.underflowEvents
+        if underflows != seenUnderflows {
+            seenUnderflows = underflows
+            catchUpAt = nowNanoseconds + Self.catchUpDelayNanoseconds
+        }
+        if let time = catchUpAt, nowNanoseconds >= time {
+            catchUpAt = nil
+            try catchUp(nowNanoseconds: nowNanoseconds, route: current)
+        }
+
         let state = try jitter.metrics()
-        guard isStarted, state.isPlaying else { return }
+        guard isStarted, state.isPlaying, catchUpAt == nil else { return }
         let error = bufferedMilliseconds(state, route: current)
             - targetMilliseconds(state, route: current)
         if drift.update(
@@ -129,9 +151,28 @@ public final class PlayoutEngine {
             driftPPM: drift.ppm,
             bufferedMilliseconds: route.map { bufferedMilliseconds(state, route: $0) } ?? 0,
             targetMilliseconds: route.map { targetMilliseconds(state, route: $0) } ?? 0,
+            renderedMediaTimestamp: route.flatMap { route in
+                pulledTimestamp.map {
+                    let queued = Double(sink.bufferedFrames) * Self.sourceRate / route.sampleRate
+                    return $0 &- UInt64(queued)
+                }
+            },
             unstableReprimes: unstableReprimes,
             routeChanges: routeChanges
         )
+    }
+
+    /// The device's wait during an underflow delays everything after it. Skip that much
+    /// now, next to the dropout, instead of playing late while drift correction recovers.
+    private func catchUp(nowNanoseconds: UInt64, route: AudioOutputRoute) throws {
+        while true {
+            let state = try jitter.metrics()
+            let excess = bufferedMilliseconds(state, route: route)
+                - targetMilliseconds(state, route: route)
+            guard state.isPlaying, excess > 5 else { break }
+            _ = try pullBlock(nowNanoseconds: nowNanoseconds)
+        }
+        drift.restartWindow()
     }
 
     private func adopt(_ newRoute: AudioOutputRoute, nowNanoseconds: UInt64) throws {
@@ -144,6 +185,8 @@ public final class PlayoutEngine {
         // One device buffer, plus time for this worker to refill after it is taken.
         let margin = Int(newRoute.sampleRate * Self.ringMarginMilliseconds / 1_000)
         let maximum = Int(newRoute.sampleRate * Self.maximumReserveMilliseconds / 1_000)
+        seenUnderflows = sink.underflowEvents
+        catchUpAt = nil
         reserveFrames = min(newRoute.deviceBufferFrames + margin, maximum)
         route = newRoute
         routeChanges += 1
@@ -151,18 +194,25 @@ public final class PlayoutEngine {
         if isStarted { try jitter.start(nowNanoseconds: nowNanoseconds) }
     }
 
-    private func writeBlock(nowNanoseconds: UInt64, route: AudioOutputRoute) throws -> Bool {
+    /// Fills `block` and returns true, or returns false if there is nothing to play yet.
+    private func pullBlock(nowNanoseconds: UInt64) throws -> Bool {
         let result = try block.withUnsafeMutableBufferPointer {
             try jitter.pull(into: $0, nowNanoseconds: nowNanoseconds)
         }
-        let hasAudio: Bool
         switch result {
-        case .audio, .concealed: hasAudio = true
-        case .none: hasAudio = false
+        case .audio(let timestamp), .concealed(let timestamp):
+            pulledTimestamp = timestamp &+ UInt64(JitterBuffer.blockFrames)
+            return true
+        case .none:
+            return false
         case .repriming, .primeTimeout:
-            hasAudio = false
             drift.restartWindow()
+            return false
         }
+    }
+
+    private func writeBlock(nowNanoseconds: UInt64, route: AudioOutputRoute) throws -> Bool {
+        let hasAudio = try pullBlock(nowNanoseconds: nowNanoseconds)
         let frames = gm_resampler_process(
             resampler,
             hasAudio ? block : silence,

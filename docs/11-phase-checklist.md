@@ -246,12 +246,12 @@ Goal: replace the discard sink with reliable audible playback.
 ### Components
 
 - [x] Swift app shell.
-- [x] Partial: `AppleAudioOutput` adapter for macOS, fed only by the local audio probe.
+- [x] `AppleAudioOutput` adapter for macOS.
 - [x] Output AudioUnit.
 - [x] Preallocated PCM ring.
 - [x] Partial: system-output-route monitor, not yet tested with real route changes.
 - [x] Route-change discontinuity handling.
-- [ ] Feedback worker.
+- [x] Feedback worker.
 
 ### Shared core
 

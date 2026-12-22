@@ -17,6 +17,8 @@ let package = Package(
         .library(name: "GhostMediaAppleUI", targets: ["GhostMediaAppleUI"]),
         .library(name: "GhostMediaAudio", targets: ["GhostMediaAudio"]),
         .executable(name: "GhostMediaAppleHarness", targets: ["GhostMediaAppleHarness"]),
+        .library(name: "GhostMediaReceiver", targets: ["GhostMediaReceiver"]),
+        .executable(name: "GhostMediaReceiverTool", targets: ["GhostMediaReceiverTool"]),
         .executable(name: "GhostMediaAudioProbe", targets: ["GhostMediaAudioProbe"]),
         .executable(name: "GhostMediaWinControlProbe", targets: ["GhostMediaWinControlProbe"]),
         .executable(name: "GhostMediaMac", targets: ["GhostMediaMac"]),
@@ -77,6 +79,19 @@ let package = Package(
             dependencies: ["GhostMediaAudioRealtime", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaAudio"
         ),
+        .target(
+            name: "GhostMediaReceiver",
+            dependencies: [
+                "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaProtocolBridge", "GhostMediaRuntime",
+            ],
+            path: "AppleOutputServer/Sources/GhostMediaReceiver"
+        ),
+        .executableTarget(
+            name: "GhostMediaReceiverTool",
+            dependencies: ["GhostMediaAppleSecurity", "GhostMediaAudio", "GhostMediaReceiver"],
+            path: "AppleOutputServer/Sources/GhostMediaReceiverTool"
+        ),
         .executableTarget(
             name: "GhostMediaAudioProbe",
             dependencies: ["GhostMediaAudio"],
@@ -114,6 +129,14 @@ let package = Package(
             name: "GhostMediaAudioTests",
             dependencies: ["GhostMediaAudio", "GhostMediaAudioRealtime"],
             path: "AppleOutputServer/Tests/GhostMediaAudioTests"
+        ),
+        .testTarget(
+            name: "GhostMediaReceiverTests",
+            dependencies: [
+                "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaProtocolBridge", "GhostMediaReceiver",
+            ],
+            path: "AppleOutputServer/Tests/GhostMediaReceiverTests"
         ),
         .testTarget(
             name: "GhostMediaProtocolBridgeTests",
