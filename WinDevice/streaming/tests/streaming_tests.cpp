@@ -1386,6 +1386,33 @@ void test_camera_old_server() {
     });
 }
 
+// A new installation knows no address.
+void test_first_server() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    StreamConfig config = make_config(server, server_identity, client);
+    config.host.clear();
+    StreamSupervisor supervisor(config, log_line);
+    int searches = 0;
+    std::vector<ServerAddress> connected;
+    supervisor.follow_server(
+        [&](const std::atomic<bool> &) {
+            return ++searches < 3 ? std::vector<ServerAddress>{} : std::vector<ServerAddress>{{"127.0.0.1", server.port}};
+        },
+        [&](const ServerAddress &address) { connected.push_back(address); });
+    std::atomic<bool> stop{false};
+    ToneSource tone;
+    std::thread runner([&] { supervisor.run(tone, stop); });
+    const bool found = wait_for_packets(server, 50u);
+    stop = true;
+    runner.join();
+    server.finish();
+    check(found && server.closed_cleanly, "the server is found without an address: " + server.failure);
+    check(searches == 3, "it keeps searching until one is announced");
+    check(connected == std::vector<ServerAddress>{{"127.0.0.1", server.port}}, "and its address is reported");
+}
+
 void test_reconnect() {
     test_backoff();
     const Identity server_identity;
@@ -1466,6 +1493,8 @@ int main(int argument_count, char **arguments) {
             test_camera_failure();
         } else if (scenario == "camera_old_server") {
             test_camera_old_server();
+        } else if (scenario == "first_server") {
+            test_first_server();
         } else if (scenario == "moved_server") {
             test_moved_server();
         } else if (scenario == "browse") {
@@ -1490,7 +1519,7 @@ int main(int argument_count, char **arguments) {
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|moved_server|browse|camera|camera_permission|camera_failure|camera_old_server|system|"
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|first_server|moved_server|browse|camera|camera_permission|camera_failure|camera_old_server|system|"
                          "microphone|microphone_permission|microphone_revoked|microphone_regranted|microphone_rekey|microphone_path_loss\n";
             return 2;
         }

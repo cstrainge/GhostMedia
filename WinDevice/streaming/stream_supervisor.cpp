@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <exception>
 #include <random>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -107,6 +108,9 @@ void StreamSupervisor::run(AudioSource &source, const std::atomic<bool> &stop) {
         const uint64_t sessions_before = sessions();
         std::string problem;
         try {
+            if (config_.host.empty()) {
+                throw std::runtime_error("no server is known yet, so looking on the local network");
+            }
             run_session(source, stop);
         } catch (const std::exception &error) {
             problem = error.what();

@@ -190,7 +190,7 @@ void Streamer::stream_while_paired() {
                                      host_ = address.host;
                                      port_ = address.port;
                                      save_address_(host_, port_);
-                                     log_.write("the Mac's address is now " + host_ + ":" + std::to_string(port_));
+                                     log_.write("the server's address is now " + host_ + ":" + std::to_string(port_));
                                  }
                              });
 

@@ -1,6 +1,10 @@
-// Pairs this PC with one Mac. A person must run it and compare the IDs themselves.
+// Pairs this PC with one GhostMedia server, such as a Mac. A person must run it and compare the IDs themselves.
 
 #include "pairing_store.h"
+
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 #include <exception>
 #include <iostream>
@@ -24,14 +28,14 @@ void show(const PairingStore &store, const SpkiDigest &own) {
         std::cout << "Paired with " << server->label << ":\n\n    " << in_groups(encode_peer_id(server->digest))
                   << "\n\n";
     } else {
-        std::cout << "Not paired with a Mac yet.\n\n";
+        std::cout << "Not paired with a server yet.\n\n";
     }
 }
 
 int pair(const PairingStore &store, const SpkiDigest &own) {
     show(store, own);
-    std::cout << "Enter this PC's ID in GhostMedia on the Mac, then paste the Mac's ID here.\n"
-                 "Mac's ID (or just Enter to stop): "
+    std::cout << "Enter this PC's ID in GhostMedia on the server, then paste the server's ID here.\n"
+                 "Server's ID (or just Enter to stop): "
               << std::flush;
     std::string line;
     if (!std::getline(std::cin, line) || line.empty()) {
@@ -44,35 +48,49 @@ int pair(const PairingStore &store, const SpkiDigest &own) {
         return 1;
     }
     if (*digest == own) {
-        std::cerr << "That is this PC's own ID. Copy the one shown on the Mac.\n";
+        std::cerr << "That is this PC's own ID. Copy the one shown on the server.\n";
         return 1;
     }
-    std::cout << "\nCheck that the Mac shows exactly this ID:\n\n    " << in_groups(encode_peer_id(*digest))
+    std::cout << "\nCheck that the server shows exactly this ID:\n\n    " << in_groups(encode_peer_id(*digest))
               << "\n\nAllow this PC to connect to it" << (store.server() ? ", replacing the current pairing" : "")
               << "? [y/N] " << std::flush;
     if (!std::getline(std::cin, line) || (line != "y" && line != "Y" && line != "yes")) {
         std::cout << "Nothing changed.\n";
         return 1;
     }
-    store.approve(*digest, "Mac");
+    store.approve(*digest, "the server");
     std::cout << "Paired. This PC will remember it.\n";
     return 0;
 }
 
 }
 
+// Keeps the window open when it exists only for this program.
+struct KeepWindow {
+    ~KeepWindow() {
+        DWORD process = 0u;
+        if (GetConsoleProcessList(&process, 1u) == 1u) {
+            std::cout << "\nPress Enter to close this window." << std::flush;
+            std::string line;
+            std::cin.clear();
+            (void)std::getline(std::cin, line);
+        }
+    }
+};
+
 int main(int argument_count, char **arguments) {
+    const KeepWindow keep_window;
     const std::string_view command = argument_count == 2 ? arguments[1] : "";
     if (argument_count > 2 || (!command.empty() && command != "show" && command != "forget")) {
         std::cerr << "usage: GhostMediaPair [show|forget]\n"
-                     "Without a command it pairs this PC with a Mac.\n";
+                     "Without a command it pairs this PC with a server.\n";
         return 2;
     }
     try {
         const PairingStore store = PairingStore::for_current_user();
         if (command == "forget") {
             store.forget();
-            std::cout << "This PC no longer trusts any Mac. Revoke this PC on the Mac too.\n";
+            std::cout << "This PC no longer trusts any server. Revoke this PC on the server too.\n";
             return 0;
         }
         const SpkiDigest own = identity_digest(store.load_or_create_identity().get());

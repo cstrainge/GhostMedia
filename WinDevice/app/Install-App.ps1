@@ -24,7 +24,8 @@ if ($running) {
     if (-not $running.WaitForExit(10000)) { throw 'The running app did not quit.' }
 }
 New-Item -ItemType Directory -Force $target | Out-Null
-Copy-Item "$built\GhostMedia.exe", "$built\*.dll" $target
+$pair = $built -replace '\\app\\([^\\]+)$', '\tools\pair\$1'
+Copy-Item "$built\GhostMedia.exe", "$pair\GhostMediaPair.exe", "$built\*.dll" $target
 $arguments = if ($Connect) { @{ ArgumentList = '--connect', $Connect, $Port } } else { @{} }
 Start-Process "$target\GhostMedia.exe" @arguments
 "GhostMedia is running from $target"

@@ -135,6 +135,20 @@ in its files.
 `GhostMediaWinCameraTests show` offers the camera with a test picture instead. Quit the
 tray app first. `live` also reads it back as an app would.
 
+## Installer
+
+`installer/Build-Installer.ps1` makes `out/installer/GhostMedia-<version>-x64.msi` from the
+Release build and the signed driver package. It holds the app, the pairing tool, the
+camera and the driver, and its version comes from `vcpkg.json`.
+
+This is a developer preview: Microsoft has not signed the driver, so the installer refuses
+a PC that is not in Windows test mode, and it never changes boot settings itself. It adds
+the public half of the test certificate to the PC's trusted certificates, and says so first.
+`GhostMediaSetup.exe` does that and installs the driver. Uninstalling removes the driver,
+and the certificate too if the installer added it.
+
+To see what happened, install with `msiexec /i GhostMedia-<version>-x64.msi /l*v install.log`.
+
 ## Pairing
 
 Run `GhostMediaPair` (in `tools/pair/`) once, in a terminal. It shows this PC's ID, asks

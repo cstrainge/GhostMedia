@@ -1,4 +1,4 @@
-// The GhostMedia tray app: streams this PC's audio to the paired Mac while it runs.
+// The GhostMedia tray app: streams this PC's audio to the paired server while it runs.
 
 #include "streamer.h"
 
@@ -25,10 +25,12 @@ constexpr UINT kTrayMessage = WM_APP + 1u;
 constexpr UINT_PTR kRefreshTimer = 1u;
 constexpr UINT kAutostart = 1u;
 constexpr UINT kOpenLog = 2u;
-constexpr UINT kQuit = 3u;
+constexpr UINT kQuit = 3u;  // Install-App.ps1 sends this too.
+constexpr UINT kPair = 4u;
+constexpr uint16_t kDefaultPort = 51837u;
 
 std::unique_ptr<LogFile> log_file;
-std::unique_ptr<Streamer> streamer;  // Null when no Mac address is known.
+std::unique_ptr<Streamer> streamer;
 NOTIFYICONDATAW tray{};
 UINT taskbar_created = 0u;
 
@@ -53,15 +55,17 @@ bool write_text(const wchar_t *key, const wchar_t *name, const std::wstring &tex
 
 void save_address(const std::string &host, uint16_t port) {
     if (!write_text(kSettingsKey, L"Host", widen(host)) || !write_text(kSettingsKey, L"Port", std::to_wstring(port))) {
-        log_file->write("could not save the Mac's address");
+        log_file->write("could not save the server's address");
     }
 }
 
-std::wstring start_command() {
+std::filesystem::path program_path() {
     wchar_t path[MAX_PATH]{};
     GetModuleFileNameW(nullptr, path, MAX_PATH);
-    return L"\"" + std::wstring(path) + L"\"";
+    return path;
 }
+
+std::wstring start_command() { return L"\"" + program_path().wstring() + L"\""; }
 
 bool starts_at_sign_in() { return read_text(kRunKey, kName) == start_command(); }
 
@@ -73,11 +77,8 @@ void set_start_at_sign_in(bool enabled) {
 }
 
 std::wstring status_text() {
-    if (!streamer) {
-        return L"No Mac address is set";
-    }
     const Streamer::Status status = streamer->status();
-    const std::wstring server = status.server.empty() ? L"the Mac" : widen(status.server);
+    const std::wstring server = status.server.empty() ? L"the server" : widen(status.server);
     switch (status.state) {
     case Streamer::State::streaming:
         return L"Streaming to " + server + (status.microphone_in_use && status.camera_in_use ? L"\nMicrophone and camera in use"
@@ -85,7 +86,7 @@ std::wstring status_text() {
                                                     : status.camera_in_use      ? L"\nCamera in use"
                                                                                 : L"");
     case Streamer::State::not_paired:
-        return L"Not paired with a Mac";
+        return L"Not paired with a server";
     case Streamer::State::failed:
         return L"Stopped by an error; see the log";
     default:
@@ -108,6 +109,7 @@ void show_menu(HWND window) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0u, status.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
+    AppendMenuW(menu, MF_STRING, kPair, L"Pair with a server...");
     AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING, kQuit, L"Quit");
@@ -137,6 +139,11 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
             set_start_at_sign_in(!starts_at_sign_in());
         } else if (LOWORD(wide) == kOpenLog) {
             ShellExecuteW(window, L"open", log_file->path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (LOWORD(wide) == kPair) {
+            const std::filesystem::path tool = program_path().parent_path() / L"GhostMediaPair.exe";
+            if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", tool.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+                MessageBoxW(window, L"GhostMediaPair.exe is missing.", kName, MB_ICONERROR);
+            }
         } else if (LOWORD(wide) == kQuit) {
             DestroyWindow(window);
         }
@@ -196,12 +203,10 @@ int run(HINSTANCE instance) {
     log_file->write("GhostMedia started");
     const std::wstring host = read_text(kSettingsKey, L"Host");
     const std::wstring port = read_text(kSettingsKey, L"Port");
-    if (!host.empty() && !port.empty()) {
-        streamer = std::make_unique<Streamer>(std::filesystem::path(host).string(),
-                                              static_cast<uint16_t>(std::stoul(port)), save_address, *log_file);
-    } else {
-        log_file->write("no Mac address is set; start once with --connect <ipv4> <port>");
-    }
+    const bool known = !host.empty() && !port.empty(); // Otherwise it looks on the local network.
+    streamer = std::make_unique<Streamer>(known ? std::filesystem::path(host).string() : std::string(),
+                                          known ? static_cast<uint16_t>(std::stoul(port)) : kDefaultPort, save_address,
+                                          *log_file);
 
     WNDCLASSW type{};
     type.lpfnWndProc = on_message;

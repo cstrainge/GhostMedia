@@ -34,6 +34,7 @@ public:
     using Connected = std::function<void(const ServerAddress &)>;
     void follow_server(Find find, Connected connected);
 
+    // Without a host in the configuration, it first looks for one with find.
     // Returns once stop is set, which can take one network timeout.
     void run(AudioSource &source, const std::atomic<bool> &stop);
 

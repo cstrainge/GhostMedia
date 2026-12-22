@@ -1,0 +1,122 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <!-- Build-Installer.ps1 sets Version and Stage. -->
+  <Package Name="GhostMedia" Manufacturer="GhostMedia" Version="$(Version)" Scope="perMachine"
+           UpgradeCode="8D2C2D0E-5B0B-4A53-9C0E-6E0C4E7F6A11">
+    <SummaryInformation Description="GhostMedia $(Version) developer preview" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of GhostMedia is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <!-- Older files may come from the development scripts and have no version. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <Property Id="WINDOWSBUILD">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR WINDOWSBUILD &gt;= 22000" Message="GhostMedia needs Windows 11." />
+    <Property Id="STARTOPTIONS">
+      <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Control" Name="SystemStartOptions" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR STARTOPTIONS &gt;&lt; &quot;TESTSIGNING&quot;"
+            Message="This developer preview needs Windows test mode, because Microsoft has not signed its audio driver. This PC is not in test mode, so nothing was installed. The GhostMedia release page explains what test mode means before you decide to use it." />
+
+    <Icon Id="AppIcon" SourceFile="$(Stage)\ghostmedia.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/cstrainge/GhostMedia" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="GhostMedia">
+        <Directory Id="DRIVERFOLDER" Name="driver" />
+        <Directory Id="LICENSEFOLDER" Name="licenses" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MenuFolder" Name="GhostMedia" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="GhostMedia">
+      <ComponentGroupRef Id="Program" />
+      <ComponentGroupRef Id="Driver" />
+      <ComponentGroupRef Id="Licenses" />
+    </Feature>
+
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="App" Source="$(Stage)\GhostMedia.exe" KeyPath="yes">
+          <Shortcut Id="AppShortcut" Name="GhostMedia" Directory="MenuFolder" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        </File>
+        <RemoveFolder Id="RemoveMenu" Directory="MenuFolder" On="uninstall" />
+      </Component>
+      <Component>
+        <File Source="$(Stage)\GhostMediaPair.exe" KeyPath="yes">
+          <Shortcut Id="PairShortcut" Name="Pair GhostMedia with a server" Directory="MenuFolder" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        </File>
+      </Component>
+      <Component><File Id="Setup" Source="$(Stage)\GhostMediaSetup.exe" /></Component>
+      <Component><File Source="$(Stage)\libcrypto-3-x64.dll" /></Component>
+      <Component><File Source="$(Stage)\libssl-3-x64.dll" /></Component>
+      <Component><File Source="$(Stage)\msvcp140.dll" /></Component>
+      <Component><File Source="$(Stage)\vcruntime140.dll" /></Component>
+      <Component><File Source="$(Stage)\vcruntime140_1.dll" /></Component>
+      <Component>
+        <File Id="Camera" Source="$(Stage)\GhostMediaCamera.dll" KeyPath="yes" />
+        <!-- The class ID is also in camera_id.h. -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\{6B0F3C52-9D1E-4C7A-A835-2E71D409BF16}">
+          <RegistryValue Type="string" Value="GhostMedia camera" />
+          <RegistryKey Key="InprocServer32">
+            <RegistryValue Type="string" Value="[#Camera]" />
+            <RegistryValue Name="ThreadingModel" Type="string" Value="Both" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Driver" Directory="DRIVERFOLDER">
+      <Component><File Source="$(Stage)\driver\GhostMediaAudio.inf" /></Component>
+      <Component><File Source="$(Stage)\driver\GhostMediaAudio.sys" /></Component>
+      <Component><File Source="$(Stage)\driver\GhostMediaAudio.cat" /></Component>
+      <Component><File Source="$(Stage)\driver\GhostMediaTest.cer" /></Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Licenses" Directory="LICENSEFOLDER">
+      <Component><File Source="$(Stage)\licenses\GhostMedia.txt" /></Component>
+      <Component><File Source="$(Stage)\licenses\OpenSSL.txt" /></Component>
+    </ComponentGroup>
+
+    <!-- The running app holds its files and the camera open. This is the same as choosing Quit. -->
+    <Binary Id="SetupProgram" SourceFile="$(Stage)\GhostMediaSetup.exe" />
+    <CustomAction Id="QuitApp" BinaryRef="SetupProgram" ExeCommand="quit" Execute="immediate" Impersonate="yes" Return="ignore" />
+
+    <!-- The program's output goes to the installer's log. -->
+    <SetProperty Id="InstallDriver" Value="&quot;[#Setup]&quot; install &quot;[DRIVERFOLDER].&quot;" Before="InstallDriver" Sequence="execute" />
+    <SetProperty Id="UndoDriver" Value="&quot;[#Setup]&quot; undo" Before="UndoDriver" Sequence="execute" />
+    <SetProperty Id="RemoveDriver" Value="&quot;[#Setup]&quot; remove" Before="RemoveDriver" Sequence="execute" />
+    <!-- The app adds this itself when asked to start at sign-in. -->
+    <SetProperty Id="ForgetSignIn" Value="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v GhostMedia /f" Before="ForgetSignIn" Sequence="execute" />
+    <CustomAction Id="ForgetSignIn" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="InstallDriver" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoDriver" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveDriver" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="QuitApp" Before="InstallValidate" />
+      <Custom Action="RemoveDriver" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="ForgetSignIn" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="UndoDriver" After="InstallFiles" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="InstallDriver" After="UndoDriver" Condition="NOT (REMOVE = &quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(Stage)\license.rtf" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start GhostMedia" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Click the GhostMedia icon near the clock, then Pair with a server. Choose GhostMedia as the PC's sound output to hear it on the server." />
+    <Property Id="WixShellExecTarget" Value="[#App]" />
+    <CustomAction Id="StartApp" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <UI>
+      <!-- Everything goes to Program Files, so there is no folder to choose. -->
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="10" Condition="LicenseAccepted = &quot;1&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" Order="10" Condition="NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartApp" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+  </Package>
+</Wix>
