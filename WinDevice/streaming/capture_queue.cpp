@@ -69,6 +69,7 @@ void CaptureQueue::pop(PcmPacket &packet) {
             }
             discard(size_);
             primed_ = false;
+            ++stats_.gaps;
         }
         ++stats_.silent_packets;
         return;

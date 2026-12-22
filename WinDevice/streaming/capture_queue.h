@@ -12,6 +12,7 @@ namespace ghostmedia::win {
 struct CaptureStats {
     uint64_t frames_captured = 0u;
     uint64_t frames_dropped = 0u;   // Discarded because the reader fell behind.
+    uint64_t gaps = 0u;             // Times playing audio ran out.
     uint64_t silent_packets = 0u;   // Sent while no captured audio was available.
     uint64_t adjusted_packets = 0u; // Stretched or squeezed by one frame for drift.
 };

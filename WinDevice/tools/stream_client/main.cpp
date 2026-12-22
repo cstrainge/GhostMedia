@@ -129,14 +129,15 @@ int main(int argument_count, char **arguments) {
         config.expected_server_id = kPhase3ServerId;
         SetConsoleCtrlHandler(on_console_event, TRUE);
 
+        // Opened first, so the stream doesn't begin with silence while the device starts.
+        if (system_audio) {
+            system = std::make_unique<LoopbackSource>(log);
+        }
         session = std::make_unique<StreamSession>(config, log);
         session->connect();
         log(std::string("streaming ") + (system_audio ? "system audio" : "a 440 Hz tone") +
             "; press Ctrl+C to stop");
         ToneSource tone;
-        if (system_audio) {
-            system = std::make_unique<LoopbackSource>(log);
-        }
         AudioSource &source = system_audio ? static_cast<AudioSource &>(*system) : tone;
         session->run(source, stop_requested, duration);
     } catch (const std::exception &error) {
@@ -155,7 +156,7 @@ int main(int argument_count, char **arguments) {
     if (system) {
         const CaptureStats stats = system->stats();
         std::cout << "captured frames: " << stats.frames_captured << ", dropped: " << stats.frames_dropped
-                  << ", silent packets: " << stats.silent_packets << ", drift corrections: "
+                  << ", gaps: " << stats.gaps << ", silent packets: " << stats.silent_packets << ", drift corrections: "
                   << stats.adjusted_packets << '\n';
     }
     return exit_code;

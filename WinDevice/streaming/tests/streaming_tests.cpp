@@ -1,6 +1,7 @@
 // Runs StreamSession against an in-process Apple output server on loopback. The
 // server uses the shared control state machine, so lifecycle mistakes are caught.
 
+#include "loopback_source.h"
 #include "stream_session.h"
 
 #include <cstring>
@@ -423,6 +424,33 @@ void test_path_loss() {
     check(server.failure.empty() && server.closed_cleanly, "the control session still closes cleanly");
 }
 
+// Manual check: streams this PC's real audio through the whole sender for 25 s.
+void test_system() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    StreamConfig config = make_config(server, server_identity, client);
+    const StreamConfig defaults;
+    config.path_refresh_interval = defaults.path_refresh_interval;
+    config.path_retry_interval = defaults.path_retry_interval;
+    config.path_deadline = defaults.path_deadline;
+    config.ping_interval = defaults.ping_interval;
+    StreamSession session(config, log_line);
+    session.connect();
+    LoopbackSource source(log_line);
+    const std::atomic<bool> stop{false};
+    session.run(source, stop, milliseconds(25'000));
+    const CaptureStats captured = source.stats();
+    server.finish();
+    const StreamStats sent = session.stats();
+    std::cout << "sent " << sent.packets_sent << ", skipped " << sent.packets_skipped << ", max late "
+              << sent.max_late_us << " us; capture gaps " << captured.gaps << ", silent packets "
+              << captured.silent_packets << ", dropped " << captured.frames_dropped << ", drift corrections "
+              << captured.adjusted_packets << '\n';
+    check(server.failure.empty() && server.closed_cleanly, "session closes cleanly");
+    check(captured.gaps == 0u, "capture keeps up while streaming");
+}
+
 }
 
 int main(int argument_count, char **arguments) {
@@ -434,8 +462,10 @@ int main(int argument_count, char **arguments) {
             test_stall();
         } else if (scenario == "path_loss") {
             test_path_loss();
+        } else if (scenario == "system") {
+            test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss\n";
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|system\n";
             return 2;
         }
     } catch (const std::exception &error) {
