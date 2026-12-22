@@ -1,14 +1,14 @@
 @preconcurrency import Foundation
+import os
 
 public struct OutputServerAdvertisementConfiguration: Equatable, Sendable {
     public let name: String
     public let port: UInt16
-    public let serverID: String
 
-    public init(name: String, port: UInt16, serverID: String) {
+    /// `name` is public, so it must not identify the owner or this Mac.
+    public init(name: String = "GhostMedia", port: UInt16) {
         self.name = name
         self.port = port
-        self.serverID = serverID
     }
 }
 
@@ -29,6 +29,7 @@ public final class OutputServerAdvertisement: NSObject, @preconcurrency NetServi
 
     public private(set) var state: OutputServerAdvertisementState = .stopped
     private var service: NetService?
+    private let log = Logger(subsystem: "com.ghostmedia.output-server", category: "discovery")
 
     public override init() {}
 
@@ -41,10 +42,10 @@ public final class OutputServerAdvertisement: NSObject, @preconcurrency NetServi
             port: Int32(configuration.port)
         )
         service.delegate = self
-        service.setTXTRecord(Self.txtRecord(for: configuration))
+        service.setTXTRecord(Self.txtRecord)
         self.service = service
         state = .publishing
-        service.publish(options: .noAutoRename)
+        service.publish()
     }
 
     public func stop() {
@@ -53,21 +54,21 @@ public final class OutputServerAdvertisement: NSObject, @preconcurrency NetServi
         state = .stopped
     }
 
-    public static func txtRecord(for configuration: OutputServerAdvertisementConfiguration) -> Data {
-        NetService.data(fromTXTRecord: [
-            "role": Data(ProtocolRole.appleOutputServer.rawValue.utf8),
-            "server_id": Data(configuration.serverID.utf8),
-            "version": Data("1".utf8),
-        ])
+    /// Exactly what docs/02 section 3 allows. Anything identifying waits for TLS.
+    public static var txtRecord: Data {
+        NetService.data(fromTXTRecord: ["v": Data("1".utf8), "caps": Data("audio-out".utf8)])
     }
 
     public func netServiceDidPublish(_ sender: NetService) {
         guard sender === service else { return }
         state = .published
+        log.notice("advertising on port \(sender.port)")
     }
 
     public func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
         guard sender === service else { return }
-        state = .failed(errorCode: errorDict[NetService.errorCode]?.intValue ?? -1)
+        let code = errorDict[NetService.errorCode]?.intValue ?? -1
+        state = .failed(errorCode: code)
+        log.error("could not advertise, error \(code)")
     }
 }

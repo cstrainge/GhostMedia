@@ -61,6 +61,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The service belongs to the app, not to a window that can be closed.
         Task { await model.run() }
+        if Self.wasOpenedAtLogin { NSApplication.shared.windows.first { $0.canBecomeMain }?.close() }
+    }
+
+    /// True only while the launch event is being handled.
+    private static var wasOpenedAtLogin: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
+            == keyAELaunchedAsLogInItem
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

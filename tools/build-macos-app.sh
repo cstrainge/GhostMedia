@@ -39,6 +39,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Apps on your paired PC can record from this Mac's microphone, only after you allow it in GhostMedia.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_ghostmedia._tcp</string>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>GhostMedia receives audio from your Windows PC over the local network.</string>
 </dict>

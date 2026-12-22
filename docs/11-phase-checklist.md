@@ -190,6 +190,9 @@ Core Audio output.
 - [x] Windows console control client and media sender for the explicit Phase 3 test fixture.
 - [x] Apple CLI output server and media receiver with deterministic discard sink.
 - [ ] mDNS browse and advertisement adapters.
+  - The Mac advertises while it listens, with only `v` and `caps`. Two gaps against
+    `02-discovery-and-security.md` section 3: the SRV target is the Mac's own `.local`
+    name, and macOS sets the record lifetimes.
 - [x] Shared TCP/TLS transport adapter with encrypted loopback I/O.
 - [x] IPv4 UDP media transport adapters.
 - [x] Synthetic 48 kHz stereo PCM source.

@@ -47,6 +47,8 @@ public struct OutputServerRootView: View {
                 Divider()
                 PairingView(model: model)
             }
+            Divider()
+            LoginItemView()
         }
         .padding(28)
         // The window follows this height as sections come and go.

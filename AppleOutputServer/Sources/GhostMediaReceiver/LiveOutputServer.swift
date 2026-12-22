@@ -13,6 +13,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private let output: AppleAudioOutput
     private let sink: PausableSink
     private let microphone: LiveMicrophone?
+    @MainActor private lazy var advertisement = OutputServerAdvertisement()
     private let lock = NSLock()
 
     // Guarded by lock.
@@ -79,6 +80,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
             thread.name = "GhostMedia control"
             thread.start()
             startHealthUpdates(generation: current)
+            await advertise(port: try created.tcpPort(), generation: current)
         } catch {
             update(.failed(message: "Could not start: \(error)"), generation: current)
         }
@@ -116,6 +118,19 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         ending?.cancel()
         output.stop()
         publish()
+        await withdrawAdvertisement()
+    }
+
+    /// Lets the PC find this Mac's address. It proves nothing; TLS does that.
+    @MainActor private func advertise(port: UInt16, generation: Int) {
+        guard lock.withLock({ self.generation == generation }) else { return }
+        advertisement.start(configuration: OutputServerAdvertisementConfiguration(port: port))
+    }
+
+    /// Does nothing if the server has started again meanwhile.
+    @MainActor private func withdrawAdvertisement() {
+        guard lock.withLock({ server == nil }) else { return }
+        advertisement.stop()
     }
 
     public func setPaused(_ isPaused: Bool) {

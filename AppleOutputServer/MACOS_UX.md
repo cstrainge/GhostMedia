@@ -45,6 +45,10 @@ The standard app window remains the place for pairing approvals, trusted-device
 management, settings, and diagnostics. The menu-bar interface is not a second
 settings surface.
 
+`Start at login` in the app window shows and changes the macOS login item. When macOS opens
+GhostMedia at login, it starts listening without showing the window; opening the app again
+shows it.
+
 An optional activity-log window may be added later for diagnostics and support.
 It is not part of the initial macOS user interface or menu-bar scope.
 
