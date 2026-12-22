@@ -35,6 +35,23 @@ constexpr char kPhase3ServerId[] = "01234567-89ab-cdef-0123-456789abcdef";
 
 std::atomic<bool> stop_requested{false};
 
+// Lowers the level that is sent, for first runs into speakers at unknown volume.
+class QuieterSource final : public AudioSource {
+public:
+    QuieterSource(AudioSource &source, uint32_t percent)
+        : source_(source), percent_(static_cast<int32_t>(percent)) {}
+    void render(uint64_t first_frame, PcmPacket &packet) override {
+        source_.render(first_frame, packet);
+        for (int16_t &sample : packet) {
+            sample = static_cast<int16_t>(sample * percent_ / 100);
+        }
+    }
+
+private:
+    AudioSource &source_;
+    int32_t percent_;
+};
+
 // Prints what changed each second, so a problem can be placed in time.
 class Monitor {
 public:
@@ -90,7 +107,8 @@ BOOL WINAPI on_console_event(DWORD event) {
 void print_usage() {
     std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> --phase3-test\n"
                  "           [--source tone|system] [--seconds <1..1700>] [--udp-port <1..65535>]\n"
-                 "           [--playout-target-ms <15..120>] [--monitor]\n"
+                 "           [--playout-target-ms <15..120>] [--volume <0..100>] [--monitor]\n"
+                 "--volume scales the samples that are sent, in percent.\n"
                  "--monitor prints a line of statistics every second.\n"
                  "--playout-target-ms sets the receiver's buffer; larger rides out more network delay.\n"
                  "--source system sends what this PC is playing; the default is a 440 Hz tone.\n"
@@ -129,12 +147,15 @@ int main(int argument_count, char **arguments) {
     bool phase3_test = false;
     bool system_audio = false;
     bool monitor = false;
+    uint32_t volume_percent = 100u;
     try {
         for (int index = 1; index < argument_count; ++index) {
             const std::string_view argument = arguments[index];
             const int remaining = argument_count - index - 1;
             if (argument == "--phase3-test") {
                 phase3_test = true;
+            } else if (argument == "--volume" && remaining >= 1) {
+                volume_percent = parse_number(arguments[++index], 0u, 100u);
             } else if (argument == "--monitor") {
                 monitor = true;
             } else if (argument == "--connect" && remaining >= 2) {
@@ -189,7 +210,7 @@ int main(int argument_count, char **arguments) {
         log(std::string("streaming ") + (system_audio ? "system audio" : "a 440 Hz tone") +
             "; press Ctrl+C to stop");
         ToneSource tone;
-        AudioSource &source = system_audio ? static_cast<AudioSource &>(*system) : tone;
+        QuieterSource source(system_audio ? static_cast<AudioSource &>(*system) : tone, volume_percent);
         const std::unique_ptr<Monitor> statistics =
             monitor ? std::make_unique<Monitor>(*session, system.get()) : nullptr;
         session->run(source, stop_requested, duration);
