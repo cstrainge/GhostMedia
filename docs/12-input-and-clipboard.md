@@ -194,6 +194,10 @@ even if its network or user-interface thread is blocked.
   - A background process got about a quarter as many raw events as the hook. Windows may
     be merging them for background programs. Check that the totals still agree before
     relying on raw input for movement during control.
+- **Windows target, games:** on 2026-12-22 an ordinary app sent 1,532 relative movements
+  with `SendInput` to a game that locks the pointer and reads raw input. The view turned
+  smoothly, by about the expected amount as judged by eye. Whether any movement was lost
+  has not been measured; that needs the game to count what it receives.
 - **Windows target:** an ordinary app cannot type into administrators' windows, the lock
   screen or permission prompts. This stays a documented limit.
 - **macOS:** both roles need permission from the user in System Settings. Secure input,
