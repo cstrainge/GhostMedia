@@ -108,6 +108,9 @@ public:
     std::atomic<bool> vanish{false};  // Drops the connection at the next request.
     std::atomic<size_t> packets{0u};
     std::atomic<bool> permit_microphone{true};
+    std::atomic<bool> announce_grants{false};    // Sends event.microphone.permitted.
+    std::atomic<bool> withdraw_briefly{false};   // Withdraws and restores before one response.
+    std::atomic<bool> repeat_grant{false};       // Announces a grant that changed nothing.
     std::atomic<bool> answer_microphone_challenges{true};
     std::atomic<int> conflicts{0};  // Microphone starts to refuse with STATE_CONFLICT.
     std::atomic<uint32_t> microphone_requests{0u};
@@ -163,9 +166,12 @@ private:
                 }
                 answered_.clear();
             }
-            (void)gm_control_session_set_microphone_permitted(&session, permit_microphone ? 1u : 0u);
-            if (!permit_microphone && stop_capture()) {
-                send_frame("{\"v\":1,\"type\":\"event.stream.stopped\",\"stream_id\":2,\"reason\":\"FORBIDDEN\"}");
+            if (withdraw_briefly.exchange(false)) {
+                apply_permission(session, false);
+            }
+            apply_permission(session, permit_microphone);
+            if (repeat_grant.exchange(false)) {
+                send_frame(kPermitted);
             }
             action = gm_control_action{};
             action.struct_size = sizeof(action);
@@ -329,6 +335,18 @@ private:
         send_json(action.response_id, "result", result);
     }
 
+    void apply_permission(gm_control_session &session, bool permitted) {
+        (void)gm_control_session_set_microphone_permitted(&session, permitted ? 1u : 0u);
+        if (!permitted && stop_capture()) {
+            send_frame("{\"v\":1,\"type\":\"event.stream.stopped\",\"stream_id\":2,"
+                       "\"reason\":\"permission_withdrawn\"}");
+        }
+        if (permitted && !was_permitted_ && microphone_offered && announce_grants) {
+            send_frame(kPermitted);
+        }
+        was_permitted_ = permitted;
+    }
+
     bool stop_capture() {
         std::lock_guard lock(mutex_);
         return std::exchange(capturing_, false);
@@ -454,6 +472,9 @@ private:
     gm_runtime_tls_session *tls_ = nullptr;
     gm_runtime_udp_socket *udp_ = nullptr;
     uint16_t udp_port_ = 0u;
+    static constexpr char kPermitted[] = "{\"v\":1,\"type\":\"event.microphone.permitted\"}";
+    bool was_permitted_ = true;  // Control thread only.
+
     // Streams and epochs.
     using KeyId = std::pair<uint32_t, uint32_t>;
     std::map<KeyId, EpochKeys> epochs_;
@@ -835,6 +856,51 @@ void test_microphone_revoked() {
     check(microphone.begins == 2u && regranted > 40u, "the next recording works after a new grant");
 }
 
+// One recording keeps going while the owner changes their mind.
+void test_microphone_regranted() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    server.announce_grants = true;
+    server.permit_microphone = false;
+    TestMicrophone microphone;
+    uint32_t begins_refused = 0u;
+    size_t first = 0u;
+    size_t second = 0u;
+    size_t third = 0u;
+    bool ended = false;
+    uint32_t begins_before_repeat = 0u;
+    uint32_t begins_after_repeat = 0u;
+    with_microphone(server, make_config(server, server_identity, client), microphone, milliseconds(4300), [&] {
+        const auto wait = [] { std::this_thread::sleep_for(milliseconds(650)); };  // Two pings.
+        microphone.current = 1u;
+        wait();
+        begins_refused = microphone.begins;
+        server.permit_microphone = true;
+        wait();
+        first = microphone.fresh();
+        server.permit_microphone = false;
+        wait();
+        ended = !microphone.active();
+        server.permit_microphone = true;
+        wait();
+        second = microphone.fresh();
+        server.withdraw_briefly = true;
+        wait();
+        third = microphone.fresh();
+        begins_before_repeat = microphone.begins;
+        server.repeat_grant = true;
+        wait();
+        begins_after_repeat = microphone.begins;
+    });
+    check(begins_refused == 0u, "nothing starts without permission");
+    check(first > 20u, "a first grant reaches a recording already under way");
+    check(ended, "withdrawing ends it");
+    check(second > 20u, "a new grant resumes the same recording");
+    check(begins_before_repeat == 3u && third > 20u, "withdrawing and granting between two pings resumes it too");
+    check(begins_after_repeat == 3u, "a repeated event changes nothing");
+}
+
 void test_microphone_rekey() {
     const Identity server_identity;
     const Identity client;
@@ -995,6 +1061,8 @@ int main(int argument_count, char **arguments) {
             test_microphone_permission();
         } else if (scenario == "microphone_revoked") {
             test_microphone_revoked();
+        } else if (scenario == "microphone_regranted") {
+            test_microphone_regranted();
         } else if (scenario == "microphone_rekey") {
             test_microphone_rekey();
         } else if (scenario == "microphone_path_loss") {
@@ -1005,7 +1073,7 @@ int main(int argument_count, char **arguments) {
             test_system();
         } else {
             std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|system|"
-                         "microphone|microphone_permission|microphone_revoked|microphone_rekey|microphone_path_loss\n";
+                         "microphone|microphone_permission|microphone_revoked|microphone_regranted|microphone_rekey|microphone_path_loss\n";
             return 2;
         }
     } catch (const std::exception &error) {

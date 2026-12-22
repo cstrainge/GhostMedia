@@ -308,7 +308,15 @@ Stream IDs are not reused within a session.
 
 The server checks `provide_microphone` at `stream.open` and at every `stream.start`,
 and returns `FORBIDDEN` without closing the session. Windows may ask again when the
-next recording starts, not on a timer.
+next recording starts or when it receives `event.microphone.permitted`, not on a timer.
+
+The server sends `event.stream.stopped` when it stops a started microphone stream
+itself, for example with reason `permission_withdrawn`. It sends
+`event.microphone.permitted` once each time the owner's decision changes from refused to
+allowed. Both are sent just before the next response, in the order in which the changes
+happened, and the second only if the microphone was negotiated. That event grants
+nothing: if an application is still recording, Windows sends a new `stream.start`, which
+is checked as usual. Windows ignores the event while the stream is started.
 
 Windows starts the stream when a local application begins recording and stops it when
 the last one ends. The server captures only in between, and also stops on close, on
@@ -332,6 +340,7 @@ Apple output states and a fixed reason enumeration, never a platform error:
 | `event.stream.stopped` | `stream_id`, `reason` | Sender stopped; receiver flushes this stream |
 | `event.output.state` | `state`, `reason` | Apple output availability changed |
 | `event.session.expiring` | `reason`, `deadline_monotonic_ns` | reconnect before key/session limit |
+| `event.microphone.permitted` | none | The owner granted `provide_microphone`; see section 4.6 |
 
 `OK` is never an error. Defined error codes are `BAD_REQUEST`, `UNSUPPORTED_VERSION`,
 `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `STATE_CONFLICT`, `RESOURCE_BUSY`,
