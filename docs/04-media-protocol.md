@@ -82,8 +82,8 @@ second old-epoch grace. Any other address/port change requires a new TCP session
 
 ## 3. Payload rules
 
-AUDIO has an active nonzero stream and epoch, Windows-to-Apple direction, and a
-negotiated profile. Its `media_timestamp` belongs to the Windows media sender and is
+This section describes the speaker stream; the microphone's rules follow it. AUDIO has
+an active nonzero stream and epoch, Windows-to-Apple direction, and a negotiated profile. Its `media_timestamp` belongs to the Windows media sender and is
 the source-frame timeline after conversion to that profile's network sample rate.
 PCM is interleaved signed 16-bit little-endian samples, exactly
 `frames_per_packet * channels * 2` bytes: 960 bytes for the baseline 48 kHz,
@@ -117,6 +117,16 @@ per 250 ms and ignores malformed, stale, inactive, or wrong-epoch feedback. It i
 untrusted telemetry: it cannot allocate memory, change driver or security state,
 alter format, or trigger an unsolicited control message. Missing feedback for three
 seconds stops that stream with `REMOTE_OUTPUT_LOST` but leaves its session usable.
+
+Microphone AUDIO has the Apple-to-Windows direction and exactly 480 bytes: 240 mono
+frames. The Apple sender owns its `media_timestamp`, which advances by 240 per packet.
+While muted it sends nothing, but the timeline keeps advancing; Windows plays a gap as
+silence and never closes or restarts the stream because of one. The sender transmits
+only to the tuple of an authenticated PATH_CHALLENGE received on this stream within the
+last 30 seconds. The microphone stream has no FEEDBACK.
+
+Every receiver checks that a packet's direction belongs to its stream: speaker audio on
+the microphone stream, and the reverse, are dropped.
 
 ## 4. Receiver playout
 
