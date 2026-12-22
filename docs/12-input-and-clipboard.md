@@ -27,6 +27,9 @@ store them. One never implies the other, nor any existing permission. The target
 `control_input` before every injected event. Withdrawing it releases everything held and
 ends control at once. The clipboard needs `share_clipboard` on both computers.
 
+GhostMedia's own controls for pairing and permissions ignore injected input on both
+platforms. Otherwise a controlling peer could grant itself the microphone or camera.
+
 Control of a computer is close to full access to it. The local user can always see that
 it is being controlled, and can end it.
 
@@ -39,6 +42,8 @@ pinned identities, and a one-time attach token. Each needs its own magic.
 - Input uses TCP because a lost key release is worse than a late one. Set `TCP_NODELAY`.
   Movement waiting to be sent is merged into one event; keys and buttons are never
   merged, dropped or reordered.
+- Lost Wi-Fi packets will stall TCP for a moment. Movement is therefore sent as running
+  totals (section 4), so it can move to UDP later without changing its meaning.
 - The clipboard is separate so that a large image cannot delay input.
 - Neither may delay audio. If either ends, the session, audio and camera continue.
 
@@ -50,15 +55,22 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
 | --- | --- |
 | `enter` | New control number, edge crossed, position along that edge from 0 to 65535 |
 | `accept`, `refuse` | Answer to `enter`; a refusal has a reason |
-| `move` | Relative movement in mouse counts, never a screen position |
-| `button`, `wheel` | Button and state; high-resolution scrolling on both axes |
+| `move` | Total movement in mouse counts since `enter`, never a screen position |
+| `button`, `wheel` | Button and state, or high-resolution scrolling on both axes; each also carries the movement totals |
 | `key` | USB HID usage and state |
 | `leave` | Position along the edge; sent by either side |
-| `alive` | Sent every 250 ms during control |
+| `alive` | Sent by both sides every 250 ms during control, with a timestamp that is echoed |
 
+- The target applies the difference between totals, so a merged or missing `move` loses
+  nothing and a click always lands where the source meant it to.
+- The echoed timestamp measures the delay without any clock being shared.
 - Keys are physical keys, so the target's own keyboard layout decides the character. The
-  target creates key repeat itself.
+  target creates key repeat itself, with its own user's settings, and counts clicks.
+- Each side needs its own table between HID usages and the platform's key codes. Left and
+  right modifiers stay separate. Media keys are sent; Fn is not. Caps Lock is sent as a
+  key press, and its state is not synchronised in version 1.
 - Command and Control are swapped between Windows and macOS by default. It is a setting.
+  The shortcuts in sections 6 and 7 are matched on the source before any swap.
 - The source sends movement without its own acceleration. Section 6 says how the target
   applies it.
 - An event with an old control number is discarded.
@@ -76,8 +88,11 @@ Each computer stores which of its edges leads to which paired identity.
 - The pointer arrives a little inside the target's screen and must move away from the edge
   before it can cross back (tune).
 - The source keeps control locally until `accept` arrives. A refusal, or no answer within
-  300 ms, leaves the pointer where it was.
+  300 ms, leaves the pointer where it was. It answers a late `accept` with `leave`.
 - The target knows where its pointer is, so it detects the way back and sends `leave`.
+  The source puts its pointer at the matching place, and needs a new push to cross again.
+- Taking control wakes the target's display and keeps it awake. The source must also not
+  lock itself as idle while its keyboard and mouse are in use elsewhere.
 
 ## 6. Relative movement
 
@@ -88,6 +103,8 @@ moved. This must work in both directions, as if the mouse were attached to the t
   hidden, held in place or already against an edge. It never only sets a new position.
 - Apps that read the raw mouse get the counts unchanged. The curve affects only the
   visible pointer.
+- macOS has no supported way to ask whether another app holds the pointer. Where it can
+  only be guessed, the shortcut that keeps control on one computer is the real protection.
 - While an app on the target holds the pointer, the target does not look for the edge, so
   a fast turn in a game cannot send control home. The shortcut still works.
 - While an app on the source holds or confines the pointer, or fills the screen, the
@@ -104,10 +121,17 @@ reason to use a virtual mouse there; see section 11.
 Control ends, and the target releases every key and button that it was holding, when:
 
 - either side sends `leave`, or the input connection or the session ends;
-- nothing arrives for 1 second;
+- nothing arrives for 1 second, which each side times for itself;
 - the user presses the shortcut for returning, which the source handles without the target;
 - the permission is withdrawn, or either computer locks, sleeps or switches user;
-- someone uses the target's own keyboard or mouse.
+- someone presses a key on the target's own keyboard, or moves its mouse further than a
+  bumped desk would (tune);
+- the source's system starts protecting a password field from being intercepted. The
+  source also does not cross while that is on, so a password cannot go to the wrong place;
+- either app restarts. Control is never resumed by itself.
+
+If the target's app crashes, a small separate process releases what it was holding. This
+section needs a test for each cause, run with a key and a button held.
 
 The source stops intercepting its keyboard and mouse at the same moment. It must do so
 even if its network or user-interface thread is blocked.
@@ -116,12 +140,17 @@ even if its network or user-interface thread is blocked.
 
 - Version 1 carries plain text and PNG images. Files and rich text are left for later.
 - A change is announced with its formats and sizes. The data is fetched only when it is
-  pasted, or when control crosses to the other computer if the platform cannot delay it.
+  pasted, within a short time limit because the pasting app waits for it. Small text may be
+  fetched in advance.
 - Limits: 1 MiB of text and 32 MiB for an image (tune). Images are decoded within fixed
   size limits, because the data comes from another computer.
 - Anything that the copying app marked as concealed or excluded from clipboard monitoring,
   as password managers do, is never announced.
 - A computer never announces what it just received, so copies cannot loop.
+- Received content is marked as local to the computer where the platform allows it, so that
+  it does not travel on to the user's other devices. Images are converted to PNG.
+- macOS may ask before an app reads the clipboard when nobody pasted. Sharing from the Mac
+  can therefore need the user to always allow GhostMedia. To be tested.
 
 ## 9. Privacy
 
@@ -151,9 +180,9 @@ each platform, so a driver can replace the ordinary method without a protocol ch
   and permission prompts, which an ordinary app cannot. It is the main candidate, for
   step 4 below. Whether to allow it on the lock screen is a separate decision, because
   section 7 ends control when a computer locks.
-- **macOS target:** a virtual HID device is expected to need a system extension and an entitlement from
-  Apple. Use it only if ordinary injection proves inadequate,
-  including for relative movement.
+- **macOS target:** a virtual HID device needs an entitlement that Apple has to grant, so it
+  is not part of version 1. Games that read the mouse as a device are expected to need it;
+  those that read ordinary mouse events are not.
 - **Sources:** no driver is planned. A filter in the path of the real keyboard and mouse
   could leave the computer without either if it failed.
 
@@ -162,6 +191,9 @@ app stops. It must never be a way for other programs to type with raised privile
 
 ## 12. Order of work
 
+0. On macOS, a small test program injects relative movement while a test window holds the
+   pointer, and the delay between the computers is measured. This decides whether ordinary
+   injection is good enough for games.
 1. Pointer, buttons and scrolling from Windows to macOS, with sections 6 and 7 complete.
 2. Keyboard from Windows to macOS.
 3. Clipboard text, then images, in both directions.
