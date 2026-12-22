@@ -7,6 +7,8 @@ import os
 /// Runs a `ReceiverServer` for as long as the app is open, one client after another.
 /// The output device is open only during a session, so an idle app lets the Mac sleep.
 public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "audio")
+
     private let configuration: @Sendable () throws -> ReceiverConfiguration?
     private let output: AppleAudioOutput
     private let sink: PausableSink
@@ -30,11 +32,10 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         self.configuration = configuration
         output = try AppleAudioOutput()
         sink = PausableSink(output)
-        let log = Logger(subsystem: "com.ghostmedia.output-server", category: "audio")
         // Opening and closing the microphone disturbs the speakers, so record how much.
         let logTotals = { @Sendable [output] (moment: String) in
             let totals = output.statistics
-            log.notice("""
+            Self.log.notice("""
                 microphone \(moment, privacy: .public); totals: \
                 \(totals.deviceRestarts) speaker restarts, \(totals.underflowEvents) underflows, \
                 \(totals.overflowFrames) dropped frames
@@ -173,6 +174,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     }
 
     private func sessionEnded(lost: Bool, generation: Int) {
+        Self.log.notice("session ended, \(lost ? "connection lost or refused" : "closed by the client", privacy: .public)")
         // A client that failed authentication never became a session worth reporting.
         let hadSession = lock.withLock {
             switch state {
