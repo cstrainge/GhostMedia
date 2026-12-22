@@ -50,7 +50,7 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
 | --- | --- |
 | `enter` | New control number, edge crossed, position along that edge from 0 to 65535 |
 | `accept`, `refuse` | Answer to `enter`; a refusal has a reason |
-| `move` | Relative movement |
+| `move` | Relative movement in mouse counts, never a screen position |
 | `button`, `wheel` | Button and state; high-resolution scrolling on both axes |
 | `key` | USB HID usage and state |
 | `leave` | Position along the edge; sent by either side |
@@ -59,7 +59,8 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
 - Keys are physical keys, so the target's own keyboard layout decides the character. The
   target creates key repeat itself.
 - Command and Control are swapped between Windows and macOS by default. It is a setting.
-- The source sends movement without its own acceleration. The target applies a curve.
+- The source sends movement without its own acceleration. Section 6 says how the target
+  applies it.
 - An event with an old control number is discarded.
 - If both sides send `enter` at once, the client's wins.
 
@@ -78,7 +79,27 @@ Each computer stores which of its edges leads to which paired identity.
   300 ms, leaves the pointer where it was.
 - The target knows where its pointer is, so it detects the way back and sends `leave`.
 
-## 6. Always getting home
+## 6. Relative movement
+
+Games, 3D views and design tools hide or hold the pointer and read only how far the mouse
+moved. This must work in both directions, as if the mouse were attached to the target.
+
+- The target delivers every `move` as real relative movement, even when the pointer is
+  hidden, held in place or already against an edge. It never only sets a new position.
+- Apps that read the raw mouse get the counts unchanged. The curve affects only the
+  visible pointer.
+- While an app on the target holds the pointer, the target does not look for the edge, so
+  a fast turn in a game cannot send control home. The shortcut still works.
+- While an app on the source holds or confines the pointer, or fills the screen, the
+  source does not cross. The user can change this for full-screen apps.
+- A second shortcut keeps control on the current computer until it is pressed again. The
+  app shows when that is on, so it is never mistaken for a stuck pointer.
+- Merging queued movement adds the counts together, so none is lost.
+
+If a platform's ordinary injection does not reach apps that read the raw mouse, that is a
+reason to use a virtual mouse there; see section 11.
+
+## 7. Always getting home
 
 Control ends, and the target releases every key and button that it was holding, when:
 
@@ -91,7 +112,7 @@ Control ends, and the target releases every key and button that it was holding, 
 The source stops intercepting its keyboard and mouse at the same moment. It must do so
 even if its network or user-interface thread is blocked.
 
-## 7. Clipboard
+## 8. Clipboard
 
 - Version 1 carries plain text and PNG images. Files and rich text are left for later.
 - A change is announced with its formats and sizes. The data is fetched only when it is
@@ -102,7 +123,7 @@ even if its network or user-interface thread is blocked.
   as password managers do, is never announced.
 - A computer never announces what it just received, so copies cannot loop.
 
-## 8. Privacy
+## 9. Privacy
 
 - Keys, pointer movement and clipboard contents are never logged, stored or counted per
   key, in any build.
@@ -110,7 +131,7 @@ even if its network or user-interface thread is blocked.
   mouse, for the edge.
 - The target ignores events that it injected itself when it acts as a source.
 
-## 9. Platform limits to settle by testing
+## 10. Platform limits to settle by testing
 
 - **Windows source:** whether mouse movement is still reported while an administrator's
   window is in front. If not, say so in the app rather than leave the edge silently dead.
@@ -121,7 +142,7 @@ even if its network or user-interface thread is blocked.
 - **Security software:** intercepting keys resembles a keylogger. Test with Microsoft
   Defender before any release, and never ask users to weaken it.
 
-## 10. Virtual keyboard and mouse drivers
+## 11. Virtual keyboard and mouse drivers
 
 The owner has agreed to drivers where they help. Injection sits behind one interface on
 each platform, so a driver can replace the ordinary method without a protocol change.
@@ -129,18 +150,19 @@ each platform, so a driver can replace the ordinary method without a protocol ch
 - **Windows target:** a virtual HID keyboard and mouse should reach administrators' windows
   and permission prompts, which an ordinary app cannot. It is the main candidate, for
   step 4 below. Whether to allow it on the lock screen is a separate decision, because
-  section 6 ends control when a computer locks.
-- **macOS target:** a virtual HID device needs a system extension and an entitlement from
-  Apple. Use it only if ordinary injection proves inadequate.
+  section 7 ends control when a computer locks.
+- **macOS target:** a virtual HID device is expected to need a system extension and an entitlement from
+  Apple. Use it only if ordinary injection proves inadequate,
+  including for relative movement.
 - **Sources:** no driver is planned. A filter in the path of the real keyboard and mouse
   could leave the computer without either if it failed.
 
 A driver must accept input only from the GhostMedia app, and release everything when the
 app stops. It must never be a way for other programs to type with raised privileges.
 
-## 11. Order of work
+## 12. Order of work
 
-1. Pointer, buttons and scrolling from Windows to macOS, with section 6 complete.
+1. Pointer, buttons and scrolling from Windows to macOS, with sections 6 and 7 complete.
 2. Keyboard from Windows to macOS.
 3. Clipboard text, then images, in both directions.
 4. macOS as the source and Windows as the target.
