@@ -85,8 +85,18 @@ Each computer stores which of its edges leads to which paired identity.
 - Crossing needs a push outward of 40 counts within 150 ms (tune), with no button held.
 - The whole edge maps to the whole edge of the other screen, whatever the resolutions, so
   no part of it is dead. Only an edge with no other monitor beyond it can be chosen.
-- The pointer arrives a little inside the target's screen and must move away from the edge
-  before it can cross back (tune).
+- The pointer arrives well inside the target's screen, not on its edge. It cannot cross
+  back until it has moved clear of the edge, and going back needs the same deliberate push
+  as going out (tune). The same holds on the source when control comes home.
+- Nothing slow happens during a crossing. The clipboard in particular is never read,
+  converted or sent on the thread that handles input.
+
+These two rules matter most. In three weeks of logs from another tool on the owner's
+computers, 1,215 of 1,749 visits to the second computer ended within half a second, and
+1,092 of 1,748 returns bounced out again as fast. It put the pointer on the very edge, and
+a crossing with an image on the clipboard kept it busy for 82 ms (median) and up to 428 ms.
+The pointer looked stuck because it kept going back and forth. Test for bounces by count.
+
 - The source keeps control locally until `accept` arrives. A refusal, or no answer within
   300 ms, leaves the pointer where it was. It answers a late `accept` with `leave`.
 - The target knows where its pointer is, so it detects the way back and sends `leave`.
@@ -150,7 +160,9 @@ even if its network or user-interface thread is blocked.
 - A change is announced with its formats and sizes. The data is fetched only when it is
   pasted, within a short time limit because the pasting app waits for it. Small text may be
   fetched in advance.
-- Limits: 1 MiB of text and 32 MiB for an image (tune). Images are decoded within fixed
+- Limits: 1 MiB of text and 32 MiB for an image (tune), measured after compression. A
+  screenshot of a whole 4K screen has to fit. If something is too big, the app says so.
+  Images are decoded within fixed
   size limits, because the data comes from another computer.
 - Anything that the copying app marked as concealed or excluded from clipboard monitoring,
   as password managers do, is never announced.
