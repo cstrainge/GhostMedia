@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <condition_variable>
 #include <cstdio>
 #include <exception>
 #include <optional>
@@ -25,6 +26,42 @@ using std::chrono::seconds;
 
 constexpr uint16_t kPlayoutTargetMs = 120u; // Rides out ordinary Wi-Fi delays.
 constexpr uintmax_t kMaxLogBytes = 2'000'000u;
+
+// Offers the camera to Windows from a thread of its own. That can take seconds, and the
+// sound must not wait for it.
+class CameraInWindows {
+public:
+    explicit CameraInWindows(std::function<void(const std::string &)> log)
+        : log_(std::move(log)), thread_([this] { run(); }) {}
+    ~CameraInWindows() {
+        {
+            const std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        changed_.notify_all();
+        thread_.join();
+    }
+    CameraInWindows(const CameraInWindows &) = delete;
+    CameraInWindows &operator=(const CameraInWindows &) = delete;
+
+private:
+    void run() {
+        try {
+            const VirtualCamera camera;
+            log_("GhostMedia camera ready");
+            std::unique_lock lock(mutex_);
+            changed_.wait(lock, [this] { return stop_; });
+        } catch (const std::exception &error) {
+            log_(std::string("continuing without the camera: ") + error.what());
+        }
+    }
+
+    const std::function<void(const std::string &)> log_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool stop_ = false;
+    std::thread thread_;
+};
 
 }
 
@@ -136,12 +173,11 @@ void Streamer::stream_while_paired() {
     config.microphone = &microphone;
     // The sound works without the camera, for example before it is installed.
     std::unique_ptr<CameraFeeder> camera;
-    std::unique_ptr<VirtualCamera> camera_in_windows;
+    std::unique_ptr<CameraInWindows> camera_in_windows;
     try {
         camera = std::make_unique<CameraFeeder>(log);
-        camera_in_windows = std::make_unique<VirtualCamera>();
+        camera_in_windows = std::make_unique<CameraInWindows>(log);
         config.camera = camera.get();
-        log("GhostMedia camera ready");
     } catch (const std::exception &error) {
         log(std::string("continuing without the camera: ") + error.what());
     }

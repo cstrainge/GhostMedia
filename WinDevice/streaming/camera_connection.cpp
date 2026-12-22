@@ -1,7 +1,9 @@
 #include "camera_connection.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -22,6 +24,63 @@ void require(gm_status status, const char *operation) {
         throw std::runtime_error(std::string(operation) + " failed: " + gm_status_string(status));
     }
 }
+
+// Describes the video for the log, once a minute and when the connection ends.
+class Report {
+public:
+    explicit Report(const CameraConnection::Log &log) : log_(log) {}
+    ~Report() { write(); }
+    Report(const Report &) = delete;
+    Report &operator=(const Report &) = delete;
+
+    void frame(uint64_t capture_time_us, size_t bytes) {
+        const auto now = Clock::now();
+        if (last_time_ != 0u) {
+            capture_gap_ = std::max(capture_gap_, capture_time_us - last_time_);
+            arrival_gap_ = std::max(arrival_gap_, now - last_arrival_);
+        }
+        last_time_ = capture_time_us;
+        last_arrival_ = now;
+        ++frames_;
+        bytes_ += bytes;
+        if (now - began_ >= std::chrono::minutes(1)) {
+            write();
+        }
+    }
+    void failed() { ++failures_; }
+    void discarded() { ++discarded_; }
+
+private:
+    void write() {
+        const auto now = Clock::now();
+        const double seconds = std::chrono::duration<double>(now - began_).count();
+        if (frames_ != 0u && seconds > 0.0) {
+            char text[256];
+            std::snprintf(text, sizeof(text),
+                          "camera: %llu frames in %.1f s, %.2f Mbit/s, longest gap %llu ms captured and %lld ms arriving, "
+                          "%llu undecodable, %llu discarded",
+                          static_cast<unsigned long long>(frames_), seconds, static_cast<double>(bytes_) * 8e-6 / seconds,
+                          static_cast<unsigned long long>(capture_gap_ / 1000u),
+                          static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(arrival_gap_).count()),
+                          static_cast<unsigned long long>(failures_), static_cast<unsigned long long>(discarded_));
+            log_(text);
+        }
+        began_ = now;
+        frames_ = bytes_ = capture_gap_ = failures_ = discarded_ = 0u;
+        arrival_gap_ = {};
+    }
+
+    const CameraConnection::Log &log_;
+    Clock::time_point began_ = Clock::now();
+    Clock::time_point last_arrival_{};
+    Clock::duration arrival_gap_{};
+    uint64_t last_time_ = 0u;
+    uint64_t capture_gap_ = 0u;
+    uint64_t frames_ = 0u;
+    uint64_t bytes_ = 0u;
+    uint64_t failures_ = 0u;
+    uint64_t discarded_ = 0u;
+};
 
 uint8_t hex_digit(char digit) { return static_cast<uint8_t>(digit <= '9' ? digit - '0' : digit - 'a' + 10); }
 
@@ -80,6 +139,7 @@ void CameraConnection::receive() {
         CameraSink &sink;
     };
     std::unique_ptr<Delivery> delivery;
+    Report report(log_);
     std::vector<uint8_t> payload;
     uint64_t last_time = 0u;
     while (!cancelled_) {
@@ -103,10 +163,15 @@ void CameraConnection::receive() {
             log_("first camera frame after " +
                  std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count()) + " ms");
         }
+        report.frame(header.capture_time_us, bytes.size() + payload.size());
         if (needs_keyframe_ && (header.flags & GM_VIDEO_FRAME_KEYFRAME) == 0u) {
+            report.discarded();
             continue;
         }
         needs_keyframe_ = !sink_.frame(payload);
+        if (needs_keyframe_) {
+            report.failed();
+        }
     }
 }
 
