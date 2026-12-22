@@ -1,0 +1,183 @@
+// The input connection: how it attaches to a session, and its fixed-size messages.
+
+#include <ghostmedia/gm_core.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace {
+constexpr uint8_t kAttachMagic[4] = {'G', 'M', 'I', '1'};
+constexpr uint32_t kKeyboardPage = 0x07u;
+constexpr uint32_t kConsumerPage = 0x0Cu;
+
+void write_u16(uint8_t *output, uint32_t value) {
+    output[0] = static_cast<uint8_t>(value >> 8u);
+    output[1] = static_cast<uint8_t>(value);
+}
+
+void write_u32(uint8_t *output, uint32_t value) {
+    write_u16(output, value >> 16u);
+    write_u16(output + 2u, value & 0xFFFFu);
+}
+
+uint32_t read_u16(const uint8_t *input) {
+    return static_cast<uint32_t>(input[0]) << 8u | input[1];
+}
+
+uint32_t read_u32(const uint8_t *input) {
+    return read_u16(input) << 16u | read_u16(input + 2u);
+}
+
+template <typename T> bool valid(const T *value) {
+    return value != nullptr && value->struct_size >= sizeof(T);
+}
+
+template <typename T> void clear(T *value) {
+    const size_t caller_size = value->struct_size;
+    std::memset(value, 0, sizeof(T));
+    value->struct_size = caller_size;
+    value->abi_version = GM_ABI_VERSION;
+}
+
+bool within(uint32_t value, uint32_t first, uint32_t last) {
+    return value >= first && value <= last;
+}
+
+bool valid_usage(uint32_t page, uint32_t usage) {
+    // Usages 1 through 3 of the keyboard page are error reports, not keys.
+    return (page == kKeyboardPage && within(usage, 4u, 0xE7u)) || (page == kConsumerPage && within(usage, 1u, 0x3FFu));
+}
+
+bool valid_message(const gm_input_message &m) {
+    if (m.control == 0u || m.sequence == 0u) {
+        return false;
+    }
+    bool state = m.state == 0u;
+    bool code = m.code == 0u;
+    bool page = m.usage_page == 0u;
+    bool totals = m.total_x == 0 && m.total_y == 0;
+    bool wheel = m.wheel_vertical == 0 && m.wheel_horizontal == 0;
+    bool time = m.time_us == 0u;
+    switch (m.kind) {
+    case GM_INPUT_ENTER:
+        state = within(m.state, GM_INPUT_EDGE_LEFT, GM_INPUT_EDGE_BOTTOM);
+        code = m.code <= 0xFFFFu;
+        break;
+    case GM_INPUT_ACCEPT:
+        break;
+    case GM_INPUT_REFUSE:
+        state = within(m.state, GM_INPUT_REFUSED_PERMISSION, GM_INPUT_REFUSED_UNAVAILABLE);
+        break;
+    case GM_INPUT_MOVE:
+        totals = true;
+        break;
+    case GM_INPUT_BUTTON:
+        state = m.state <= 1u;
+        code = within(m.code, 1u, GM_INPUT_MAX_BUTTON);
+        totals = true;
+        break;
+    case GM_INPUT_WHEEL:
+        totals = true;
+        wheel = !wheel && within(static_cast<uint32_t>(m.wheel_vertical) + GM_INPUT_MAX_WHEEL, 0u, 2u * GM_INPUT_MAX_WHEEL) &&
+                within(static_cast<uint32_t>(m.wheel_horizontal) + GM_INPUT_MAX_WHEEL, 0u, 2u * GM_INPUT_MAX_WHEEL);
+        break;
+    case GM_INPUT_KEY:
+        state = m.state <= 1u;
+        code = page = valid_usage(m.usage_page, m.code);
+        break;
+    case GM_INPUT_LEAVE:
+        state = within(m.state, GM_INPUT_LEAVE_EDGE, GM_INPUT_LEAVE_ENDING);
+        code = m.state == GM_INPUT_LEAVE_EDGE ? m.code <= 0xFFFFu : code;
+        break;
+    case GM_INPUT_ALIVE:
+    case GM_INPUT_ALIVE_REPLY:
+        time = true;
+        break;
+    default:
+        return false;
+    }
+    return state && code && page && totals && wheel && time;
+}
+}
+
+gm_status gm_input_encode_attach(const gm_input_attach *attach, gm_mut_bytes output) {
+    if (!valid(attach) || attach->abi_version != GM_ABI_VERSION || attach->stream_id == 0u || output.data == nullptr) {
+        return GM_BAD_ARGUMENT;
+    }
+    if (output.size < GM_INPUT_ATTACH_BYTES) {
+        return GM_BUFFER_TOO_SMALL;
+    }
+    std::memcpy(output.data, kAttachMagic, sizeof(kAttachMagic));
+    std::memcpy(output.data + 4u, attach->session_id, sizeof(attach->session_id));
+    write_u32(output.data + 20u, attach->stream_id);
+    std::memcpy(output.data + 24u, attach->token, sizeof(attach->token));
+    return GM_OK;
+}
+
+gm_status gm_input_decode_attach(gm_bytes input, gm_input_attach *out_attach) {
+    if (!valid(out_attach) || input.data == nullptr) {
+        return GM_BAD_ARGUMENT;
+    }
+    clear(out_attach);
+    if (input.size != GM_INPUT_ATTACH_BYTES || !std::equal(kAttachMagic, kAttachMagic + 4, input.data) ||
+        read_u32(input.data + 20u) == 0u) {
+        return GM_BAD_MESSAGE;
+    }
+    std::memcpy(out_attach->session_id, input.data + 4u, sizeof(out_attach->session_id));
+    out_attach->stream_id = read_u32(input.data + 20u);
+    std::memcpy(out_attach->token, input.data + 24u, sizeof(out_attach->token));
+    return GM_OK;
+}
+
+gm_status gm_input_encode_message(const gm_input_message *message, gm_mut_bytes output) {
+    if (!valid(message) || message->abi_version != GM_ABI_VERSION || output.data == nullptr || !valid_message(*message)) {
+        return GM_BAD_ARGUMENT;
+    }
+    if (output.size < GM_INPUT_MESSAGE_BYTES) {
+        return GM_BUFFER_TOO_SMALL;
+    }
+    const bool wheel = message->kind == GM_INPUT_WHEEL;
+    output.data[0] = static_cast<uint8_t>(message->kind);
+    output.data[1] = static_cast<uint8_t>(message->state);
+    write_u16(output.data + 2u, message->code);
+    write_u32(output.data + 4u, message->control);
+    write_u32(output.data + 8u, message->sequence);
+    write_u32(output.data + 12u, static_cast<uint32_t>(message->total_x));
+    write_u32(output.data + 16u, static_cast<uint32_t>(message->total_y));
+    write_u32(output.data + 20u, message->usage_page);
+    write_u32(output.data + 24u, wheel ? static_cast<uint32_t>(message->wheel_vertical) : static_cast<uint32_t>(message->time_us >> 32u));
+    write_u32(output.data + 28u, wheel ? static_cast<uint32_t>(message->wheel_horizontal) : static_cast<uint32_t>(message->time_us));
+    return GM_OK;
+}
+
+gm_status gm_input_decode_message(gm_bytes input, gm_input_message *out_message) {
+    if (!valid(out_message) || input.data == nullptr) {
+        return GM_BAD_ARGUMENT;
+    }
+    clear(out_message);
+    if (input.size != GM_INPUT_MESSAGE_BYTES) {
+        return GM_BAD_MESSAGE;
+    }
+    gm_input_message m{};
+    m.kind = input.data[0];
+    m.state = input.data[1];
+    m.code = read_u16(input.data + 2u);
+    m.control = read_u32(input.data + 4u);
+    m.sequence = read_u32(input.data + 8u);
+    m.total_x = static_cast<int32_t>(read_u32(input.data + 12u));
+    m.total_y = static_cast<int32_t>(read_u32(input.data + 16u));
+    m.usage_page = read_u32(input.data + 20u);
+    if (m.kind == GM_INPUT_WHEEL) {
+        m.wheel_vertical = static_cast<int32_t>(read_u32(input.data + 24u));
+        m.wheel_horizontal = static_cast<int32_t>(read_u32(input.data + 28u));
+    } else {
+        m.time_us = static_cast<uint64_t>(read_u32(input.data + 24u)) << 32u | read_u32(input.data + 28u);
+    }
+    if (!valid_message(m)) {
+        return GM_BAD_MESSAGE;
+    }
+    m.struct_size = out_message->struct_size;
+    m.abi_version = GM_ABI_VERSION;
+    *out_message = m;
+    return GM_OK;
+}

@@ -4,6 +4,7 @@ add_library(gm_core STATIC
     core/gm_control.cpp
     core/gm_crypto.cpp
     core/gm_core.cpp
+    core/gm_input.cpp
     core/gm_jitter.cpp
     core/gm_media.cpp
     core/gm_state.cpp
@@ -87,6 +88,15 @@ if(GM_BUILD_TESTS)
         target_compile_options(gm_camera_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME gm_camera_tests COMMAND gm_camera_tests)
+
+    add_executable(gm_input_tests tests/gm_input_tests.cpp)
+    target_link_libraries(gm_input_tests PRIVATE GhostMedia::Core)
+    if(MSVC)
+        target_compile_options(gm_input_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(gm_input_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME gm_input_tests COMMAND gm_input_tests)
 
     add_executable(gm_core_c_abi_tests
         tests/gm_core_c_abi_tests.c)

@@ -53,6 +53,13 @@
 #define GM_VIDEO_FRAME_HEADER_BYTES 24u
 #define GM_VIDEO_MAX_FRAME_BYTES 1048576u
 #define GM_VIDEO_FRAME_KEYFRAME 1u
+
+/* The input connection (docs/12). */
+#define GM_INPUT_TOKEN_BYTES 32u
+#define GM_INPUT_ATTACH_BYTES 56u
+#define GM_INPUT_MESSAGE_BYTES 32u
+#define GM_INPUT_MAX_BUTTON 5u
+#define GM_INPUT_MAX_WHEEL 12000
 #define GM_AUDIO_OPUS_MAX_PAYLOAD_BYTES 1128u
 #define GM_FEEDBACK_PAYLOAD_BYTES 32u
 #define GM_AUDIO_SAMPLE_RATE_HZ 48000u
@@ -652,6 +659,69 @@ GM_API const char *gm_tls_exporter_label(void);
 GM_API gm_status gm_identity_encode_peer_id(gm_bytes spki_digest, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_trust_record_authorizes(const gm_trust_record *record, uint32_t permission, uint8_t *out_authorized);
 GM_API gm_status gm_tls_peer_policy_validate(const gm_tls_peer_policy_observation *observation);
+/* The first message on an input connection, sent by the client. */
+typedef struct gm_input_attach {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t stream_id;
+    uint8_t session_id[GM_SESSION_ID_BYTES];
+    uint8_t token[GM_INPUT_TOKEN_BYTES]; /* A secret. Never log it. */
+} gm_input_attach;
+
+typedef enum gm_input_kind {
+    GM_INPUT_ENTER = 1,      /* state: gm_input_edge; code: position along it */
+    GM_INPUT_ACCEPT = 2,
+    GM_INPUT_REFUSE = 3,     /* state: gm_input_refusal */
+    GM_INPUT_MOVE = 4,       /* total_x, total_y */
+    GM_INPUT_BUTTON = 5,     /* state: 1 down, 0 up; code: 1 left, 2 right, 3 middle, 4 back, 5 forward; totals */
+    GM_INPUT_WHEEL = 6,      /* wheel_vertical, wheel_horizontal; totals */
+    GM_INPUT_KEY = 7,        /* state: 1 down, 0 up; code: usage; usage_page */
+    GM_INPUT_LEAVE = 8,      /* state: gm_input_leave_reason; code: position when it is an edge */
+    GM_INPUT_ALIVE = 9,      /* time_us: the sender's monotonic clock */
+    GM_INPUT_ALIVE_REPLY = 10 /* time_us: copied from the message it answers */
+} gm_input_kind;
+
+typedef enum gm_input_edge { /* The edge of the source's screen that was crossed. */
+    GM_INPUT_EDGE_LEFT = 1,
+    GM_INPUT_EDGE_RIGHT = 2,
+    GM_INPUT_EDGE_TOP = 3,
+    GM_INPUT_EDGE_BOTTOM = 4
+} gm_input_edge;
+
+typedef enum gm_input_refusal {
+    GM_INPUT_REFUSED_PERMISSION = 1,
+    GM_INPUT_REFUSED_LOCKED = 2,
+    GM_INPUT_REFUSED_BUSY = 3,
+    GM_INPUT_REFUSED_UNAVAILABLE = 4
+} gm_input_refusal;
+
+typedef enum gm_input_leave_reason {
+    GM_INPUT_LEAVE_EDGE = 1,
+    GM_INPUT_LEAVE_SHORTCUT = 2,
+    GM_INPUT_LEAVE_LOCAL_INPUT = 3,
+    GM_INPUT_LEAVE_PERMISSION = 4,
+    GM_INPUT_LEAVE_LOCKED = 5,
+    GM_INPUT_LEAVE_TOO_LATE = 6,
+    GM_INPUT_LEAVE_ENDING = 7
+} gm_input_leave_reason;
+
+/* Every field that a kind does not use is 0. Never log a key message. */
+typedef struct gm_input_message {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t kind; /* gm_input_kind */
+    uint32_t control; /* Which period of control this belongs to; nonzero. */
+    uint32_t sequence; /* Rises by 1 with each message in one direction, from 1. */
+    uint32_t state;
+    uint32_t code;
+    uint32_t usage_page; /* 0x07 keyboard or 0x0C media keys, only for a key. */
+    int32_t total_x; /* Mouse counts since enter, rightward. */
+    int32_t total_y; /* Mouse counts since enter, downward. */
+    int32_t wheel_vertical; /* 120 is one notch, away from the user. */
+    int32_t wheel_horizontal; /* 120 is one notch, rightward. */
+    uint64_t time_us;
+} gm_input_message;
+
 GM_API gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys);
 /* Decoding a header cannot tell which way its stream runs, so every receiver also checks
@@ -669,6 +739,12 @@ GM_API gm_status gm_video_encode_frame_header(const gm_video_frame_header *heade
 /* Check this before allocating the frame. keyframe_required is 1 for the first frame of a
  * connection and after decoding failed, and 0 otherwise. */
 GM_API gm_status gm_video_decode_frame_header(gm_bytes input, uint8_t keyframe_required, gm_video_frame_header *out_header);
+/* Each writes or reads exactly GM_INPUT_ATTACH_BYTES or GM_INPUT_MESSAGE_BYTES. Decoding
+ * rejects any message with an unknown value or an unused field that is not 0. */
+GM_API gm_status gm_input_encode_attach(const gm_input_attach *attach, gm_mut_bytes output);
+GM_API gm_status gm_input_decode_attach(gm_bytes input, gm_input_attach *out_attach);
+GM_API gm_status gm_input_encode_message(const gm_input_message *message, gm_mut_bytes output);
+GM_API gm_status gm_input_decode_message(gm_bytes input, gm_input_message *out_message);
 /* samples holds at least GM_JITTER_STORAGE_SAMPLES values and must outlive buffer. */
 GM_API gm_status gm_jitter_buffer_init(gm_jitter_buffer *buffer, const gm_audio_profile *profile, uint32_t playout_target_ms, int16_t *samples, size_t sample_count);
 /* Discards buffered audio and primes. Call for stream.start and local route changes. */

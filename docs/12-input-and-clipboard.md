@@ -76,6 +76,39 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
 - An event with an old control number is discarded.
 - If both sides send `enter` at once, the client's wins.
 
+### Bytes
+
+The client's attach message has the layout of document 04 section 6 with the magic `GMI1`.
+Then both sides send 32-byte messages. Integers are big-endian, and signed ones are two's
+complement. The shared code (`gm_input_*`) encodes and checks them.
+
+```text
+offset size field
+0      1    kind: 1 enter, 2 accept, 3 refuse, 4 move, 5 button, 6 wheel, 7 key,
+            8 leave, 9 alive, 10 alive reply
+1      1    state: button or key 1 down, 0 up; the edge for enter (1 left, 2 right,
+            3 top, 4 bottom, of the source's screen); the reason for refuse and leave
+2      2    code: position for enter and for leaving by an edge; button 1 left, 2 right,
+            3 middle, 4 back, 5 forward; HID usage for a key
+4      4    control: nonzero, the period of control
+8      4    sequence: rises by 1 with each message in one direction, from 1
+12     4    total_x: signed, counts rightward since enter; move, button and wheel
+16     4    total_y: signed, counts downward since enter; move, button and wheel
+20     4    usage_page: 0x07 keyboard or 0x0C media, for a key
+24     8    alive and its reply: the sender's time in microseconds, copied by the reply;
+            wheel: signed vertical (away from the user) then horizontal (rightward),
+            4 bytes each, 120 to a notch
+```
+
+A field that a kind does not use is 0. A receiver closes the connection on an unknown
+kind or value, a nonzero unused field, or a sequence that does not follow. Totals wrap, so
+take the difference between two of them modulo 2^32. The client's control numbers are odd
+and the server's are even, and each side's rise.
+
+Refusals: 1 no permission, 2 locked, 3 busy, 4 unavailable. Reasons for leaving: 1 edge,
+2 shortcut, 3 local input, 4 permission withdrawn, 5 locked, 6 `accept` came too late,
+7 the app is ending.
+
 ## 5. Crossing an edge
 
 Each computer stores which of its edges leads to which paired identity.
