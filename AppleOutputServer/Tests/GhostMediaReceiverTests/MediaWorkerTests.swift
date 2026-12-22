@@ -23,14 +23,18 @@ private final class Client {
     let worker: MediaWorker
     let workerPort: UInt16
 
-    init(clientIsPeer: Bool = true) throws {
+    init(
+        clientIsPeer: Bool = true, onMicrophoneExpired: @escaping @Sendable () -> Void = {},
+        clock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    ) throws {
         socket = try UDPSocket(port: 0, timeoutMilliseconds: 1_000)
         let receiving = try UDPSocket(port: 0, timeoutMilliseconds: MediaWorker.pollMilliseconds)
         workerPort = try receiving.localPort()
         let port = try socket.localPort()
         worker = MediaWorker(
             socket: receiving, sink: NoOutput(), peerHost: "127.0.0.1",
-            peerPort: clientIsPeer ? port : port &+ 1, sessionID: sessionID
+            peerPort: clientIsPeer ? port : port &+ 1, sessionID: sessionID,
+            onMicrophoneExpired: onMicrophoneExpired, clock: clock
         )
         worker.start()
         worker.send(.open(streamID: 7, epoch: try Self.epoch(1), playoutTargetMilliseconds: 120))
@@ -45,11 +49,11 @@ private final class Client {
 
     func send(
         _ kind: MediaKind, sequence: UInt64, timestamp: UInt64 = 0, epoch: UInt32 = 1,
-        payload: Data = Data(count: 960), tamper: Bool = false
+        payload: Data = Data(count: 960), tamper: Bool = false, stream: UInt32 = 7
     ) throws {
         let keys = try Self.epoch(epoch).forward
         let header = MediaHeader(
-            kind: kind, sessionID: sessionID, streamID: 7, direction: .windowsToApple,
+            kind: kind, sessionID: sessionID, streamID: stream, direction: .windowsToApple,
             keyEpoch: epoch, sequence: sequence, mediaTimestamp: timestamp,
             payloadLength: UInt32(payload.count)
         )
@@ -64,7 +68,7 @@ private final class Client {
         let datagram = try #require(socket.receive()).datagram
         let header = try ProtocolCore.decodeMediaHeader(from: datagram)
         let keys = try Self.epoch(epoch).reverse
-        let key = header.kind == .feedback ? keys.mediaKey : keys.pathKey
+        let key = header.kind == .pathResponse ? keys.pathKey : keys.mediaKey
         return (header, try ProtectedMedia.open(datagram, header: header, key: key))
     }
 
@@ -79,6 +83,12 @@ private final class Client {
             #expect(header.direction == .appleToWindows && header.mediaTimestamp == 0)
             return
         }
+    }
+
+    func challengeMicrophone(sequence: UInt64, epoch: UInt32 = 1) throws {
+        try send(.pathChallenge, sequence: sequence, epoch: epoch, payload: Data(count: 12), stream: 8)
+        let (header, _) = try receive(epoch: epoch)
+        #expect(header.kind == .pathResponse && header.streamID == 8)
     }
 
     func finish() -> ReceiverMetrics {
@@ -180,4 +190,78 @@ func tokenBucketBoundsSustainedRate() {
     var bucket = TokenBucket(ratePerSecond: 300, burst: 600)
     let accepted = (0..<10_000).count { bucket.take(nowNanoseconds: 1 + UInt64($0) * 1_000_000) }
     #expect((3_590...3_610).contains(accepted))
+}
+
+private func microphonePacket(_ timestamp: UInt64) -> MicrophonePacket {
+    MicrophonePacket(timestamp: timestamp, payload: Data(repeating: 9, count: 480))
+}
+
+@Test
+func microphoneSendsOnlyWhenStartedOnAnAuthorizedPath() throws {
+    let client = try Client()
+    client.worker.send(.openMicrophone(streamID: 8, epoch: try Client.epoch(1)))
+    try client.challengeMicrophone(sequence: 1)
+    #expect(client.worker.answeredMicrophonePathEpoch == 1)
+    #expect(client.worker.answeredPathEpoch == nil)  // The speakers' path is separate.
+    client.worker.sendMicrophone(microphonePacket(0))  // Not started.
+    try client.challengeMicrophone(sequence: 2)
+    client.worker.send(.startMicrophone)
+    client.worker.sendMicrophone(microphonePacket(240))
+    let (header, payload) = try client.receive()
+    #expect(header.kind == .audio && header.direction == .appleToWindows)
+    #expect(header.streamID == 8 && header.mediaTimestamp == 240)
+    #expect(payload == Data(repeating: 9, count: 480))
+    // Speaker audio does not belong on this stream, even with valid keys.
+    try client.send(.audio, sequence: 3, stream: 8)
+    try client.challengeMicrophone(sequence: 4)
+    client.worker.send(.stopMicrophone)
+    client.worker.sendMicrophone(microphonePacket(480))
+    #expect(client.socket.receive() == nil)
+    let metrics = client.finish()
+    #expect(metrics.microphonePacketsSent == 1)
+    #expect(metrics.droppedDatagrams == 1)
+}
+
+@Test
+func microphoneMovesToNewKeysOnlyAfterTheirChallenge() throws {
+    let client = try Client()
+    client.worker.send(.openMicrophone(streamID: 8, epoch: try Client.epoch(1)))
+    try client.challengeMicrophone(sequence: 1)
+    client.worker.send(.startMicrophone)
+    client.worker.send(.rekeyMicrophone(try Client.epoch(2)))
+    client.worker.sendMicrophone(microphonePacket(0))
+    #expect(try client.receive(epoch: 1).header.keyEpoch == 1)
+    try client.challengeMicrophone(sequence: 1, epoch: 2)
+    try client.challengeMicrophone(sequence: 2, epoch: 1)  // Late, and changes nothing.
+    client.worker.sendMicrophone(microphonePacket(240))
+    #expect(try client.receive(epoch: 2).header.keyEpoch == 2)
+    #expect(client.finish().microphonePacketsSent == 2)
+}
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var offset: UInt64 = 0
+    private var expirations = 0
+    func now() -> UInt64 { lock.withLock { DispatchTime.now().uptimeNanoseconds + offset } }
+    func advance(_ nanoseconds: UInt64) { lock.withLock { offset += nanoseconds } }
+    func expire() { lock.withLock { expirations += 1 } }
+    var expired: Int { lock.withLock { expirations } }
+}
+
+@Test
+func microphoneStopsWhenItsPathExpires() throws {
+    let clock = TestClock()
+    let client = try Client(onMicrophoneExpired: clock.expire, clock: clock.now)
+    client.worker.send(.openMicrophone(streamID: 8, epoch: try Client.epoch(1)))
+    try client.challengeMicrophone(sequence: 1)
+    client.worker.send(.startMicrophone)
+    clock.advance(MediaWorker.pathAuthorization)
+    client.worker.sendMicrophone(microphonePacket(0))
+    #expect(client.socket.receive() == nil)
+    #expect(clock.expired == 1)
+    // A new challenge alone does not resume capture; Windows must start again.
+    try client.challengeMicrophone(sequence: 2)
+    client.worker.sendMicrophone(microphonePacket(240))
+    #expect(client.socket.receive() == nil)
+    #expect(client.finish().microphonePacketsSent == 0)
 }

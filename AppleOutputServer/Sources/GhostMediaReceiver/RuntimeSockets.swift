@@ -4,6 +4,7 @@ import GhostMediaRuntime
 public enum ReceiverError: Error, Equatable, Sendable {
     case runtime(operation: String, detail: String)
     case noConnection
+    case cancelled
     case unexpectedRequest(String)
     case mediaWorkerFailed(String)
 }

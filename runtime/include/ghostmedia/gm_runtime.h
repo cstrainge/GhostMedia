@@ -81,6 +81,10 @@ gm_status gm_runtime_tcp_receive_exact(gm_runtime_tcp_socket *connection, gm_mut
 gm_status gm_runtime_tcp_local_port(const gm_runtime_tcp_socket *socket, uint16_t *port);
 gm_status gm_runtime_tcp_peer_ipv4(const gm_runtime_tcp_socket *socket, char *host,
                                    size_t host_capacity, uint16_t *port);
+/* For live video: sends small writes at once and limits what the socket holds, so that a
+ * slow network blocks the sender instead of building up delay. */
+gm_status gm_runtime_tcp_set_low_latency(gm_runtime_tcp_socket *connection,
+                                         uint32_t send_buffer_bytes);
 void gm_runtime_tcp_socket_destroy(gm_runtime_tcp_socket *socket);
 
 /* IPv4-only datagram adapter used by the Phase 3 command-line slice. The

@@ -2,25 +2,123 @@ import Foundation
 
 public enum OutputServerState: Equatable, Sendable {
     case stopped
-    case starting
-    case advertising
-    case listening
-    case authenticating(clientLabel: String)
-    case ready(clientLabel: String)
+    /// Nothing listens until a client is approved.
+    case needsPairing
+    /// Waiting for a client. `connectionLost` is true after a session ended unexpectedly.
+    case listening(connectionLost: Bool)
+    case connected(clientLabel: String)
     case streaming(clientLabel: String)
     case failed(message: String)
 }
 
+/// Local playback health for the diagnostics view.
+public struct OutputServerHealth: Equatable, Sendable {
+    public let receivedPackets: UInt64
+    /// Packets that were lost or arrived too late, so silence or a fade was played.
+    public let concealedPackets: UInt64
+    /// Times the output device ran out of audio.
+    public let outputUnderflows: UInt64
+    public let bufferedMilliseconds: Double
+
+    public init(
+        receivedPackets: UInt64, concealedPackets: UInt64,
+        outputUnderflows: UInt64, bufferedMilliseconds: Double
+    ) {
+        self.receivedPackets = receivedPackets
+        self.concealedPackets = concealedPackets
+        self.outputUnderflows = outputUnderflows
+        self.bufferedMilliseconds = bufferedMilliseconds
+    }
+}
+
+public struct MicrophoneStatus: Equatable, Sendable {
+    /// The owner approved it for the paired client.
+    public let isAllowed: Bool
+    public let isMuted: Bool
+    /// The device is open because an app on the client is recording.
+    public let isLive: Bool
+
+    public init(isAllowed: Bool, isMuted: Bool, isLive: Bool) {
+        self.isAllowed = isAllowed
+        self.isMuted = isMuted
+        self.isLive = isLive
+    }
+
+    public var statusText: String {
+        if !isAllowed { return "Microphone off" }
+        if isMuted { return "Microphone muted" }
+        return isLive ? "Microphone is live" : "Microphone ready"
+    }
+}
+
+public struct CameraStatus: Equatable, Sendable {
+    public struct Choice: Equatable, Identifiable, Sendable {
+        public let id: String
+        public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    /// The owner approved it for the paired client.
+    public let isAllowed: Bool
+    /// An app on the client is using it.
+    public let isLive: Bool
+    public let cameras: [Choice]
+    public let selectedID: String?
+
+    public init(isAllowed: Bool, isLive: Bool, cameras: [Choice], selectedID: String?) {
+        self.isAllowed = isAllowed
+        self.isLive = isLive
+        self.cameras = cameras
+        self.selectedID = selectedID
+    }
+
+    public var statusText: String {
+        if !isAllowed { return "Camera off" }
+        return isLive ? "Camera is live" : "Camera ready"
+    }
+}
+
 public struct OutputServerSnapshot: Equatable, Sendable {
     public let state: OutputServerState
+    public let isPaused: Bool
+    public let health: OutputServerHealth?
+    /// Nil if this service has no microphone.
+    public let microphone: MicrophoneStatus?
+    /// Nil if this service has no camera.
+    public let camera: CameraStatus?
     public let capturedAt: ContinuousClock.Instant
 
     public init(
         state: OutputServerState,
+        isPaused: Bool = false,
+        health: OutputServerHealth? = nil,
+        microphone: MicrophoneStatus? = nil,
+        camera: CameraStatus? = nil,
         capturedAt: ContinuousClock.Instant = .now
     ) {
         self.state = state
+        self.isPaused = isPaused
+        self.health = health
+        self.microphone = microphone
+        self.camera = camera
         self.capturedAt = capturedAt
+    }
+
+    /// The one-line status in MACOS_UX.md.
+    public var statusText: String {
+        switch state {
+        case .stopped: "Not running"
+        case .needsPairing: "Not paired"
+        case .listening(connectionLost: true): "Connection lost"
+        case .listening(connectionLost: false): isPaused ? "Audio paused" : "Ready to receive"
+        case .connected(let client): "Connected to \(client)"
+        case .streaming(let client): isPaused ? "Audio paused" : "Streaming from \(client)"
+        case .failed(let message): message
+        }
     }
 }
 
@@ -30,7 +128,14 @@ public struct OutputServerSnapshot: Equatable, Sendable {
 /// adapters. UI code communicates through this boundary and never owns protocol
 /// or real-time audio state directly.
 public protocol OutputServerService: Sendable {
-    func start() async throws
+    func start() async
     func stop() async
+    /// Silences output while keeping any connection alive.
+    func setPaused(_ isPaused: Bool)
+    /// Sends nothing from the microphone. The client cannot override this.
+    func setMicrophoneMuted(_ isMuted: Bool)
+    /// Remembers which of this Mac's cameras to use. The client is not told.
+    func selectCamera(id: String)
+    /// Yields the current snapshot at once, then every change.
     func snapshots() -> AsyncStream<OutputServerSnapshot>
 }

@@ -11,6 +11,10 @@ public enum SecureStoreError: Error, Equatable, Sendable {
     case invalidStoredValue(String)
 }
 
+/// Uses the login keychain: encrypted, never synchronized to iCloud, and limited by default
+/// to the signed app that created the item. The data-protection keychain would also keep
+/// items off backups and migrated Macs (docs/02 section 4), but refuses an app that has no
+/// provisioning profile, so moving there waits for a provisioned release build.
 public struct KeychainSecureStore: SecureValueStore, Sendable {
     public let service: String
 
@@ -36,10 +40,7 @@ public struct KeychainSecureStore: SecureValueStore, Sendable {
 
     public func set(_ data: Data, for key: String) throws {
         let query = baseQuery(for: key)
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
+        let attributes: [String: Any] = [kSecValueData as String: data]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
             return
@@ -61,7 +62,6 @@ public struct KeychainSecureStore: SecureValueStore, Sendable {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
-            kSecUseDataProtectionKeychain as String: true,
         ]
     }
 }

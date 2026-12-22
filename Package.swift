@@ -66,7 +66,7 @@ let package = Package(
         ),
         .target(
             name: "GhostMediaAppleUI",
-            dependencies: ["GhostMediaAppleCore", "GhostMediaProtocolBridge"],
+            dependencies: ["GhostMediaAppleCore"],
             path: "AppleOutputServer/Sources/GhostMediaAppleUI"
         ),
         .target(
@@ -80,16 +80,20 @@ let package = Package(
             path: "AppleOutputServer/Sources/GhostMediaAudio"
         ),
         .target(
+            name: "GhostMediaVideo",
+            path: "AppleOutputServer/Sources/GhostMediaVideo"
+        ),
+        .target(
             name: "GhostMediaReceiver",
             dependencies: [
-                "GhostMediaAppleSecurity", "GhostMediaAudio",
-                "GhostMediaProtocolBridge", "GhostMediaRuntime",
+                "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaProtocolBridge", "GhostMediaRuntime", "GhostMediaVideo",
             ],
             path: "AppleOutputServer/Sources/GhostMediaReceiver"
         ),
         .executableTarget(
             name: "GhostMediaReceiverTool",
-            dependencies: ["GhostMediaAppleSecurity", "GhostMediaAudio", "GhostMediaReceiver"],
+            dependencies: ["GhostMediaAudio", "GhostMediaReceiver"],
             path: "AppleOutputServer/Sources/GhostMediaReceiverTool"
         ),
         .executableTarget(
@@ -104,7 +108,9 @@ let package = Package(
         ),
         .executableTarget(
             name: "GhostMediaMac",
-            dependencies: ["GhostMediaAppleCore", "GhostMediaAppleUI"],
+            dependencies: [
+                "GhostMediaAppleCore", "GhostMediaAppleUI", "GhostMediaReceiver", "GhostMediaVideo",
+            ],
             path: "AppleOutputServer/Sources/GhostMediaMac"
         ),
         .executableTarget(
@@ -131,10 +137,16 @@ let package = Package(
             path: "AppleOutputServer/Tests/GhostMediaAudioTests"
         ),
         .testTarget(
+            name: "GhostMediaVideoTests",
+            dependencies: ["GhostMediaVideo"],
+            path: "AppleOutputServer/Tests/GhostMediaVideoTests"
+        ),
+        .testTarget(
             name: "GhostMediaReceiverTests",
             dependencies: [
-                "GhostMediaAppleSecurity", "GhostMediaAudio",
-                "GhostMediaProtocolBridge", "GhostMediaReceiver",
+                "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaProtocolBridge", "GhostMediaReceiver", "GhostMediaRuntime",
+                "GhostMediaVideo",
             ],
             path: "AppleOutputServer/Tests/GhostMediaReceiverTests"
         ),

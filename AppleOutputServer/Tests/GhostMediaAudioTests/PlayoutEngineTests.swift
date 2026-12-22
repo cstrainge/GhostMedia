@@ -278,3 +278,15 @@ func controllerFlagsOnlySustainedInstability() {
         #expect(abs(controller.ppm) <= DriftController.maximumPPM)
     }
 }
+
+@Test
+func pausingSilencesWithoutInterruptingTiming() throws {
+    let device = SimulatedDevice()
+    let sink = PausableSink(device, isPaused: true)
+    let samples = [Float](repeating: 0.5, count: 480)
+    #expect(samples.withUnsafeBufferPointer { sink.write($0, epoch: 1) } == .written)
+    #expect(device.peak == 0 && device.bufferedFrames == 240)
+    sink.isPaused = false
+    #expect(samples.withUnsafeBufferPointer { sink.write($0, epoch: 1) } == .written)
+    #expect(device.peak == 0.5 && device.bufferedFrames == 480)
+}

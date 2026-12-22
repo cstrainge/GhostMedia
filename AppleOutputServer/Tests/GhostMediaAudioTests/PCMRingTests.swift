@@ -180,3 +180,55 @@ func ringHoldsOneHundredMillisecondsAtTheDeviceRate() {
     #expect(AppleAudioOutput.ringFrames(sampleRate: 44_100) == 4_410)
 }
 #endif
+
+/// Renders constant full-scale audio at a chosen sample time and returns the left channel.
+private func renderOnes(_ ring: PCMRing, frames: Int = 480, at sampleTime: Double) -> [Float] {
+    let input = [Float](repeating: 1, count: frames * 2)
+    #expect(input.withUnsafeBufferPointer { ring.write($0) })
+    var output = [Float](repeating: -1, count: frames * 2)
+    output.withUnsafeMutableBytes { bytes in
+        var flags = AudioUnitRenderActionFlags()
+        var time = AudioTimeStamp()
+        time.mSampleTime = sampleTime
+        time.mFlags = .sampleTimeValid
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+            mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress
+        ))
+        #expect(gm_audio_ring_render(
+            UnsafeMutableRawPointer(ring.handle), &flags, &time, 0, UInt32(frames), &list
+        ) == noErr)
+    }
+    return stride(from: 0, to: output.count, by: 2).map { output[$0] }
+}
+
+private func largestStep(_ samples: [Float]) -> Float {
+    zip(samples, samples.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+}
+
+@Test
+func quietFadesOutAndBackWithoutClicksOrLosingTime() throws {
+    let ring = try #require(PCMRing(maximumLimitFrames: 4_800))
+    ring.setActive(true)
+    var heard = renderOnes(ring, at: 0)
+    ring.setQuiet(true)
+    heard += renderOnes(ring, at: 480) + renderOnes(ring, at: 960)
+    #expect(heard.last == 0 && ring.bufferedFrames == 0)
+    ring.setQuiet(false)
+    heard += renderOnes(ring, at: 1_440) + renderOnes(ring, at: 1_920)
+    #expect(heard.first == 1 && heard.last == 1)
+    #expect(largestStep(heard) < 0.003)
+    #expect(ring.statistics.deviceRestarts == 0)
+}
+
+@Test
+func repeatedDeviceRestartsStaySilentThenFadeIn() throws {
+    let ring = try #require(PCMRing(maximumLimitFrames: 4_800))
+    ring.setActive(true)
+    #expect(renderOnes(ring, at: 0).allSatisfy { $0 == 1 })
+    #expect(renderOnes(ring, at: 9_000).allSatisfy { $0 == 0 })
+    #expect(renderOnes(ring, at: 20).allSatisfy { $0 == 0 })
+    let recovery = (1...4).flatMap { renderOnes(ring, at: 20 + Double($0) * 480) }
+    #expect(recovery.prefix(960).allSatisfy { $0 == 0 })
+    #expect(recovery.last == 1 && largestStep(recovery) < 0.003)
+    #expect(ring.statistics.deviceRestarts == 2)
+}

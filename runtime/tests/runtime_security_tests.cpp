@@ -4,6 +4,7 @@
 #include <ghostmedia/runtime/identity_provider.h>
 #include <ghostmedia/runtime/tls_provider.h>
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -574,6 +575,11 @@ void test_tcp_accept_timeout() {
     gm_runtime_tcp_socket_destroy(listener);
 }
 
+/// Leaves an error in this thread's OpenSSL queue, as another connection's failure does.
+void leave_openssl_error() {
+    ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+}
+
 void test_tls13_over_runtime_tcp() {
     std::unique_ptr<ghostmedia::runtime::Ed25519Identity> client_identity;
     std::unique_ptr<ghostmedia::runtime::Ed25519Identity> server_identity;
@@ -629,6 +635,7 @@ void test_tls13_over_runtime_tcp() {
         }
         std::array<uint8_t, 4> request{};
         if (server_status == GM_OK) {
+            leave_openssl_error();
             server_status = tls->receive_exact(
                 gm_mut_bytes{request.data(), request.size()});
         }
@@ -667,11 +674,14 @@ void test_tls13_over_runtime_tcp() {
             GM_OK,
             "network TLS client exports keying material");
         constexpr std::array<uint8_t, 4> request{'p', 'i', 'n', 'g'};
+        // An unrelated failure on this thread must not break a healthy connection.
+        leave_openssl_error();
         check_status(
             client_tls->send_all(gm_bytes{request.data(), request.size()}),
             GM_OK,
             "network TLS client sends encrypted application data");
         std::array<uint8_t, 4> response{};
+        leave_openssl_error();
         check_status(
             client_tls->receive_exact(
                 gm_mut_bytes{response.data(), response.size()}),

@@ -1,48 +1,102 @@
+import AppKit
 import GhostMediaAppleCore
-import GhostMediaProtocolBridge
 import SwiftUI
 
 public struct OutputServerRootView: View {
     private let configuration: HostConfiguration
-    private let coreVersion: ProtocolCoreVersion?
+    private let model: OutputServerModel
 
-    public init(configuration: HostConfiguration) {
+    public init(configuration: HostConfiguration, model: OutputServerModel) {
         self.configuration = configuration
-        self.coreVersion = try? ProtocolCore.version()
+        self.model = model
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Image(systemName: "hifispeaker.2.fill")
-                .font(.system(size: 42))
-                .foregroundStyle(.tint)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(configuration.displayName)
-                    .font(.largeTitle.bold())
-                Text("Apple output server foundation")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .frame(width: 64, height: 64)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(configuration.displayName).font(.title.bold())
+                    Text(model.snapshot.statusText).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(model.snapshot.isPaused ? "Start Audio" : "Pause Audio") {
+                    model.togglePause()
+                }
+                .disabled(!model.canControlAudio)
             }
 
-            LabeledContent("Host", value: configuration.platform.rawValue)
-            LabeledContent("Protocol role", value: configuration.protocolRole.rawValue)
-
-            if let coreVersion {
-                LabeledContent(
-                    "Shared core",
-                    value: "ABI \(coreVersion.abi) · Protocol \(coreVersion.protocolMajor) · \(coreVersion.specificationRevision)"
-                )
-            } else {
-                LabeledContent("Shared core", value: "Unavailable")
+            if let warning = model.warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
             }
 
+            if let health = model.snapshot.health {
+                Divider()
+                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+                    row("Packets received", "\(health.receivedPackets)")
+                    row("Lost or late packets", "\(health.concealedPackets)")
+                    row("Output dropouts", "\(health.outputUnderflows)")
+                    row("Buffered audio", "\(Int(health.bufferedMilliseconds.rounded())) ms")
+                }
+            }
+            if model.pairing != nil || model.pairingError != nil {
+                Divider()
+                PairingView(model: model)
+            }
             Divider()
-
-            Label("Ready for output-server adapters", systemImage: "checkmark.circle")
-                .foregroundStyle(.secondary)
+            LoginItemView()
         }
-        .padding(32)
-        .frame(minWidth: 560, minHeight: 340, alignment: .topLeading)
+        .padding(28)
+        // The window follows this height as sections come and go.
+        .frame(width: 580, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).monospacedDigit()
+        }
+    }
+}
+
+/// The menu in MACOS_UX.md: status, pause, the microphone and camera if allowed, details, and quit.
+public struct OutputServerMenu: View {
+    private let model: OutputServerModel
+    private let showDetails: () -> Void
+    private let quit: () -> Void
+
+    public init(
+        model: OutputServerModel, showDetails: @escaping () -> Void, quit: @escaping () -> Void
+    ) {
+        self.model = model
+        self.showDetails = showDetails
+        self.quit = quit
+    }
+
+    public var body: some View {
+        Text("GhostMedia")
+        Text(model.snapshot.statusText)
+        Divider()
+        Button(model.snapshot.isPaused ? "Start Audio" : "Pause Audio") { model.togglePause() }
+            .disabled(!model.canControlAudio)
+        if let microphone = model.snapshot.microphone, microphone.isAllowed {
+            Divider()
+            Text(microphone.statusText)
+            Button(microphone.isMuted ? "Unmute Microphone" : "Mute Microphone") {
+                model.toggleMicrophoneMute()
+            }
+        }
+        if let camera = model.snapshot.camera, camera.isAllowed {
+            Divider()
+            Text(camera.statusText)
+        }
+        Divider()
+        Button("Show Details") { showDetails() }
+        Button("Quit") { quit() }
     }
 }

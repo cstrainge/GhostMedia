@@ -189,7 +189,11 @@ Core Audio output.
 - [x] Partial: Windows pre-TLS control probe reaches `stream.open` against the Mac harness.
 - [x] Windows console control client and media sender for the explicit Phase 3 test fixture.
 - [x] Apple CLI output server and media receiver with deterministic discard sink.
-- [ ] mDNS browse and advertisement adapters.
+- [x] mDNS browse and advertisement adapters. Checked live: with a wrong saved port, the PC
+  found the Mac in about 0.4 s and connected.
+  - The Mac advertises while it listens, with only `v` and `caps`. Two gaps against
+    `02-discovery-and-security.md` section 3: the SRV target is the Mac's own `.local`
+    name, and macOS sets the record lifetimes.
 - [x] Shared TCP/TLS transport adapter with encrypted loopback I/O.
 - [x] IPv4 UDP media transport adapters.
 - [x] Synthetic 48 kHz stereo PCM source.
@@ -215,7 +219,7 @@ Core Audio output.
 - [x] UDP path validation sender.
 - [x] Synthetic PCM packetizer and 5 ms pacer.
 - [ ] Client-side connection limits.
-- [ ] Sender-initiated rekey.
+- [x] Sender-initiated rekey.
 
 ### Apple output server
 
@@ -234,9 +238,10 @@ Core Audio output.
 - [ ] IPv6 link-local trace with scope handling.
 - [ ] Wi-Fi loss, reorder, duplicate, and flood tests.
 - [ ] Windows-initiated path expiry and retry.
-- [ ] Sender-initiated rekey.
+- [x] Sender-initiated rekey.
 - [ ] Service restart and receiver loss tests.
-- [ ] Simulated 30-minute epoch rollover.
+- [x] 30-minute epoch rollover, run live at the normal 28-minute interval. The
+  connection held; the Mac's concealment count was not read.
 - [ ] Local stop, revoke, and headless-mode checks.
 
 ## Phase 4 - Apple platform-audio output server
@@ -336,8 +341,8 @@ Apple-device behavior.
 
 ### Components
 
-- [ ] WaveRT virtual render driver.
-- [ ] INF and package.
+- [x] Partial: WaveRT virtual render driver; loads and plays under test signing.
+- [x] Partial: INF and package, test-signed only.
 - [ ] Service-SID bridge IOCTLs.
 - [ ] Fixed section and event bridge.
 - [ ] PnP and power handling.
@@ -461,3 +466,58 @@ Goal: produce signed, observable, maintainable platform releases.
 - [x] AES-GCM media key/vector lock completed before UDP media is sent.
 - [x] Secure UDP path challenge/response implemented for the Phase 3 fixture.
 - [x] Synthetic PCM packets sent and received over protected UDP by the Phase 3 fixture.
+
+## Microphone - Mac to Windows
+
+Goal: let Windows apps record from the paired Mac's microphone, with the owner's
+permission. This was started at the owner's request before the Phase 6 exit checks, which
+`10-implementation-plan.md` would otherwise put first.
+
+### Exit checks
+
+- [x] Mac refuses the microphone until the owner allows it, and the speakers keep playing.
+- [x] Permission is remembered across an app restart.
+- [x] Voice recorded in a Windows app. The owner reported that it "seemed perfect". Over
+  114 s, 22,744 packets arrived and 6 late ones (30 ms) were concealed. The peak level
+  matched on both machines (-5.9 dBFS).
+- [x] The microphone closes when the recording stops on Windows.
+- [x] Mute and unmute during a recording, three times over two recordings. The PC received
+  no microphone packets while muted, and the same stream carried on afterwards.
+- [x] Permission withdrawn during a recording. The Mac closed the microphone within about
+  10 ms, and the PC received `event.stream.stopped` and no more audio.
+- [x] Permission restored during a recording brings the microphone back. The PC received
+  one `event.microphone.permitted`, sent one `stream.start`, and had audio 0.82 s later.
+- [x] Speakers stay free of static when a recording starts or stops. The owner heard some
+  twice, short and "glitchy". macOS restarts the speaker hardware, often several times,
+  whenever the microphone opens or closes. The output now fades around each change. After
+  that the owner heard none in 18 starts and stops with music, 14 of them with repeated
+  restarts, all inside the fade.
+- [x] Echo removal with music playing, at speaker volume 54 on the Mac's built-in speakers.
+  The owner heard no music in a 14 s recording. The PC-side peak was about -54 dBFS for 3 s
+  with music and apparently no speech, against -13 to -5 dBFS with speech.
+- [ ] Echo removal at high volume, over a longer run, and with other speakers.
+- [ ] Input-device change, sleep, and Wi-Fi loss during a recording.
+
+Known limits:
+
+- Opening the microphone takes 0.8 to 0.9 s, nearly all of it in macOS voice processing,
+  so speech in that time is lost.
+- macOS turns other audio down by 4 dB while the microphone is open, the least that Apple's
+  setting allows. The owner noticed no change in the music.
+- Music dips for about 0.6 s when a recording starts and 0.35 s when it stops, which is the
+  fade that hides the restarts.
+
+## Camera - Mac to Windows
+
+Specified in `02-discovery-and-security.md` section 4, `03-control-protocol.md` section 4.7
+and `04-media-protocol.md` section 6.
+
+- [x] Second TLS connection during a session, without disturbing it (loopback).
+- [x] H.264 encoder at 720p and 1080p; its output decodes from the bytes alone.
+- [x] Single-use attach token, permission, withdrawal, camera failure, keyframe requests and a
+  slow network, over real TLS on loopback with a fake camera.
+- [x] Camera permission separate from the microphone's, off by default and remembered.
+- [ ] A real camera, including how long it takes to open and switching between two.
+- [ ] Live picture in a Windows app, and its delay.
+- [ ] Late audio packets compared with the camera on and off.
+- [ ] Unplugging, sleep and Wi-Fi loss while the camera is live.

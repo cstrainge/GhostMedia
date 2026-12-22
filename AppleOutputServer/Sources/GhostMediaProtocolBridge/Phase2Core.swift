@@ -159,6 +159,8 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
     public let streamID: UInt32
     public let keyEpoch: UInt32
     public let outputAvailable: Bool
+    public let microphoneSupported: Bool
+    public let cameraSupported: Bool
 
     public init(
         serverID: String,
@@ -167,7 +169,9 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         appleUDPPort: UInt32,
         streamID: UInt32 = 1,
         keyEpoch: UInt32 = 1,
-        outputAvailable: Bool = true
+        outputAvailable: Bool = true,
+        microphoneSupported: Bool = false,
+        cameraSupported: Bool = false
     ) {
         self.serverID = serverID
         self.bootID = bootID
@@ -176,6 +180,8 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         self.streamID = streamID
         self.keyEpoch = keyEpoch
         self.outputAvailable = outputAvailable
+        self.microphoneSupported = microphoneSupported
+        self.cameraSupported = cameraSupported
     }
 }
 
@@ -190,6 +196,7 @@ public enum ControlSessionActionKind: Equatable, Sendable {
     case statusResult
     case pingResult
     case sessionCloseResult
+    case cameraKeyframeResult
     case pathValidated
     case errorResult
     case errorClose
@@ -207,6 +214,7 @@ public enum ControlSessionActionKind: Equatable, Sendable {
         case UInt32(GM_CONTROL_ACTION_SEND_STATUS_RESULT.rawValue): self = .statusResult
         case UInt32(GM_CONTROL_ACTION_SEND_PING_RESULT.rawValue): self = .pingResult
         case UInt32(GM_CONTROL_ACTION_SEND_SESSION_CLOSE_RESULT.rawValue): self = .sessionCloseResult
+        case UInt32(GM_CONTROL_ACTION_SEND_CAMERA_KEYFRAME_RESULT.rawValue): self = .cameraKeyframeResult
         case UInt32(GM_CONTROL_ACTION_PATH_VALIDATED.rawValue): self = .pathValidated
         case UInt32(GM_CONTROL_ACTION_SEND_ERROR_RESULT.rawValue): self = .errorResult
         case UInt32(GM_CONTROL_ACTION_SEND_ERROR_CLOSE.rawValue): self = .errorClose
@@ -221,6 +229,37 @@ public struct ControlSessionAction: Equatable, Sendable {
     public let streamID: UInt32
     public let keyEpoch: UInt32
     public let isTerminal: Bool
+    /// Whether this concerns the microphone stream rather than the speakers.
+    public let isMicrophone: Bool
+    /// The capability to return in a hello result.
+    public let microphoneCapability: Bool
+    public let cameraCapability: Bool
+    /// The camera stream's fixed size, or nil if this does not concern the camera.
+    public let cameraSize: CameraSize?
+
+    public struct CameraSize: Equatable, Sendable {
+        public let width: Int
+        public let height: Int
+        public let framesPerSecond: Int
+    }
+
+    fileprivate init(_ action: gm_control_action) {
+        let video = action.video_profile
+        let isCamera = video.codec != UInt32(GM_VIDEO_CODEC_UNKNOWN.rawValue)
+        kind = ControlSessionActionKind(rawValue: action.kind)
+        responseID = action.response_id
+        streamID = action.stream_id
+        keyEpoch = action.key_epoch
+        isTerminal = action.terminal != 0
+        isMicrophone = !isCamera
+            && action.direction == UInt32(GM_MEDIA_DIRECTION_APPLE_TO_WIN.rawValue)
+        microphoneCapability = action.microphone != 0
+        cameraCapability = action.camera != 0
+        cameraSize = isCamera ? CameraSize(
+            width: Int(video.width), height: Int(video.height),
+            framesPerSecond: Int(video.frames_per_second)
+        ) : nil
+    }
 }
 
 public struct ControlSessionMetrics: Equatable, Sendable {
@@ -253,6 +292,8 @@ public struct ControlSession {
         rawConfiguration.playout_target_ms_min = 15
         rawConfiguration.playout_target_ms_max = 120
         rawConfiguration.output_available = configuration.outputAvailable ? 1 : 0
+        rawConfiguration.microphone_supported = configuration.microphoneSupported ? 1 : 0
+        rawConfiguration.camera_supported = configuration.cameraSupported ? 1 : 0
         Self.copyCString(configuration.serverID, into: &rawConfiguration.server_id)
         Self.copyCString(configuration.bootID, into: &rawConfiguration.boot_id)
         Self.copyCString(configuration.sessionID, into: &rawConfiguration.session_id)
@@ -278,12 +319,22 @@ public struct ControlSession {
             )
         }
         try ProtocolCore.requireOK(status, operation: "gm_control_session_ingest")
-        return ControlSessionAction(
-            kind: ControlSessionActionKind(rawValue: action.kind),
-            responseID: action.response_id,
-            streamID: action.stream_id,
-            keyEpoch: action.key_epoch,
-            isTerminal: action.terminal != 0
+        return ControlSessionAction(action)
+    }
+
+    /// Applies the owner's permission, which starts denied.
+    public mutating func setMicrophonePermitted(_ isPermitted: Bool) throws {
+        try ProtocolCore.requireOK(
+            gm_control_session_set_microphone_permitted(&rawValue, isPermitted ? 1 : 0),
+            operation: "gm_control_session_set_microphone_permitted"
+        )
+    }
+
+    /// The same for the camera, which has its own permission.
+    public mutating func setCameraPermitted(_ isPermitted: Bool) throws {
+        try ProtocolCore.requireOK(
+            gm_control_session_set_camera_permitted(&rawValue, isPermitted ? 1 : 0),
+            operation: "gm_control_session_set_camera_permitted"
         )
     }
 
@@ -294,13 +345,7 @@ public struct ControlSession {
             gm_control_session_mark_path_validated(&rawValue, streamID, keyEpoch, &action),
             operation: "gm_control_session_mark_path_validated"
         )
-        return ControlSessionAction(
-            kind: ControlSessionActionKind(rawValue: action.kind),
-            responseID: action.response_id,
-            streamID: action.stream_id,
-            keyEpoch: action.key_epoch,
-            isTerminal: action.terminal != 0
-        )
+        return ControlSessionAction(action)
     }
 
     public mutating func metrics() throws -> ControlSessionMetrics {
@@ -567,5 +612,49 @@ public extension ProtocolCore {
             destinationBytes.initializeMemory(as: UInt8.self, repeating: 0)
             destinationBytes.copyBytes(from: bytes)
         }
+    }
+}
+
+/// What a video connection presents to join its stream.
+public struct VideoAttach: Equatable, Sendable {
+    public let sessionID: Data
+    public let streamID: UInt32
+    /// Never log this.
+    public let token: Data
+}
+
+public extension ProtocolCore {
+    static var videoAttachLength: Int { Int(GM_VIDEO_ATTACH_BYTES) }
+
+    static func parseVideoAttach(_ bytes: Data) throws -> VideoAttach {
+        var attach = gm_video_attach()
+        attach.struct_size = MemoryLayout<gm_video_attach>.size
+        try requireOK(bytes.withUnsafeBytes {
+            gm_video_decode_attach(
+                gm_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count), &attach
+            )
+        }, operation: "gm_video_decode_attach")
+        return VideoAttach(
+            sessionID: withUnsafeBytes(of: attach.session_id) { Data($0) },
+            streamID: attach.stream_id, token: withUnsafeBytes(of: attach.token) { Data($0) }
+        )
+    }
+
+    static func videoFrameHeader(
+        isKeyframe: Bool, length: Int, captureMicroseconds: UInt64
+    ) throws -> Data {
+        var header = gm_video_frame_header()
+        header.struct_size = MemoryLayout<gm_video_frame_header>.size
+        header.abi_version = UInt32(GM_ABI_VERSION)
+        header.flags = isKeyframe ? UInt32(GM_VIDEO_FRAME_KEYFRAME) : 0
+        header.payload_length = UInt32(clamping: length)
+        header.capture_time_us = captureMicroseconds
+        var output = Data(count: Int(GM_VIDEO_FRAME_HEADER_BYTES))
+        try requireOK(output.withUnsafeMutableBytes {
+            gm_video_encode_frame_header(
+                &header, gm_mut_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count)
+            )
+        }, operation: "gm_video_encode_frame_header")
+        return output
     }
 }

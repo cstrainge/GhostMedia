@@ -54,6 +54,21 @@ identities. `--mute` keeps the real output timing but plays silence:
 xcrun swift run GhostMediaReceiverTool --listen 51837 --phase3-test
 ```
 
+Build the menu bar app, `dist/GhostMedia.app`. Set `GM_SIGN_IDENTITY` to a code-signing
+identity so that the Keychain recognizes the app after a rebuild:
+
+```sh
+tools/build-macos-app.sh
+```
+
+It accepts only the Windows PC paired in its window, and opens no ports until then. To
+pair, enter each machine's ID on the other, compare all 52 characters, and approve on both.
+`--phase3-test` runs it with the public test identities instead.
+
+Identity and trust are stored in the login keychain. That keeps them encrypted and out of
+iCloud, but a backup or Mac migration can copy them. The data-protection keychain that
+docs/02 section 4 calls for needs a provisioning profile.
+
 Run the one-shot pre-TLS listener for the Windows control probe:
 
 ```sh

@@ -24,6 +24,8 @@ typedef struct gm_audio_ring_stats {
     uint64_t underflow_events;
     uint64_t underflow_frames;
     uint64_t overflow_frames;
+    /* Times the device's clock jumped, as when macOS restarts it. */
+    uint64_t device_restarts;
 } gm_audio_ring_stats;
 
 /* max_limit_frames bounds every later gm_audio_ring_set_limit call. Returns NULL
@@ -44,6 +46,9 @@ bool gm_audio_ring_write(gm_audio_ring *ring, const float *interleaved, uint32_t
 void gm_audio_ring_set_active(gm_audio_ring *ring, bool active);
 /* Deactivates the ring and discards everything written so far. */
 void gm_audio_ring_flush(gm_audio_ring *ring);
+/* Fades gm_audio_ring_render out, or back in, over 10 ms at 48 kHz. Audio is still
+ * consumed while quiet, so playback stays in time. Callable from any thread. */
+void gm_audio_ring_set_quiet(gm_audio_ring *ring, bool quiet);
 uint32_t gm_audio_ring_buffered_frames(const gm_audio_ring *ring);
 void gm_audio_ring_get_stats(const gm_audio_ring *ring, gm_audio_ring_stats *out_stats);
 
@@ -52,7 +57,9 @@ void gm_audio_ring_get_stats(const gm_audio_ring *ring, gm_audio_ring_stats *out
 /* Always fills frame_count frames, padding with silence. Returns the number of
  * frames that came from the ring. */
 uint32_t gm_audio_ring_read(gm_audio_ring *ring, float *interleaved, uint32_t frame_count);
-/* AURenderCallback; ref_con is the ring. Expects interleaved stereo float. */
+/* AURenderCallback; ref_con is the ring. Expects interleaved stereo float. After a jump in
+ * the device's sample time it stays silent for 30 ms at 48 kHz, then fades in, so that a
+ * series of quick restarts is not heard as a series of clicks. */
 OSStatus gm_audio_ring_render(void *ref_con, AudioUnitRenderActionFlags *flags,
                               const AudioTimeStamp *timestamp, UInt32 bus,
                               UInt32 frame_count, AudioBufferList *_Nullable data);

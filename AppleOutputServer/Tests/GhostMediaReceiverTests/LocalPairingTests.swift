@@ -1,0 +1,39 @@
+import Foundation
+import GhostMediaAppleCore
+import GhostMediaAppleSecurity
+import GhostMediaReceiver
+import Testing
+
+private final class MemoryStore: SecureValueStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values = [String: Data]()
+    func data(for key: String) throws -> Data? { lock.withLock { values[key] } }
+    func set(_ data: Data, for key: String) throws { lock.withLock { values[key] = data } }
+}
+
+@Test
+func nothingIsAcceptedUntilAClientIsApproved() async throws {
+    let store = MemoryStore()
+    let pairing = LocalPairing(store: store)
+    let own = try await pairing.status().localPeerID
+    #expect(try pairing.receiverConfiguration() == nil)
+    await #expect(throws: PairingInputError.ownPeerID) {
+        try await pairing.approve(peerID: own, label: "")
+    }
+    await #expect(throws: PairingInputError.invalidPeerID) {
+        try await pairing.approve(peerID: "abc", label: "")
+    }
+    #expect(try pairing.receiverConfiguration() == nil)
+
+    let client = try AppleOutputIdentity.ephemeral()
+    try await pairing.approve(peerID: groupedPeerID(client.peerID), label: " ")
+    // A new instance stands for the next launch.
+    let relaunched = LocalPairing(store: store)
+    let configuration = try #require(try relaunched.receiverConfiguration())
+    #expect(configuration.clientSPKIDigest == client.spkiDigest)
+    #expect(configuration.clientLabel == "Windows PC")
+    #expect(try await relaunched.status().localPeerID == own)
+
+    try await pairing.forget()
+    #expect(try relaunched.receiverConfiguration() == nil)
+}

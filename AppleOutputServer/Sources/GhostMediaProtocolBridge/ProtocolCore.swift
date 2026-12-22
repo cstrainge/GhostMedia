@@ -42,6 +42,9 @@ public enum ControlMessageKind: Equatable, Sendable {
     case eventStreamStopped
     case eventOutputState
     case eventSessionExpiring
+    case eventMicrophonePermitted
+    case eventCameraPermitted
+    case requestCameraKeyframe
     case unknown(UInt32)
 }
 
@@ -53,6 +56,7 @@ public enum AudioCodec: Equatable, Sendable {
 
 public enum ChannelLayout: Equatable, Sendable {
     case stereo
+    case mono
     case unknown(UInt32)
 }
 
@@ -446,6 +450,19 @@ public enum ProtocolCore {
         )
     }
 
+    /// Throws unless the packet belongs on this stream, which carries audio one way only.
+    public static func checkStream(
+        _ header: MediaHeader, streamID: UInt32, audioDirection: MediaDirection
+    ) throws {
+        var rawHeader = try rawMediaHeader(from: header)
+        try requireOK(
+            gm_media_header_check_stream(
+                &rawHeader, streamID, rawMediaDirection(from: audioDirection)
+            ),
+            operation: "gm_media_header_check_stream"
+        )
+    }
+
     public static func buildMediaNonce(keyEpoch: UInt32, sequence: UInt64) throws -> Data {
         var output = Data(count: Int(GM_MEDIA_NONCE_BYTES))
         let status = output.withUnsafeMutableBytes { destination in
@@ -515,6 +532,8 @@ public enum ProtocolCore {
         switch profile.channelLayout {
         case .stereo:
             rawProfile.channel_layout = UInt32(GM_CHANNEL_LAYOUT_STEREO.rawValue)
+        case .mono:
+            rawProfile.channel_layout = UInt32(GM_CHANNEL_LAYOUT_MONO.rawValue)
         case .unknown(let value):
             rawProfile.channel_layout = value
         }
@@ -538,6 +557,8 @@ public enum ProtocolCore {
         switch rawProfile.channel_layout {
         case UInt32(GM_CHANNEL_LAYOUT_STEREO.rawValue):
             channelLayout = .stereo
+        case UInt32(GM_CHANNEL_LAYOUT_MONO.rawValue):
+            channelLayout = .mono
         default:
             channelLayout = .unknown(rawProfile.channel_layout)
         }
@@ -587,6 +608,12 @@ public enum ProtocolCore {
             return .eventOutputState
         case UInt32(GM_CONTROL_EVENT_SESSION_EXPIRING.rawValue):
             return .eventSessionExpiring
+        case UInt32(GM_CONTROL_EVENT_MICROPHONE_PERMITTED.rawValue):
+            return .eventMicrophonePermitted
+        case UInt32(GM_CONTROL_EVENT_CAMERA_PERMITTED.rawValue):
+            return .eventCameraPermitted
+        case UInt32(GM_CONTROL_REQUEST_CAMERA_KEYFRAME.rawValue):
+            return .requestCameraKeyframe
         default:
             return .unknown(rawKind)
         }
