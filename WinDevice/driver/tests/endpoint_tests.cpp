@@ -2,6 +2,7 @@
 //   GhostMediaWinEndpointTests [seconds]             plays a tone and captures it back
 //   GhostMediaWinEndpointTests microphone [seconds]  supplies a tone and records it; silent
 #include "microphone_device.h"
+#include "packet_pacer.h"
 
 #include <windows.h>
 
@@ -207,6 +208,7 @@ Recording record(int milliseconds) {
     require(recorder->SetEventHandle(ready), "recording event");
     require(recorder->GetService(IID_PPV_ARGS(&input)), "recording buffer");
     Recording result;
+    const ghostmedia::win::AudioThreadPriority priority;
     require(recorder->Start(), "run recording");
     const ULONGLONG began = GetTickCount64();
     while (GetTickCount64() - began < static_cast<ULONGLONG>(milliseconds)) {
@@ -257,11 +259,21 @@ int run_microphone(int seconds) {
     // Keeps about 20 ms queued, as the network side will.
     std::atomic<bool> stop{false};
     std::atomic<bool> failed{false};
+    std::atomic<uint64_t> starved{0u}; // Frames of silence because this test supplied too little.
     std::thread supplier([&] {
         try {
+            // An ordinary Sleep can last 15 ms or more, which would starve the driver.
+            const ghostmedia::win::AudioThreadPriority priority;
+            ghostmedia::win::PacketPacer pacer;
             uint64_t supplied = 0u;
+            uint64_t silent_before = 0u;
             while (!stop) {
                 const auto state = microphone.state();
+                if (state.recording && supplied == 0u) {
+                    silent_before = state.silent_frames;
+                } else if (state.recording) {
+                    starved = state.silent_frames - silent_before;
+                }
                 if (state.recording && state.queued_frames < 960u) {
                     std::vector<int16_t> samples(960u - state.queued_frames);
                     for (int16_t &sample : samples) {
@@ -270,7 +282,7 @@ int run_microphone(int seconds) {
                     }
                     microphone.write(samples);
                 }
-                Sleep(2);
+                pacer.wait_until(ghostmedia::win::PacketPacer::Clock::now() + std::chrono::milliseconds(5));
             }
         } catch (const std::exception &error) {
             std::cerr << error.what() << '\n';
@@ -290,19 +302,25 @@ int run_microphone(int seconds) {
     const auto after = microphone.state();
 
     size_t broken = 0u;
+    size_t broken_places = 0u;
+    size_t last_broken = 0u;
     for (size_t frame = 24'000u; frame < tone.samples.size(); ++frame) {
-        broken += std::abs(tone.samples[frame] - tone.samples[frame - 48u]) > 0.001f ? 1u : 0u;
+        if (std::abs(tone.samples[frame] - tone.samples[frame - 48u]) > 0.001f) {
+            ++broken;
+            broken_places += last_broken == 0u || frame - last_broken > 480u ? 1u : 0u;
+            last_broken = frame;
+        }
     }
     const float quiet_peak = peak_of(quiet.samples);
     const float tone_peak = peak_of(tone.samples);
     std::cout << "unfed peak " << quiet_peak << "; recorded " << tone.samples.size() << " frames, peak " << tone_peak
-              << ", broken samples " << broken << ", discontinuities " << tone.discontinuities << ", recordings "
+              << ", broken samples " << broken << " in " << broken_places << " places, starved " << starved << ", discontinuities " << tone.discontinuities << ", recordings "
               << after.recordings - before.recordings << ", dropped " << after.dropped_frames - before.dropped_frames
               << '\n';
     // The user's microphone level scales the tone, so its exact height is not checked.
     const bool passed = ignored && !failed && quiet_peak < 0.001f && quiet.samples.size() > 40'000u &&
                         tone.samples.size() > static_cast<size_t>(seconds) * 47'000u - 5'000u && tone_peak > 0.02f &&
-                        broken == 0u && tone.discontinuities == 0u && !after.recording &&
+                        broken == 0u && starved == 0u && tone.discontinuities == 0u && !after.recording &&
                         after.recordings == before.recordings + 2u && after.dropped_frames == before.dropped_frames;
     std::cout << (passed ? "PASS" : "FAIL") << '\n';
     return passed ? 0 : 1;

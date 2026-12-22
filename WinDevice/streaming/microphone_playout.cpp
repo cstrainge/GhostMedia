@@ -67,6 +67,8 @@ void MicrophonePlayout::insert(uint64_t timestamp, std::span<const uint8_t> payl
     }
     if (result == GM_JITTER_INSERT_LATE) {
         ++stats_.stale;
+    } else if (result == GM_JITTER_INSERT_EARLY) {
+        ++stats_.early;
     } else if (result == GM_JITTER_INSERT_ACCEPTED || result == GM_JITTER_INSERT_DISCONTINUITY) {
         ++stats_.received;
     }

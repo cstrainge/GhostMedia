@@ -99,7 +99,8 @@ private:
             if (microphone != nullptr && microphone->recording() != 0u) {
                 const MicrophoneStats current = microphone->stats();
                 line += "; microphone received " + std::to_string(current.received - heard.received) + ", late " +
-                        std::to_string(current.stale - heard.stale) + ", concealed " +
+                        std::to_string(current.stale - heard.stale) + ", early " +
+                        std::to_string(current.early - heard.early) + ", concealed " +
                         std::to_string(current.concealed - heard.concealed) + ", corrections " +
                         std::to_string(current.corrections - heard.corrections) + ", queued " +
                         std::to_string(current.buffered_frames);

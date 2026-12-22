@@ -87,7 +87,7 @@ void test_drift(double ppm) {
     std::cout << name << "received " << stats.received << ", concealed " << stats.concealed << ", corrections "
               << stats.corrections << ", level " << low / 48.0 << " to " << high / 48.0 << " ms, underruns " << underruns
               << ", largest step " << largest_step << '\n';
-    check(stats.received > 119'000u && stats.stale == 0u && stats.concealed == 0u, name + "no packet is lost or late");
+    check(stats.received > 119'000u && stats.stale == 0u && stats.early == 0u && stats.concealed == 0u, name + "no packet is lost or late");
     check(underruns == 0u, name + "the device never runs dry");
     check(low > 50.0 * 48.0 && high < 150.0 * 48.0, name + "the delay stays near its target");
     check(largest_step < 480, name + "corrections do not click"); // The tone itself steps by 461.
@@ -119,6 +119,8 @@ void test_restart() {
           "audio from before a restart is dropped");
     fill(96'000u, 24u, 0u);
     check(playout.pull(0u, 0u).size() == 720u, "the new recording plays");
+    fill(96'000u + 24u * kStepFrames, 200u, 0u);
+    check(playout.stats().early > 0u, "packets that do not fit are counted");
     const std::vector<uint8_t> wrong(960u);
     const uint64_t received = playout.stats().received;
     playout.insert(96'000u + 24u * kStepFrames, wrong, 0u);
