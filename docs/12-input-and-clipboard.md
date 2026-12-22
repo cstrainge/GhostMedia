@@ -1,0 +1,131 @@
+# 12. Shared keyboard, mouse and clipboard (draft)
+
+Status: design for review. Nothing here is implemented, and it becomes normative only
+when documents 02 and 03 refer to it. Numbers marked (tune) are starting points for tests.
+
+## 1. Goals
+
+- Push the pointer through a screen edge and carry on working on the other computer.
+- Either computer can supply the keyboard and mouse. Neither role is tied to being the
+  client or the server.
+- Text and images copied on one computer can be pasted on the other.
+- The setup never depends on a computer's name or address, only on the paired identity.
+- The pointer cannot get stuck, and a key cannot stay down, whatever fails.
+
+Terms: the **source** has the keyboard and mouse in use. The **target** is the computer
+being controlled.
+
+## 2. Permissions
+
+Two permissions are added, and both default to denied:
+
+- `control_input`: the peer may move the pointer and type on this computer.
+- `share_clipboard`: this computer may exchange its clipboard with the peer.
+
+Each owner grants them on their own computer, for that computer only, so **both** sides
+store them. One never implies the other, nor any existing permission. The target checks
+`control_input` before every injected event. Withdrawing it releases everything held and
+ends control at once. The clipboard needs `share_clipboard` on both computers.
+
+Control of a computer is close to full access to it. The local user can always see that
+it is being controlled, and can end it.
+
+## 3. Transport
+
+`input` and `clipboard` are separate capabilities in `session.hello`. Each has its own
+TLS connection, opened by the client in the way the video connection is: same port,
+pinned identities, and a one-time attach token. Each needs its own magic.
+
+- Input uses TCP because a lost key release is worse than a late one. Set `TCP_NODELAY`.
+  Movement waiting to be sent is merged into one event; keys and buttons are never
+  merged, dropped or reordered.
+- The clipboard is separate so that a large image cannot delay input.
+- Neither may delay audio. If either ends, the session, audio and camera continue.
+
+## 4. Input messages
+
+Fixed-size binary messages, each with a kind, a control number and a sequence number:
+
+| Kind | Content |
+| --- | --- |
+| `enter` | New control number, edge crossed, position along that edge from 0 to 65535 |
+| `accept`, `refuse` | Answer to `enter`; a refusal has a reason |
+| `move` | Relative movement |
+| `button`, `wheel` | Button and state; high-resolution scrolling on both axes |
+| `key` | USB HID usage and state |
+| `leave` | Position along the edge; sent by either side |
+| `alive` | Sent every 250 ms during control |
+
+- Keys are physical keys, so the target's own keyboard layout decides the character. The
+  target creates key repeat itself.
+- Command and Control are swapped between Windows and macOS by default. It is a setting.
+- The source sends movement without its own acceleration. The target applies a curve.
+- An event with an old control number is discarded.
+- If both sides send `enter` at once, the client's wins.
+
+## 5. Crossing an edge
+
+Each computer stores which of its edges leads to which paired identity.
+
+- The source watches the mouse's own movement, not only the pointer's position. The
+  system stops the pointer at the edge, but the mouse still reports movement.
+- Crossing needs a push outward of 40 counts within 150 ms (tune), with no button held.
+- The whole edge maps to the whole edge of the other screen, whatever the resolutions, so
+  no part of it is dead. Only an edge with no other monitor beyond it can be chosen.
+- The pointer arrives a little inside the target's screen and must move away from the edge
+  before it can cross back (tune).
+- The source keeps control locally until `accept` arrives. A refusal, or no answer within
+  300 ms, leaves the pointer where it was.
+- The target knows where its pointer is, so it detects the way back and sends `leave`.
+
+## 6. Always getting home
+
+Control ends, and the target releases every key and button that it was holding, when:
+
+- either side sends `leave`, or the input connection or the session ends;
+- nothing arrives for 1 second;
+- the user presses the shortcut for returning, which the source handles without the target;
+- the permission is withdrawn, or either computer locks, sleeps or switches user;
+- someone uses the target's own keyboard or mouse.
+
+The source stops intercepting its keyboard and mouse at the same moment. It must do so
+even if its network or user-interface thread is blocked.
+
+## 7. Clipboard
+
+- Version 1 carries plain text and PNG images. Files and rich text are left for later.
+- A change is announced with its formats and sizes. The data is fetched only when it is
+  pasted, or when control crosses to the other computer if the platform cannot delay it.
+- Limits: 1 MiB of text and 32 MiB for an image (tune). Images are decoded within fixed
+  size limits, because the data comes from another computer.
+- Anything that the copying app marked as concealed or excluded from clipboard monitoring,
+  as password managers do, is never announced.
+- A computer never announces what it just received, so copies cannot loop.
+
+## 8. Privacy
+
+- Keys, pointer movement and clipboard contents are never logged, stored or counted per
+  key, in any build.
+- The source intercepts the keyboard only during control. Otherwise it watches only the
+  mouse, for the edge.
+- The target ignores events that it injected itself when it acts as a source.
+
+## 9. Platform limits to settle by testing
+
+- **Windows source:** whether mouse movement is still reported while an administrator's
+  window is in front. If not, say so in the app rather than leave the edge silently dead.
+- **Windows target:** an ordinary app cannot type into administrators' windows, the lock
+  screen or permission prompts. This stays a documented limit.
+- **macOS:** both roles need permission from the user in System Settings. Secure input,
+  used for password fields, can hide the Mac's keyboard from the source role.
+- **Security software:** intercepting keys resembles a keylogger. Test with Microsoft
+  Defender before any release, and never ask users to weaken it.
+
+## 10. Order of work
+
+1. Pointer, buttons and scrolling from Windows to macOS, with section 6 complete.
+2. Keyboard from Windows to macOS.
+3. Clipboard text, then images, in both directions.
+4. macOS as the source and Windows as the target.
+
+Each step is used on the real computers before the next one starts.
