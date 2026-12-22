@@ -189,7 +189,8 @@ Core Audio output.
 - [x] Partial: Windows pre-TLS control probe reaches `stream.open` against the Mac harness.
 - [x] Windows console control client and media sender for the explicit Phase 3 test fixture.
 - [x] Apple CLI output server and media receiver with deterministic discard sink.
-- [ ] mDNS browse and advertisement adapters.
+- [x] mDNS browse and advertisement adapters. Checked live: with a wrong saved port, the PC
+  found the Mac in about 0.4 s and connected.
   - The Mac advertises while it listens, with only `v` and `caps`. Two gaps against
     `02-discovery-and-security.md` section 3: the SRV target is the Mac's own `.local`
     name, and macOS sets the record lifetimes.
