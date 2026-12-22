@@ -49,7 +49,7 @@ Set-Content "$stage\license.rtf" "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs1
 
 $msi = "$out\GhostMedia-$version-x64.msi"
 & wix build "$PSScriptRoot\GhostMedia.wxs" -loc "$PSScriptRoot\GhostMedia.wxl" -arch x64 -culture en-US `
-    -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -d "Version=$version" -d "Stage=$stage" -pdbtype none -o $msi
+    -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -d "Version=$version" -d "Stage=$stage" -d "Art=$PSScriptRoot" -pdbtype none -o $msi
 if ($LASTEXITCODE -ne 0) { throw 'WiX could not build the installer.' }
 "$msi"
 "SHA-256 $((Get-FileHash $msi).Hash)"

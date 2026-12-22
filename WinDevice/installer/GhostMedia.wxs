@@ -1,11 +1,11 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <!-- Build-Installer.ps1 sets Version and Stage. -->
+  <!-- Build-Installer.ps1 sets Version, Stage and Art. -->
   <Package Name="GhostMedia" Manufacturer="GhostMedia" Version="$(Version)" Scope="perMachine"
            UpgradeCode="8D2C2D0E-5B0B-4A53-9C0E-6E0C4E7F6A11">
     <SummaryInformation Description="GhostMedia $(Version) developer preview" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of GhostMedia is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of GhostMedia is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <!-- Older files may come from the development scripts and have no version. -->
     <Property Id="REINSTALLMODE" Value="amus" />
@@ -107,6 +107,9 @@
       <Custom Action="InstallDriver" After="UndoDriver" Condition="NOT (REMOVE = &quot;ALL&quot;)" />
     </InstallExecuteSequence>
 
+    <!-- Drawn by artwork.py. -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(Art)\side.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(Art)\banner.bmp" />
     <WixVariable Id="WixUILicenseRtf" Value="$(Stage)\license.rtf" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start GhostMedia" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />

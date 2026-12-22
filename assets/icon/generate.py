@@ -122,4 +122,5 @@ def main():
             render(sys.argv[1], HERE / "ghostmedia-menubar.svg", 18 * scale, folder).save(HERE / f"MenuBarTemplate{suffix}.png")
 
 
-main()
+if __name__ == "__main__":
+    main()
