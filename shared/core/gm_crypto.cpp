@@ -69,7 +69,7 @@ bool known_permission(uint32_t permission) {
     return permission == GM_TRUST_PERMISSION_CONNECT || permission == GM_TRUST_PERMISSION_VIEW_STATUS ||
            permission == GM_TRUST_PERMISSION_RECEIVE_SYSTEM_AUDIO ||
            permission == GM_TRUST_PERMISSION_PROVIDE_MICROPHONE ||
-           permission == GM_TRUST_PERMISSION_PROVIDE_CAMERA;
+           permission == GM_TRUST_PERMISSION_PROVIDE_CAMERA || permission == GM_TRUST_PERMISSION_CONTROL_INPUT;
 }
 
 uint32_t rotate_right(uint32_t value, uint32_t shift) {
