@@ -47,7 +47,9 @@ private final class Rig {
     var number: UInt32 = 1
 
     init() {
-        target = InputTarget(injector: recorder, environment: desk, peerIsClient: true)
+        target = InputTarget(
+            injector: recorder, environment: desk, peerIsClient: true,
+            isControlAllowed: { [desk] in desk.isControlAllowed })
     }
     func send(_ event: InputEvent, control: UInt32? = nil) throws -> [InputEvent] {
         try target.receive(InputMessage(control: control ?? number, event: event), at: now)

@@ -46,18 +46,19 @@ public struct PairedClientStore: Sendable {
         }
     }
 
-    /// Whether the owner approved the microphone or camera for the client that is paired now.
+    /// Whether the owner approved the microphone, camera or control for the client that is
+    /// paired now.
     public func isAllowed(_ permission: TrustPermissions) throws -> Bool {
         guard let client = try current() else { return false }
         return try trust.authorizes(peerSPKIDigest: client.spkiDigest, permission: permission)
     }
 
     /// Call only for an explicit choice by the owner. Each permission is separate. Pairing
-    /// never grants one, and pairing again clears both.
+    /// never grants one, and pairing again clears them all.
     public func setAllowed(_ permission: TrustPermissions, _ isAllowed: Bool) throws {
         guard let client = try current() else { throw PairedClientError.notPaired }
         var permissions = Self.permissions
-        for other in [TrustPermissions.provideMicrophone, .provideCamera]
+        for other in [TrustPermissions.provideMicrophone, .provideCamera, .controlInput]
         where try other == permission ? isAllowed : self.isAllowed(other) {
             permissions.insert(other)
         }

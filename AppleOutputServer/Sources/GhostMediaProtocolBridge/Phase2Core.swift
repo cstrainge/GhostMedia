@@ -23,6 +23,10 @@ public struct TrustPermissions: OptionSet, Equatable, Sendable {
     public static let provideCamera = TrustPermissions(
         rawValue: UInt32(GM_TRUST_PERMISSION_PROVIDE_CAMERA.rawValue)
     )
+    /// The client may move the pointer and type here.
+    public static let controlInput = TrustPermissions(
+        rawValue: UInt32(GM_TRUST_PERMISSION_CONTROL_INPUT.rawValue)
+    )
 }
 
 public struct TrustRecord: Equatable, Sendable {
@@ -161,6 +165,7 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
     public let outputAvailable: Bool
     public let microphoneSupported: Bool
     public let cameraSupported: Bool
+    public let inputSupported: Bool
 
     public init(
         serverID: String,
@@ -171,7 +176,8 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         keyEpoch: UInt32 = 1,
         outputAvailable: Bool = true,
         microphoneSupported: Bool = false,
-        cameraSupported: Bool = false
+        cameraSupported: Bool = false,
+        inputSupported: Bool = false
     ) {
         self.serverID = serverID
         self.bootID = bootID
@@ -182,6 +188,7 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         self.outputAvailable = outputAvailable
         self.microphoneSupported = microphoneSupported
         self.cameraSupported = cameraSupported
+        self.inputSupported = inputSupported
     }
 }
 
@@ -234,6 +241,10 @@ public struct ControlSessionAction: Equatable, Sendable {
     /// The capability to return in a hello result.
     public let microphoneCapability: Bool
     public let cameraCapability: Bool
+    /// The same, or nil if the client did not offer input. An older one rejects the field.
+    public let inputCapability: Bool?
+    /// Whether this concerns the input stream. Check it before the other streams.
+    public let isInput: Bool
     /// The camera stream's fixed size, or nil if this does not concern the camera.
     public let cameraSize: CameraSize?
 
@@ -255,6 +266,8 @@ public struct ControlSessionAction: Equatable, Sendable {
             && action.direction == UInt32(GM_MEDIA_DIRECTION_APPLE_TO_WIN.rawValue)
         microphoneCapability = action.microphone != 0
         cameraCapability = action.camera != 0
+        inputCapability = action.input_offered != 0 ? action.input != 0 : nil
+        isInput = action.input_stream != 0
         cameraSize = isCamera ? CameraSize(
             width: Int(video.width), height: Int(video.height),
             framesPerSecond: Int(video.frames_per_second)
@@ -294,6 +307,7 @@ public struct ControlSession {
         rawConfiguration.output_available = configuration.outputAvailable ? 1 : 0
         rawConfiguration.microphone_supported = configuration.microphoneSupported ? 1 : 0
         rawConfiguration.camera_supported = configuration.cameraSupported ? 1 : 0
+        rawConfiguration.input_supported = configuration.inputSupported ? 1 : 0
         Self.copyCString(configuration.serverID, into: &rawConfiguration.server_id)
         Self.copyCString(configuration.bootID, into: &rawConfiguration.boot_id)
         Self.copyCString(configuration.sessionID, into: &rawConfiguration.session_id)

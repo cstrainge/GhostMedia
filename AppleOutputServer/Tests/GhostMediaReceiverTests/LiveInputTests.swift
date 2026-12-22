@@ -1,0 +1,252 @@
+import CoreGraphics
+import Foundation
+import GhostMediaAppleSecurity
+import GhostMediaInput
+import GhostMediaProtocolBridge
+import Testing
+
+@testable import GhostMediaReceiver
+
+/// Stands in for macOS, so nothing here can move the real pointer.
+private final class Recorder: InputInjector, InputTargetEnvironment, @unchecked Sendable {
+    enum Action: Equatable {
+        case move(Int32, Int32)
+        case button(InputButton, Bool)
+        case scroll(Int32)
+    }
+    private let lock = NSLock()
+    private var recorded: [Action] = []
+    var actions: [Action] { lock.withLock { recorded } }
+    private func add(_ action: Action) { lock.withLock { recorded.append(action) } }
+
+    func move(to position: CGPoint, countsX: Int32, countsY: Int32, held: InputButton?) {
+        add(.move(countsX, countsY))
+    }
+    func button(_ button: InputButton, isDown: Bool, at position: CGPoint, clickCount: Int) {
+        add(.button(button, isDown))
+    }
+    func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint) { add(.scroll(vertical)) }
+
+    let isLocked = false
+    let layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
+    let homeEdge = InputEdge.left
+    let isPointerHeld = false
+    let doubleClickInterval = 0.5
+}
+
+private func eventually(_ condition: () -> Bool) -> Bool {
+    for _ in 0..<400 where !condition() { Thread.sleep(forTimeInterval: 0.005) }
+    return condition()
+}
+
+private func hexBytes(_ text: String) -> [UInt8] {
+    stride(from: 0, to: text.count, by: 2).map {
+        UInt8(text.dropFirst($0).prefix(2), radix: 16)!
+    }
+}
+
+/// The client's end of one input connection.
+private final class Wire {
+    let tls: TLSClient
+    var codec = InputMessageCodec()
+    init(_ tls: TLSClient) { self.tls = tls }
+    func send(_ control: UInt32, _ event: InputEvent) throws {
+        try tls.send(codec.encode(InputMessage(control: control, event: event)))
+    }
+    /// The next event other than `alive`.
+    func next() throws -> InputEvent {
+        while true {
+            let message = try codec.decode(Data(tls.read(InputMessageCodec.messageBytes)))
+            if case .alive = message.event { continue }
+            return message.event
+        }
+    }
+    func isClosed() -> Bool {
+        for _ in 0..<100 where (try? tls.read(InputMessageCodec.messageBytes)) == nil { return true }
+        return false
+    }
+}
+
+/// A server on loopback with one session.
+private final class Rig {
+    let recorder = Recorder()
+    let input: LiveInput
+    let server: ReceiverServer
+    let control: TLSClient
+    let capabilities: [String: Any]
+    var streamID = 0
+    private let identity: AppleOutputIdentity
+    private let windows: ClientIdentity
+    private let sessionID: [UInt8]
+    private var id = 2
+
+    init(permitted: Bool = true, offers: Bool = true, supports: Bool = true) throws {
+        identity = try AppleOutputIdentity.ephemeral()
+        windows = try ClientIdentity()
+        input = LiveInput(injector: recorder, environment: recorder)
+        input.setPermitted(permitted)
+        let server = try ReceiverServer(
+            configuration: ReceiverConfiguration(
+                identity: identity, clientSPKIDigest: windows.digest, tcpPort: 0, udpPort: 0
+            ),
+            sink: SilentOutput(), input: supports ? input : nil
+        )
+        self.server = server
+        Thread { while !server.isCancelled { try? server.serveOne(waitingUpTo: .seconds(5)) } }.start()
+        control = try TLSClient(
+            port: server.tcpPort(), identity: windows, server: identity.spkiDigest
+        )
+        let offer = offers ? #","input":true"# : ""
+        try control.request(#"{"v":1,"id":1,"type":"session.hello","role":"win-client","client_name":"PC","versions":[1],"udp_port":49152\#(offer)}"#)
+        let hello = try control.json()["result"] as! [String: Any]
+        capabilities = hello["capabilities"] as! [String: Any]
+        let session = hello["session_id"] as! String
+        sessionID = hexBytes(session)
+        try control.request(#"{"v":1,"id":2,"type":"transport.bind","session_id":"\#(session)","udp_port":49152}"#)
+        _ = try control.json()
+    }
+
+    deinit { server.cancel() }
+
+    func ask(_ type: String, _ fields: String) throws -> [String: Any] {
+        id += 1
+        try control.request(#"{"v":1,"id":\#(id),"type":"\#(type)"\#(fields)}"#)
+        let message = try control.json()
+        return (message["result"] ?? message["error"]) as! [String: Any]
+    }
+    func open() throws -> [String: Any] {
+        let reply = try ask("stream.open", #","kind":"input""#)
+        streamID = reply["stream_id"] as? Int ?? 0
+        return reply
+    }
+    func start() throws -> String {
+        try ask("stream.start", #","stream_id":\#(streamID),"direction":"both""#)["attach_token"] as! String
+    }
+    func attach(token: String, stream: Int? = nil) throws -> Wire {
+        let tls = try TLSClient(port: server.tcpPort(), identity: windows, server: identity.spkiDigest)
+        try tls.send(Data("GMI1".utf8) + Data(sessionID) + Data([0, 0, 0, UInt8(stream ?? streamID)])
+            + Data(hexBytes(token)))
+        return Wire(tls)
+    }
+    /// A connection in control with the left button held.
+    func holdingLeft() throws -> Wire {
+        _ = try open()
+        let wire = try attach(token: start())
+        try wire.send(1, .enter(edge: .right, position: 100))
+        #expect(try wire.next() == .accept)
+        try wire.send(1, .button(.left, isDown: true, InputTotals(x: 5)))
+        #expect(eventually { recorder.actions.last == .button(.left, true) })
+        #expect(eventually { input.status.isControlling })
+        return wire
+    }
+    var isReleased: Bool { eventually { recorder.actions.last == .button(.left, false) } }
+}
+
+@Test
+func inputIsOnlyMentionedToAClientThatOffersIt() throws {
+    #expect(try Rig().capabilities["input"] as? Bool == true)
+    #expect(try Rig(offers: false).capabilities["input"] == nil)
+    let unsupported = try Rig(supports: false)
+    #expect(unsupported.capabilities["input"] as? Bool == false)
+    #expect(try unsupported.open()["code"] as? String == "STATE_CONFLICT")
+}
+
+@Test
+func aClientControlsThePointerOverItsOwnConnection() throws {
+    let rig = try Rig()
+    #expect(try rig.open()["state"] as? String == "open")
+    let wire = try rig.attach(token: rig.start())
+    try wire.send(1, .enter(edge: .right, position: 0))
+    #expect(try wire.next() == .accept)
+    // Several messages at once, then one in two pieces.
+    var burst = Data()
+    for step: Int32 in 1...50 {
+        burst += try wire.codec.encode(
+            InputMessage(control: 1, event: .move(InputTotals(x: step * 3, y: -step))))
+    }
+    try wire.tls.send(burst)
+    let last = try wire.codec.encode(
+        InputMessage(control: 1, event: .wheel(vertical: 120, horizontal: 0, InputTotals(x: 150, y: -50))))
+    try wire.tls.send(last.prefix(7))
+    Thread.sleep(forTimeInterval: 0.06)
+    try wire.tls.send(last.dropFirst(7))
+    #expect(eventually { rig.recorder.actions.last == .scroll(120) })
+    #expect(rig.recorder.actions == [.move(0, 0)]
+        + Array(repeating: .move(3, -1), count: 50) + [.scroll(120)])
+    try wire.send(1, .alive(microseconds: 77))
+    #expect(try wire.next() == .aliveReply(microseconds: 77))
+    try wire.send(1, .leave(.shortcut))
+    #expect(eventually { !rig.input.status.isControlling })
+    // The connection stays for the next time.
+    try wire.send(3, .enter(edge: .right, position: 0))
+    #expect(try wire.next() == .accept)
+}
+
+@Test
+func anInputTokenWorksOnceAndOnlyForItsStream() throws {
+    let rig = try Rig()
+    _ = try rig.open()
+    let old = try rig.start()
+    let token = try rig.start()
+    #expect(old != token)
+    #expect(try rig.attach(token: old).isClosed())
+    #expect(try rig.attach(token: String(repeating: "0", count: 64)).isClosed())
+    #expect(try rig.attach(token: token, stream: rig.streamID + 1).isClosed())
+    let wire = try rig.attach(token: token)
+    try wire.send(1, .enter(edge: .right, position: 0))
+    #expect(try wire.next() == .accept)
+    #expect(try rig.attach(token: token).isClosed())
+    try wire.send(1, .alive(microseconds: 1))
+    #expect(try wire.next() == .aliveReply(microseconds: 1))
+}
+
+@Test
+func controlNeedsTheOwnersPermission() throws {
+    let rig = try Rig(permitted: false)
+    _ = try rig.open()
+    let wire = try rig.attach(token: rig.start())
+    try wire.send(1, .enter(edge: .right, position: 0))
+    #expect(try wire.next() == .refuse(.permission))
+    #expect(rig.recorder.actions.isEmpty)
+    rig.input.setPermitted(true)
+    try wire.send(3, .enter(edge: .right, position: 0))
+    #expect(try wire.next() == .accept)
+    try wire.send(3, .button(.left, isDown: true, InputTotals()))
+    #expect(eventually { rig.recorder.actions.last == .button(.left, true) })
+    rig.input.setPermitted(false)
+    #expect(try wire.next() == .leave(.permission))
+    #expect(rig.isReleased)
+    try wire.send(5, .enter(edge: .right, position: 0))
+    #expect(try wire.next() == .refuse(.permission))
+}
+
+/// Each way a connection can end, with a button held.
+@Test(arguments: ["silence", "lost", "malformed", "stop", "close", "restart", "session", "quit"])
+func aHeldButtonIsReleasedWhenTheConnectionEnds(cause: String) throws {
+    let rig = try Rig()
+    var wire: Wire? = try rig.holdingLeft()
+    let began = ContinuousClock.now
+    switch cause {
+    case "silence": break
+    case "lost": wire = nil
+    case "malformed": try wire?.tls.send(Data(count: 32))
+    case "stop": _ = try rig.ask("stream.stop", #","stream_id":\#(rig.streamID)"#)
+    case "close": _ = try rig.ask("stream.close", #","stream_id":\#(rig.streamID)"#)
+    case "restart": _ = try rig.start()
+    case "session": _ = try rig.ask("session.close", #","reason":"done""#)
+    default:
+        rig.server.cancel()
+        // The app may exit as soon as this returns.
+        #expect(rig.recorder.actions.last == .button(.left, false))
+    }
+    #expect(rig.isReleased)
+    let took = ContinuousClock.now - began
+    if cause == "silence" {
+        #expect(took > .seconds(0.8) && took < .seconds(1.3))
+        try wire?.send(3, .enter(edge: .right, position: 0))
+        #expect(try wire?.next() == .accept)
+    } else {
+        #expect(took < .seconds(0.5))
+    }
+    #expect(eventually { cause == "silence" || !rig.input.status.isControlling })
+}

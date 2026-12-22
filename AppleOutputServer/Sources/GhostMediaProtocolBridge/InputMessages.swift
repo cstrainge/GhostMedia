@@ -210,3 +210,27 @@ public struct InputMessageCodec: Sendable {
         }
     }
 }
+
+/// The first message on an input connection.
+public struct InputAttach: Equatable, Sendable {
+    public let sessionID: Data
+    public let streamID: UInt32
+    /// A secret. Never log it.
+    public let token: Data
+}
+
+extension ProtocolCore {
+    public static let inputAttachLength = Int(GM_INPUT_ATTACH_BYTES)
+
+    public static func parseInputAttach(_ data: Data) throws -> InputAttach {
+        var raw = gm_input_attach()
+        raw.struct_size = MemoryLayout<gm_input_attach>.size
+        let status = [UInt8](data).withUnsafeBufferPointer {
+            gm_input_decode_attach(gm_bytes(data: $0.baseAddress, size: $0.count), &raw)
+        }
+        try requireOK(status, operation: "gm_input_decode_attach")
+        return InputAttach(
+            sessionID: withUnsafeBytes(of: raw.session_id) { Data($0) }, streamID: raw.stream_id,
+            token: withUnsafeBytes(of: raw.token) { Data($0) })
+    }
+}

@@ -9,7 +9,9 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -702,6 +704,149 @@ void test_tls13_over_runtime_tcp() {
     gm_runtime_tcp_socket_destroy(listener);
 }
 
+// Passes everything on one byte at a time, slowly once told to, so that TLS records arrive
+// in pieces.
+void relay_bytes(gm_runtime_tcp_socket *from, gm_runtime_tcp_socket *to, const std::atomic<bool> &slow,
+                 const std::atomic<bool> &done) {
+    std::array<uint8_t, 4096> buffer{};
+    size_t count = 0u;
+    while (!done) {
+        if (gm_runtime_tcp_receive(from, gm_mut_bytes{buffer.data(), buffer.size()}, &count) != GM_OK) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));  // The timeout, or closed.
+            continue;
+        }
+        for (size_t index = 0u; index < count; ++index) {
+            if (slow) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (gm_runtime_tcp_send_all(to, gm_bytes{&buffer[index], 1u}) != GM_OK) {
+                return;
+            }
+        }
+    }
+}
+
+void test_tls_brief_waits() {
+    using Clock = std::chrono::steady_clock;
+    using std::chrono::milliseconds;
+    constexpr uint32_t kSocketTimeout = 1000u;
+    gm_runtime_identity *client_identity = nullptr;
+    gm_runtime_identity *server_identity = nullptr;
+    check_status(gm_runtime_identity_generate(&client_identity), GM_OK, "brief wait client identity");
+    check_status(gm_runtime_identity_generate(&server_identity), GM_OK, "brief wait server identity");
+    std::array<uint8_t, GM_SPKI_DIGEST_BYTES> client_digest{};
+    std::array<uint8_t, GM_SPKI_DIGEST_BYTES> server_digest{};
+    gm_runtime_identity_spki_sha256(client_identity, gm_mut_bytes{client_digest.data(), client_digest.size()});
+    gm_runtime_identity_spki_sha256(server_identity, gm_mut_bytes{server_digest.data(), server_digest.size()});
+
+    // client <-> relay <-> server
+    const auto connect_pair = [&](gm_runtime_tcp_socket *&near, uint32_t near_timeout,
+                                  gm_runtime_tcp_socket *&far, uint32_t far_timeout) {
+        gm_runtime_tcp_socket *listener = nullptr;
+        uint16_t port = 0u;
+        check_status(gm_runtime_tcp_listen_ipv4(0u, kSocketTimeout, &listener), GM_OK, "brief wait listens");
+        gm_runtime_tcp_local_port(listener, &port);
+        check_status(gm_runtime_tcp_connect("127.0.0.1", port, near_timeout, &near), GM_OK, "brief wait connects");
+        check_status(gm_runtime_tcp_accept(listener, far_timeout, &far), GM_OK, "brief wait accepts");
+        gm_runtime_tcp_socket_destroy(listener);
+    };
+    gm_runtime_tcp_socket *client_socket = nullptr;
+    gm_runtime_tcp_socket *relay_client = nullptr;
+    gm_runtime_tcp_socket *relay_server = nullptr;
+    gm_runtime_tcp_socket *server_socket = nullptr;
+    connect_pair(client_socket, kSocketTimeout, relay_client, 100u);
+    connect_pair(relay_server, 100u, server_socket, kSocketTimeout);
+    std::atomic<bool> slow{false};
+    std::atomic<bool> done{false};
+    std::thread upward([&] { relay_bytes(relay_client, relay_server, slow, done); });
+    std::thread downward([&] { relay_bytes(relay_server, relay_client, slow, done); });
+
+    gm_runtime_tls_session *client = nullptr;
+    gm_runtime_tls_session *server = nullptr;
+    check_status(gm_runtime_tls_client_create(client_socket, client_identity,
+                                              gm_bytes{server_digest.data(), server_digest.size()}, &client),
+                 GM_OK, "brief wait client session");
+    check_status(gm_runtime_tls_server_create(server_socket, server_identity,
+                                              gm_bytes{client_digest.data(), client_digest.size()}, &server),
+                 GM_OK, "brief wait server session");
+    gm_status server_handshake = GM_INTERNAL;
+    std::thread handshake([&] { server_handshake = gm_runtime_tls_handshake(server); });
+    check_status(gm_runtime_tls_handshake(client), GM_OK, "brief wait client handshake");
+    handshake.join();
+    check_status(server_handshake, GM_OK, "brief wait server handshake");
+
+    std::array<uint8_t, 64> data{};
+    size_t count = 1u;
+    const auto receive = [&](uint32_t timeout, size_t size) {
+        const auto began = Clock::now();
+        check_status(gm_runtime_tls_receive_within(client, timeout, gm_mut_bytes{data.data(), size}, &count), GM_OK,
+                     "a brief wait succeeds");
+        return Clock::now() - began;
+    };
+    // Session tickets may still be on their way, and are not data.
+    const auto waited = receive(100u, data.size());
+    check(count == 0u && waited >= milliseconds(95) && waited < milliseconds(600), "a brief wait ends on time");
+    const auto polled = receive(0u, data.size());
+    check(count == 0u && polled < milliseconds(50), "a zero wait does not block");
+
+    // One record, collected in parts: the second part is already decrypted.
+    std::array<uint8_t, 64> message{};
+    for (size_t index = 0u; index < message.size(); ++index) {
+        message[index] = static_cast<uint8_t>(index + 1u);
+    }
+    check_status(gm_runtime_tls_send_all(server, gm_bytes{message.data(), message.size()}), GM_OK, "brief wait sends");
+    std::this_thread::sleep_for(milliseconds(200));
+    receive(0u, 10u);
+    check(count == 10u && data[0] == 1u && data[9] == 10u, "a zero wait finds what has arrived");
+    receive(0u, data.size());
+    check(count == 54u && data[0] == 11u && data[53] == 64u, "a zero wait finds what is already decrypted");
+
+    // A record that arrives in pieces is not lost when a wait ends in the middle of it.
+    slow = true;
+    check_status(gm_runtime_tls_send_all(server, gm_bytes{message.data(), message.size()}), GM_OK, "a slow send");
+    std::vector<uint8_t> collected;
+    int empty = 0;
+    for (const auto deadline = Clock::now() + milliseconds(3000);
+         collected.size() < message.size() && Clock::now() < deadline;) {
+        receive(5u, data.size());
+        empty += count == 0u;
+        collected.insert(collected.end(), data.begin(), data.begin() + static_cast<std::ptrdiff_t>(count));
+    }
+    check(empty >= 5 && collected.size() == message.size() &&
+              std::equal(collected.begin(), collected.end(), message.begin()),
+          "a record that arrives in pieces is kept");
+    slow = false;
+
+    // The socket is as it was: sending works, and an ordinary read waits its normal time.
+    receive(0u, data.size());
+    check_status(gm_runtime_tls_send_all(client, gm_bytes{message.data(), message.size()}), GM_OK,
+                 "sending works after a brief wait");
+    check_status(gm_runtime_tls_receive_exact(server, gm_mut_bytes{data.data(), data.size()}), GM_OK,
+                 "the peer receives it");
+    const auto began = Clock::now();
+    check(gm_runtime_tls_receive(client, gm_mut_bytes{data.data(), data.size()}, &count) != GM_OK &&
+              Clock::now() - began >= milliseconds(kSocketTimeout - 100u),
+          "an ordinary read still waits its normal time");
+
+    // A closed connection is an error, not an endless wait.
+    gm_runtime_tls_session_destroy(server);
+    gm_runtime_tcp_socket_destroy(server_socket);
+    done = true;
+    upward.join();
+    downward.join();
+    gm_runtime_tcp_socket_destroy(relay_server);
+    gm_runtime_tcp_socket_destroy(relay_client);
+    gm_status closed = GM_OK;
+    for (int attempt = 0; attempt < 20 && closed == GM_OK; ++attempt) {
+        closed = gm_runtime_tls_receive_within(client, 50u, gm_mut_bytes{data.data(), data.size()}, &count);
+    }
+    check(closed != GM_OK, "a closed connection is reported");
+    gm_runtime_tls_session_destroy(client);
+    gm_runtime_tcp_socket_destroy(client_socket);
+    gm_runtime_identity_destroy(client_identity);
+    gm_runtime_identity_destroy(server_identity);
+}
+
 void test_tls_handshake_reports_rejection() {
     std::unique_ptr<ghostmedia::runtime::Ed25519Identity> client_identity;
     std::unique_ptr<ghostmedia::runtime::Ed25519Identity> server_identity;
@@ -842,6 +987,7 @@ int main() {
     test_tcp_loopback();
     test_tcp_accept_timeout();
     test_tls13_over_runtime_tcp();
+    test_tls_brief_waits();
     test_tls_handshake_reports_rejection();
     test_udp_loopback_and_randomness();
 

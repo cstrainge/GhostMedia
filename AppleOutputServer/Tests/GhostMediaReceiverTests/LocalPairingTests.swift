@@ -1,6 +1,7 @@
 import Foundation
 import GhostMediaAppleCore
 import GhostMediaAppleSecurity
+import GhostMediaProtocolBridge
 import GhostMediaReceiver
 import Testing
 
@@ -36,4 +37,23 @@ func nothingIsAcceptedUntilAClientIsApproved() async throws {
 
     try await pairing.forget()
     #expect(try relaunched.receiverConfiguration() == nil)
+}
+
+@Test
+func controlIsAChoiceOfItsOwn() async throws {
+    let store = MemoryStore()
+    let clients = PairedClientStore(store: store)
+    let pairing = LocalPairing(store: store)
+    let client = try AppleOutputIdentity.ephemeral()
+    try await pairing.approve(peerID: client.peerID, label: "PC")
+    #expect(try !clients.isAllowed(.controlInput))
+    try clients.setAllowed(.provideCamera, true)
+    try await pairing.setControlAllowed(true)
+    #expect(try clients.isAllowed(.controlInput) && clients.isAllowed(.provideCamera))
+    #expect(try !clients.isAllowed(.provideMicrophone))
+    try clients.setAllowed(.provideCamera, false)
+    #expect(try clients.isAllowed(.controlInput))
+    // Pairing again starts from nothing.
+    try await pairing.approve(peerID: client.peerID, label: "PC")
+    #expect(try !clients.isAllowed(.controlInput))
 }

@@ -40,6 +40,20 @@ final class SecureConnection: @unchecked Sendable {
         try requireRuntime(gm_runtime_tcp_set_low_latency(socket.pointer, 65_536), "low latency")
     }
 
+    /// Bytes that already arrived, or nil if there are too few.
+    func take(count: Int) -> Data? {
+        guard received.count >= count else { return nil }
+        defer { received = Data(received.dropFirst(count)) }
+        return Data(received.prefix(count))
+    }
+
+    /// Reads what arrives, if anything does in time.
+    func receive(waitingUpTo milliseconds: UInt32) throws {
+        var bytes = [UInt8](repeating: 0, count: 4_096)
+        let count = try tls.receive(into: &bytes, waitingUpTo: milliseconds)
+        received.append(contentsOf: bytes.prefix(count))
+    }
+
     fileprivate func receive() throws {
         var bytes = [UInt8](repeating: 0, count: 4_096)
         let count = try tls.receive(into: &bytes)
@@ -49,11 +63,12 @@ final class SecureConnection: @unchecked Sendable {
 
 /// Accepts connections on its own threads, so that a second one from the paired client can
 /// arrive during a session. The first bytes say what a connection is for: a control session
-/// waits for its turn, and a video connection goes to `onVideo` at once.
+/// waits for its turn, and a video or input connection goes to its handler at once.
 final class ConnectionAcceptor: @unchecked Sendable {
     /// Starts a video connection. A control frame starts with a length below 2^24, so its
     /// first byte is zero.
     static let videoMagic = Data("GMV1".utf8)
+    static let inputMagic = Data("GMI1".utf8)
     /// Unauthenticated peers can hold no more than this many threads.
     private static let maximumHandshakes = 4
 
@@ -62,6 +77,7 @@ final class ConnectionAcceptor: @unchecked Sendable {
     private let clientSPKIDigest: Data
     private let timeoutMilliseconds: UInt32
     private let onVideo: @Sendable (SecureConnection) -> Void
+    private let onInput: @Sendable (SecureConnection) -> Void
     private let condition = NSCondition()
 
     // Guarded by condition.
@@ -70,17 +86,19 @@ final class ConnectionAcceptor: @unchecked Sendable {
     private var handshakes = 0
     private var waiting: SecureConnection?
 
-    /// `onVideo` runs on a private thread and may block it. By default such a connection
-    /// is closed.
+    /// `onVideo` and `onInput` run on a private thread and may block it. By default such a
+    /// connection is closed.
     init(
         listener: TCPSocket, identity: AppleOutputIdentity, clientSPKIDigest: Data,
-        timeoutMilliseconds: UInt32, onVideo: @escaping @Sendable (SecureConnection) -> Void = { _ in }
+        timeoutMilliseconds: UInt32, onVideo: @escaping @Sendable (SecureConnection) -> Void = { _ in },
+        onInput: @escaping @Sendable (SecureConnection) -> Void = { _ in }
     ) {
         self.listener = listener
         self.identity = identity
         self.clientSPKIDigest = clientSPKIDigest
         self.timeoutMilliseconds = timeoutMilliseconds
         self.onVideo = onVideo
+        self.onInput = onInput
     }
 
     /// Waits for a client that wants a control session. Returns nil at the deadline or once
@@ -154,14 +172,18 @@ final class ConnectionAcceptor: @unchecked Sendable {
     }
 
     private func finishHandshake(_ connection: SecureConnection?) {
-        let isVideo = connection?.received.starts(with: Self.videoMagic) ?? false
+        let start = connection?.received ?? Data()
+        let handler: (@Sendable (SecureConnection) -> Void)? =
+            if start.starts(with: Self.videoMagic) { onVideo }
+            else if start.starts(with: Self.inputMagic) { onInput }
+            else { nil }
         condition.withLock {
             handshakes -= 1
-            guard let connection, !isVideo, !isCancelled else { return }
+            guard let connection, handler == nil, !isCancelled else { return }
             waiting = connection  // The newest wins; an older one waiting is likely dead.
             condition.signal()
         }
-        if let connection, isVideo { onVideo(connection) }
+        if let connection { handler?(connection) }
     }
 
     /// Hands a socket to exactly one thread.

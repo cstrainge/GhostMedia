@@ -449,6 +449,19 @@ public final class AppleRuntimeTLSSession: @unchecked Sendable {
         return received
     }
 
+    /// The same, but returns 0 when nothing arrives in time.
+    public func receive(into output: inout [UInt8], waitingUpTo milliseconds: UInt32) throws -> Int {
+        var received = 0
+        let status = output.withUnsafeMutableBufferPointer {
+            gm_runtime_tls_receive_within(
+                pointer, milliseconds, gm_mut_bytes(data: $0.baseAddress, size: $0.count),
+                &received
+            )
+        }
+        try requireRuntimeOK(status, operation: "gm_runtime_tls_receive_within")
+        return received
+    }
+
     public func exporter(context: Data) throws -> Data {
         var output = Data(count: ProtocolCore.tlsExporterOutputLength)
         let status = context.withUnsafeBytes { contextBytes in

@@ -26,6 +26,8 @@ public protocol PairingService: Sendable {
     func setMicrophoneAllowed(_ isAllowed: Bool) async throws
     /// The same for the camera, which is a separate choice.
     func setCameraAllowed(_ isAllowed: Bool) async throws
+    /// Remembers whether the paired client may control this Mac. Refusing takes effect at once.
+    func setControlAllowed(_ isAllowed: Bool) async throws
 }
 
 public enum PairingInputError: Error, Equatable, Sendable {

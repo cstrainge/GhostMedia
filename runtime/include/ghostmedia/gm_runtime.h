@@ -63,6 +63,11 @@ gm_status gm_runtime_tls_handshake(gm_runtime_tls_session *session);
 gm_status gm_runtime_tls_send_all(gm_runtime_tls_session *session, gm_bytes plaintext);
 gm_status gm_runtime_tls_receive(gm_runtime_tls_session *session, gm_mut_bytes output,
                                  size_t *received);
+/* Waits no longer than timeout_ms; 0 only takes what has already arrived. When the time runs
+ * out it returns GM_OK with *received 0, and the session is still good: call it again. It may
+ * return fewer bytes than asked for. */
+gm_status gm_runtime_tls_receive_within(gm_runtime_tls_session *session, uint32_t timeout_ms,
+                                        gm_mut_bytes output, size_t *received);
 gm_status gm_runtime_tls_receive_exact(gm_runtime_tls_session *session, gm_mut_bytes output);
 gm_status gm_runtime_tls_export(gm_runtime_tls_session *session, gm_bytes context,
                                 gm_mut_bytes output);

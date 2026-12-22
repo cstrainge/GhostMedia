@@ -144,12 +144,11 @@ WaitResult wait_for_socket(
     }
 #endif
     while (true) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            return WaitResult::timeout;
-        }
-        const auto remaining =
-            std::chrono::duration_cast<std::chrono::microseconds>(deadline - now);
+        // Looks once even when no time is left, so a zero wait finds what has arrived.
+        const auto remaining = std::max(
+            std::chrono::microseconds(0),
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                deadline - std::chrono::steady_clock::now()));
         timeval timeout{};
         timeout.tv_sec = static_cast<long>(remaining.count() / 1000000);
         timeout.tv_usec = static_cast<long>(remaining.count() % 1000000);
@@ -246,6 +245,24 @@ gm_status tcp_socket_set_io_timeout(
         set_error("setsockopt", socket_error());
         return GM_INTERNAL;
     }
+    return GM_OK;
+}
+
+gm_status tcp_socket_wait_readable(
+    const gm_runtime_tcp_socket *socket,
+    std::chrono::steady_clock::time_point deadline,
+    bool &ready) {
+    ready = false;
+    if (socket == nullptr || socket->value == kInvalidSocket) {
+        return GM_BAD_ARGUMENT;
+    }
+    int error_code = 0;
+    const WaitResult result = wait_for_socket(socket->value, false, deadline, error_code);
+    if (result == WaitResult::error) {
+        set_error("select", error_code);
+        return GM_INTERNAL;
+    }
+    ready = result == WaitResult::ready;
     return GM_OK;
 }
 

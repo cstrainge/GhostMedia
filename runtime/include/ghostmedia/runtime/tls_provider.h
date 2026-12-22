@@ -5,6 +5,7 @@
 #include <ghostmedia/runtime/identity_provider.h>
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <vector>
 
@@ -35,11 +36,17 @@ public:
     gm_status handshake();
     gm_status send_all(gm_bytes plaintext);
     gm_status receive(gm_mut_bytes output, size_t &received);
+    gm_status receive_within(uint32_t timeout_ms, gm_mut_bytes output, size_t &received);
     gm_status receive_exact(gm_mut_bytes output);
     gm_status exporter(gm_bytes context,
                        std::array<uint8_t, GM_TLS_EXPORTER_OUTPUT_BYTES> &output);
 
 private:
+    // Without a deadline, waits for the socket's own timeout.
+    gm_status receive_until(
+        const std::chrono::steady_clock::time_point *deadline,
+        gm_mut_bytes output,
+        size_t &received);
     static gm_status create(
         bool server,
         gm_runtime_tcp_socket *connection,

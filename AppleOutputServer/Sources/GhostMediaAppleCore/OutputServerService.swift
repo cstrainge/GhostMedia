@@ -82,6 +82,23 @@ public struct CameraStatus: Equatable, Sendable {
     }
 }
 
+public struct ControlStatus: Equatable, Sendable {
+    /// The owner approved it for the paired client.
+    public let isAllowed: Bool
+    /// The client's mouse is moving this Mac's pointer now.
+    public let isControlling: Bool
+
+    public init(isAllowed: Bool, isControlling: Bool) {
+        self.isAllowed = isAllowed
+        self.isControlling = isControlling
+    }
+
+    public var statusText: String {
+        if !isAllowed { return "Control off" }
+        return isControlling ? "The client is controlling this Mac" : "Control ready"
+    }
+}
+
 public struct OutputServerSnapshot: Equatable, Sendable {
     public let state: OutputServerState
     public let isPaused: Bool
@@ -90,6 +107,8 @@ public struct OutputServerSnapshot: Equatable, Sendable {
     public let microphone: MicrophoneStatus?
     /// Nil if this service has no camera.
     public let camera: CameraStatus?
+    /// Nil if this service cannot be controlled.
+    public let control: ControlStatus?
     public let capturedAt: ContinuousClock.Instant
 
     public init(
@@ -98,6 +117,7 @@ public struct OutputServerSnapshot: Equatable, Sendable {
         health: OutputServerHealth? = nil,
         microphone: MicrophoneStatus? = nil,
         camera: CameraStatus? = nil,
+        control: ControlStatus? = nil,
         capturedAt: ContinuousClock.Instant = .now
     ) {
         self.state = state
@@ -105,6 +125,7 @@ public struct OutputServerSnapshot: Equatable, Sendable {
         self.health = health
         self.microphone = microphone
         self.camera = camera
+        self.control = control
         self.capturedAt = capturedAt
     }
 

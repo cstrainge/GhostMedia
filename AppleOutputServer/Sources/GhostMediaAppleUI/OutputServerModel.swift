@@ -70,6 +70,10 @@ public final class OutputServerModel {
         await reportingErrors { try await $0.setCameraAllowed(isAllowed) }
     }
 
+    func setControlAllowed(_ isAllowed: Bool) async {
+        await reportingErrors { try await $0.setControlAllowed(isAllowed) }
+    }
+
     func selectCamera(id: String) { service?.selectCamera(id: id) }
 
     private func restart() async {

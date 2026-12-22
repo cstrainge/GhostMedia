@@ -426,6 +426,20 @@ gm_status TlsSession::send_all(gm_bytes plaintext) {
 }
 
 gm_status TlsSession::receive(gm_mut_bytes output, size_t &received) {
+    return receive_until(nullptr, output, received);
+}
+
+gm_status TlsSession::receive_within(
+    uint32_t timeout_ms, gm_mut_bytes output, size_t &received) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    return receive_until(&deadline, output, received);
+}
+
+gm_status TlsSession::receive_until(
+    const std::chrono::steady_clock::time_point *deadline,
+    gm_mut_bytes output,
+    size_t &received) {
     received = 0u;
     if (!impl_ || !impl_->connection || impl_->socket == nullptr ||
         output.data == nullptr || output.size == 0u ||
@@ -454,6 +468,15 @@ gm_status TlsSession::receive(gm_mut_bytes output, size_t &received) {
             continue;
         }
         if (error == SSL_ERROR_WANT_READ) {
+            if (deadline != nullptr) {
+                // Part of a record stays in the read buffer for the next call.
+                bool ready = false;
+                const gm_status wait_status =
+                    detail::tcp_socket_wait_readable(impl_->socket, *deadline, ready);
+                if (wait_status != GM_OK || !ready) {
+                    return wait_status;
+                }
+            }
             const gm_status receive_status =
                 receive_encrypted_input(impl_->connection.get(), impl_->socket);
             if (receive_status != GM_OK) {

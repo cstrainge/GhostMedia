@@ -15,8 +15,6 @@ public protocol InputInjector: AnyObject {
 /// What the target has to know about this computer. It is asked again for every event, so
 /// each answer must be quick.
 public protocol InputTargetEnvironment: AnyObject {
-    /// The owner lets this peer control the computer.
-    var isControlAllowed: Bool { get }
     var isLocked: Bool { get }
     /// Nil while input cannot be injected, for example without Accessibility.
     var layout: ScreenLayout? { get }
@@ -98,16 +96,19 @@ public final class InputTarget {
 
     private let injector: InputInjector
     private let environment: InputTargetEnvironment
+    private let isControlAllowed: () -> Bool
     private let tuning: InputTargetTuning
     /// 1 when the peer is the client, whose control numbers are odd.
     private let peerParity: UInt32
     private var lastControl: UInt32 = 0
     private var control: Control?
 
+    /// `isControlAllowed` is the owner's permission for this peer, asked for every event.
     public init(
         injector: InputInjector, environment: InputTargetEnvironment, peerIsClient: Bool,
-        tuning: InputTargetTuning = .init()
+        tuning: InputTargetTuning = .init(), isControlAllowed: @escaping () -> Bool
     ) {
+        self.isControlAllowed = isControlAllowed
         self.injector = injector
         self.environment = environment
         self.tuning = tuning
@@ -160,7 +161,7 @@ public final class InputTarget {
             stop()
             return []
         }
-        if !environment.isControlAllowed { return end(.permission) }
+        if !isControlAllowed() { return end(.permission) }
         if environment.isLocked { return end(.locked) }
         guard let layout = environment.layout else { return end(.ending) }
         control?.position = layout.nearestPoint(to: current.position)
@@ -216,7 +217,7 @@ public final class InputTarget {
         func refuse(_ reason: InputRefusal) -> [InputMessage] {
             [InputMessage(control: number, event: .refuse(reason))]
         }
-        guard environment.isControlAllowed else { return refuse(.permission) }
+        guard isControlAllowed() else { return refuse(.permission) }
         guard !environment.isLocked else { return refuse(.locked) }
         guard let layout = environment.layout else { return refuse(.unavailable) }
         let arrival = layout.arrival(

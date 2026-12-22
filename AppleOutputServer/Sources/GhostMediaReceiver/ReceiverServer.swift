@@ -48,6 +48,7 @@ public final class ReceiverServer: @unchecked Sendable {
     private let sink: any PlayoutSink
     private let microphone: (any MicrophoneSource)?
     private let camera: LiveCamera?
+    private let input: LiveInput?
     private let onEvent: @Sendable (ReceiverEvent) -> Void
     private let listener: TCPSocket
     private let acceptor: ConnectionAcceptor
@@ -58,19 +59,20 @@ public final class ReceiverServer: @unchecked Sendable {
     private var lastMetrics = ReceiverMetrics()  // Guarded by lock.
     private var cancelled = false  // Guarded by lock.
 
-    /// Binds both sockets. A nil `microphone` or `camera` means that this host does
-    /// not support one.
+    /// Binds both sockets. A nil `microphone`, `camera` or `input` means that this
+    /// host does not support one.
     /// `onEvent` runs on the thread that calls `serveOne`.
     public convenience init(
         configuration: ReceiverConfiguration,
         sink: any PlayoutSink,
         microphone: (any MicrophoneSource)? = nil,
         camera: LiveCamera? = nil,
+        input: LiveInput? = nil,
         onEvent: @escaping @Sendable (ReceiverEvent) -> Void = { _ in }
     ) throws {
         try self.init(
             configuration: configuration, sink: sink, microphone: microphone, camera: camera,
-            onEvent: onEvent, onVideo: { [weak camera] in camera?.attach($0) }
+            input: input, onEvent: onEvent, onVideo: { [weak camera] in camera?.attach($0) }
         )
     }
 
@@ -79,6 +81,7 @@ public final class ReceiverServer: @unchecked Sendable {
         sink: any PlayoutSink,
         microphone: (any MicrophoneSource)?,
         camera: LiveCamera?,
+        input: LiveInput? = nil,
         onEvent: @escaping @Sendable (ReceiverEvent) -> Void,
         onVideo: @escaping @Sendable (SecureConnection) -> Void
     ) throws {
@@ -86,6 +89,7 @@ public final class ReceiverServer: @unchecked Sendable {
         self.sink = sink
         self.microphone = microphone
         self.camera = camera
+        self.input = input
         self.onEvent = onEvent
         _ = try ProtocolCore.version()
         listener = try TCPSocket.listen(
@@ -97,7 +101,8 @@ public final class ReceiverServer: @unchecked Sendable {
         acceptor = ConnectionAcceptor(
             listener: listener, identity: configuration.identity,
             clientSPKIDigest: configuration.clientSPKIDigest,
-            timeoutMilliseconds: Self.controlTimeoutMilliseconds, onVideo: onVideo
+            timeoutMilliseconds: Self.controlTimeoutMilliseconds, onVideo: onVideo,
+            onInput: { [weak input] in input?.attach($0) }
         )
     }
 
@@ -122,6 +127,7 @@ public final class ReceiverServer: @unchecked Sendable {
         acceptor.cancel()
         microphone?.stop()
         camera?.stop()
+        input?.stop()
     }
 
     /// Waits for one connection and blocks until it closes. Returns normally only if
@@ -144,7 +150,7 @@ public final class ReceiverServer: @unchecked Sendable {
         var control = try ControlSession(configuration: ControlSessionConfiguration(
             serverID: serverID, bootID: bootID, sessionID: sessionText,
             appleUDPPort: UInt32(udpPort), microphoneSupported: microphone != nil,
-            cameraSupported: camera != nil
+            cameraSupported: camera != nil, inputSupported: input != nil
         ))
         var decoder = ControlFrameDecoder()
         decoder.append(connection.received)
@@ -158,11 +164,13 @@ public final class ReceiverServer: @unchecked Sendable {
         var microphoneNotices: MicrophoneNotices?  // Nil until the client negotiates it.
         var cameraID: UInt32 = 0  // Zero while no stream is open.
         var isCameraStarted = false
+        var inputID: UInt32 = 0  // Zero while no stream is open.
         var cameraNotices: MicrophoneNotices?  // The same rules apply.
 
         defer {
             microphone?.stop()
             camera?.stop()
+            input?.stop()
             let ending = lock.withLock { worker }
             ending?.shutDown()
             lock.withLock {
@@ -241,6 +249,37 @@ public final class ReceiverServer: @unchecked Sendable {
                 continue
             } catch ProtocolCoreError.callFailed(_, status: "GM_UNAUTHORIZED") {
                 try sendError(tls, id: id, code: "FORBIDDEN")
+                continue
+            }
+
+            if action.isInput, let input {
+                let stream = Int(action.streamID)
+                switch action.kind {
+                case .streamOpenResult:
+                    inputID = action.streamID
+                    try sendResult(tls, id: id, ["stream_id": stream, "state": "open"])
+                case .streamStartResult:
+                    // Needs no permission: the client asks for that each time it takes control.
+                    let token = input.start(
+                        sessionID: Data(sessionID), streamID: action.streamID
+                    )
+                    try sendResult(tls, id: id, [
+                        "state": "started",
+                        "attach_token": token.map { String(format: "%02x", $0) }.joined(),
+                    ])
+                case .streamStopResult, .streamCloseResult:
+                    let isClose = action.kind == .streamCloseResult
+                    // A repeated close can arrive after a new stream has opened.
+                    if action.streamID == inputID {
+                        input.stop()
+                        if isClose { inputID = 0 }
+                    }
+                    try sendResult(tls, id: id, [
+                        "stream_id": stream, "state": isClose ? "closed" : "stopped",
+                    ])
+                default:
+                    throw ReceiverError.unexpectedRequest(message.type)
+                }
                 continue
             }
 
@@ -383,15 +422,17 @@ public final class ReceiverServer: @unchecked Sendable {
                 onEvent(.identified(
                     clientName: configuration.clientLabel ?? message.clientName ?? ""
                 ))
+                var capabilities: [String: Any] = [
+                    "audio_send": false, "audio_receive": true,
+                    "microphone": action.microphoneCapability,
+                    "camera": action.cameraCapability,
+                    "audio_profiles": [Self.pcmProfile],
+                ]
+                if let isSupported = action.inputCapability { capabilities["input"] = isSupported }
                 try sendResult(tls, id: id, [
                     "version": 1, "role": "apple-output-server", "server_id": serverID,
                     "session_id": sessionText, "boot_id": bootID, "udp_port": Int(udpPort),
-                    "capabilities": [
-                        "audio_send": false, "audio_receive": true,
-                        "microphone": action.microphoneCapability,
-                        "camera": action.cameraCapability,
-                        "audio_profiles": [Self.pcmProfile],
-                    ],
+                    "capabilities": capabilities,
                     "limits": [
                         "max_audio_subscribers": 1,
                         "playout_target_ms_min": 15, "playout_target_ms_max": 120,

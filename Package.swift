@@ -92,7 +92,8 @@ let package = Package(
             name: "GhostMediaReceiver",
             dependencies: [
                 "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
-                "GhostMediaProtocolBridge", "GhostMediaRuntime", "GhostMediaVideo",
+                "GhostMediaInput", "GhostMediaProtocolBridge", "GhostMediaRuntime",
+                "GhostMediaVideo",
             ],
             path: "AppleOutputServer/Sources/GhostMediaReceiver"
         ),
@@ -155,8 +156,8 @@ let package = Package(
             name: "GhostMediaReceiverTests",
             dependencies: [
                 "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
-                "GhostMediaProtocolBridge", "GhostMediaReceiver", "GhostMediaRuntime",
-                "GhostMediaVideo",
+                "GhostMediaInput", "GhostMediaProtocolBridge", "GhostMediaReceiver",
+                "GhostMediaRuntime", "GhostMediaVideo",
             ],
             path: "AppleOutputServer/Tests/GhostMediaReceiverTests"
         ),

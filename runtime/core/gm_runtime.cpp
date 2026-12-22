@@ -362,6 +362,16 @@ gm_status gm_runtime_tls_receive(gm_runtime_tls_session *session,
     return session->value->receive(output, *received);
 }
 
+gm_status gm_runtime_tls_receive_within(gm_runtime_tls_session *session,
+                                        uint32_t timeout_ms,
+                                        gm_mut_bytes output,
+                                        size_t *received) {
+    if (session == nullptr || !session->value || received == nullptr) {
+        return GM_BAD_ARGUMENT;
+    }
+    return session->value->receive_within(timeout_ms, output, *received);
+}
+
 gm_status gm_runtime_tls_receive_exact(gm_runtime_tls_session *session,
                                        gm_mut_bytes output) {
     return session != nullptr && session->value

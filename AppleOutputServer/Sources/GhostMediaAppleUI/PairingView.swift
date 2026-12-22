@@ -20,6 +20,7 @@ struct PairingView: View {
                     idBlock("Paired with \(name)", peerID, canCopy: false)
                     if let microphone = model.snapshot.microphone { microphoneControls(microphone) }
                     if let camera = model.snapshot.camera { cameraControls(camera) }
+                    if let control = model.snapshot.control { controlControls(control) }
                     Button("Forget This Client…", role: .destructive) { isConfirmingForget = true }
                 } else {
                     entry
@@ -90,6 +91,22 @@ struct PairingView: View {
         }
     }
 
+    private func controlControls(_ control: ControlStatus) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Let this client control this Mac with its mouse", isOn: Binding(
+                get: { control.isAllowed },
+                set: { isAllowed in Task { await model.setControlAllowed(isAllowed) } }
+            ))
+            Text("Anyone using the client can then do almost anything on this Mac. Use this Mac's "
+                + "own mouse or keyboard to take control back.")
+                .font(.callout).foregroundStyle(.secondary)
+            if control.isAllowed {
+                Label(control.statusText, systemImage: "cursorarrow")
+                    .foregroundStyle(control.isControlling ? .red : .secondary)
+            }
+        }
+    }
+
     private var entry: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Pair with a client").font(.headline)
@@ -107,7 +124,8 @@ struct PairingView: View {
             Text("Does this match the ID on the client?").font(.title2.bold())
             Text(groupedPeerID(peerID)).font(.title3.monospaced()).textSelection(.enabled)
             Text("Compare every character. \(label) will be able to connect and play its "
-                + "sound on this Mac. It gets no access to your microphone or camera.")
+                + "sound on this Mac. It gets no access to your microphone or camera, and can't control "
+                + "this Mac.")
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { candidate = nil }

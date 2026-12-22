@@ -7,18 +7,13 @@ import GhostMediaVideo
 /// connections to the stream that was started, and keeps the camera open only while one is
 /// attached. Safe to call from any thread.
 public final class LiveCamera: @unchecked Sendable {
-    static let tokenLifetime = Duration.seconds(5)
-
     /// The first encoder in a process makes macOS look up every camera, which was seen to take
     /// 0.6 s. Doing it early keeps that out of the client's wait for a picture.
     static let warmUp: Void = { _ = try? VideoEncoder(profile: .hd720) { _ in } }()
 
     private struct Stream {
-        let sessionID: Data
-        let id: UInt32
+        var ticket: StreamTicket
         let profile: VideoProfile
-        var token: Data?  // Nil once used. Never log it.
-        let expiry: ContinuousClock.Instant
     }
 
     private let capture: any CameraCapture
@@ -89,19 +84,16 @@ public final class LiveCamera: @unchecked Sendable {
     func start(sessionID: Data, streamID: UInt32, profile: VideoProfile) throws -> Data {
         guard isPermitted else { throw CameraCaptureError.notPermitted }
         guard capture.isAvailable else { throw CameraCaptureError.unavailable }
-        let token = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
+        let ticket = StreamTicket(sessionID: sessionID, streamID: streamID)
         let replaced = try lock.withLock { () -> VideoSender? in
             guard permitted else { throw CameraCaptureError.notPermitted }
-            stream = Stream(
-                sessionID: sessionID, id: streamID, profile: profile, token: token,
-                expiry: .now + Self.tokenLifetime
-            )
+            stream = Stream(ticket: ticket, profile: profile)
             defer { sender = nil }
             return sender
         }
         replaced?.cancel()
         closeIfIdle()
-        return token
+        return ticket.token
     }
 
     /// Serves one video connection until it ends. A wrong attach returns at once. Dropping
@@ -115,8 +107,10 @@ public final class LiveCamera: @unchecked Sendable {
         else { return }
         // The stream may have stopped or started again meanwhile.
         let isCurrent = lock.withLock { () -> Bool in
-            guard let stream, stream.id == attach.streamID, stream.sessionID == attach.sessionID,
-                  stream.token == nil, sender == nil, permitted else { return false }
+            guard let stream, stream.ticket.isUsed, sender == nil, permitted,
+                  stream.ticket.matches(
+                      sessionID: attach.sessionID, streamID: attach.streamID
+                  ) else { return false }
             sender = created
             return true
         }
@@ -135,17 +129,11 @@ public final class LiveCamera: @unchecked Sendable {
 
     private func consume(_ attach: VideoAttach) -> VideoProfile? {
         lock.withLock {
-            guard let current = stream, let token = current.token, current.expiry > .now,
-                  current.id == attach.streamID, current.sessionID == attach.sessionID,
-                  Self.isEqual(token, attach.token) else { return nil }
-            stream?.token = nil
-            return current.profile
+            guard stream?.ticket.use(
+                sessionID: attach.sessionID, streamID: attach.streamID, token: attach.token
+            ) ?? false else { return nil }
+            return stream?.profile
         }
-    }
-
-    /// Takes the same time wherever the values differ.
-    private static func isEqual(_ a: Data, _ b: Data) -> Bool {
-        a.count == b.count && zip(a, b).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     private func open(for current: VideoSender) {

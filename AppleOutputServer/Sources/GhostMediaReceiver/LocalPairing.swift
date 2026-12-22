@@ -10,15 +10,17 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     private let clients: PairedClientStore
     private let microphone: LiveMicrophone?
     private let camera: LiveCamera?
+    private let input: LiveInput?
     private let lock = NSLock()
     private var cachedIdentity: AppleOutputIdentity?  // Guarded by lock.
 
     public init(
         store: any SecureValueStore = KeychainSecureStore(), microphone: LiveMicrophone? = nil,
-        camera: LiveCamera? = nil
+        camera: LiveCamera? = nil, input: LiveInput? = nil
     ) {
         self.microphone = microphone
         self.camera = camera
+        self.input = input
         identities = AppleIdentityManager(store: store)
         clients = PairedClientStore(store: store)
     }
@@ -29,6 +31,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     ) throws -> ReceiverConfiguration? {
         microphone?.setPermitted(try clients.isAllowed(.provideMicrophone))
         camera?.setPermitted(try clients.isAllowed(.provideCamera))
+        input?.setPermitted(try clients.isAllowed(.controlInput))
         guard let client = try clients.current() else { return nil }
         return try ReceiverConfiguration(
             identity: identity(), clientSPKIDigest: client.spkiDigest,
@@ -49,8 +52,9 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     }
 
     public func approve(peerID: String, label: String) async throws {
-        microphone?.setPermitted(false)  // Pairing never grants either one.
+        microphone?.setPermitted(false)  // Pairing never grants any of these.
         camera?.setPermitted(false)
+        input?.setPermitted(false)
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
             spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows client" : name
@@ -60,6 +64,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     public func forget() async throws {
         microphone?.setPermitted(false)
         camera?.setPermitted(false)
+        input?.setPermitted(false)
         try clients.forget()
     }
 
@@ -85,6 +90,12 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         }
         try clients.setAllowed(.provideCamera, true)
         camera?.setPermitted(true)
+    }
+
+    public func setControlAllowed(_ isAllowed: Bool) async throws {
+        if !isAllowed { input?.setPermitted(false) }
+        try clients.setAllowed(.controlInput, isAllowed)
+        if isAllowed { input?.setPermitted(true) }
     }
 
     private func digest(from text: String) throws -> Data {
