@@ -526,8 +526,12 @@ and `04-media-protocol.md` section 6.
 - [x] Audio lost at a microphone start is the Mac's own doing: reopening the speakers takes
   about 0.65 s, and 89 packets arrived too early to buffer. None were missing. The user
   accepts this dip for now.
-- [ ] Sound against picture. 14 claps put the voice 111 ms after the picture (standard
-  deviation 13 ms, no drift within a minute). Windows now delays the picture by 110 ms;
-  check it with claps. A change to the microphone's delay changes this too.
+- [x] Sound against picture, as one program on the PC receives them. 14 claps put the voice
+  111 ms after the picture (standard deviation 13 ms). With Windows delaying the picture by
+  110 ms, 8 claps averaged 5 ms, within the method's error. No drift within a minute. A
+  change to the microphone's delay changes this too.
+- [ ] Sound against picture as the other side of a call receives them.
+- [ ] Two slow microphone starts, both seen once: 4.4 s, mostly macOS restarting its audio
+  component service, and 3.4 s on the PC before it asked the Mac, unexplained.
 - [ ] The camera's total delay, and switching between two cameras.
 - [ ] Unplugging, sleep and Wi-Fi loss while the camera is live.
