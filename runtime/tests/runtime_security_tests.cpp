@@ -704,8 +704,8 @@ void test_tls13_over_runtime_tcp() {
     gm_runtime_tcp_socket_destroy(listener);
 }
 
-// Passes everything on one byte at a time, slowly once told to, so that TLS records arrive
-// in pieces.
+// Passes everything on, and once told to be slow one byte at a time, so that TLS records
+// arrive in pieces. The handshake allows only 256 reads, too few for single bytes.
 void relay_bytes(gm_runtime_tcp_socket *from, gm_runtime_tcp_socket *to, const std::atomic<bool> &slow,
                  const std::atomic<bool> &done) {
     std::array<uint8_t, 4096> buffer{};
@@ -715,11 +715,12 @@ void relay_bytes(gm_runtime_tcp_socket *from, gm_runtime_tcp_socket *to, const s
             std::this_thread::sleep_for(std::chrono::milliseconds(1));  // The timeout, or closed.
             continue;
         }
-        for (size_t index = 0u; index < count; ++index) {
-            if (slow) {
+        const size_t step = slow ? 1u : count;
+        for (size_t index = 0u; index < count; index += step) {
+            if (step == 1u) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
-            if (gm_runtime_tcp_send_all(to, gm_bytes{&buffer[index], 1u}) != GM_OK) {
+            if (gm_runtime_tcp_send_all(to, gm_bytes{&buffer[index], step}) != GM_OK) {
                 return;
             }
         }
