@@ -255,8 +255,8 @@ Goal: replace the discard sink with reliable audible playback.
 
 ### Shared core
 
-- [ ] Decoded PCM queue/pull API with no Core Audio types.
-- [ ] Jitter metrics.
+- [x] Decoded PCM queue/pull API with no Core Audio types.
+- [x] Jitter metrics.
 - [ ] Output-underflow reporting.
 - [ ] Output-running state reporting.
 - [ ] Route-change discontinuity interface.

@@ -66,6 +66,10 @@
 #define GM_TLS_VERSION_1_3 0x0304u
 #define GM_IDENTITY_LEAF_DER_MAX_BYTES 8192u
 #define GM_CRYPTO_KEY_BYTES 32u
+#define GM_RECEIVER_PRIME_WAIT_MS 500u
+#define GM_JITTER_MAX_PACKETS 60u
+#define GM_JITTER_BLOCK_SAMPLES 480u
+#define GM_JITTER_STORAGE_SAMPLES (GM_JITTER_MAX_PACKETS * GM_JITTER_BLOCK_SAMPLES)
 
 #ifdef __cplusplus
 extern "C" {
@@ -447,6 +451,85 @@ typedef struct gm_tls_peer_policy_observation {
     uint8_t reserved[6];
 } gm_tls_peer_policy_observation;
 
+typedef enum gm_jitter_state {
+    GM_JITTER_STATE_IDLE = 0,
+    GM_JITTER_STATE_PRIMING = 1,
+    GM_JITTER_STATE_PLAYING = 2
+} gm_jitter_state;
+
+typedef enum gm_jitter_insert_result {
+    GM_JITTER_INSERT_NONE = 0,
+    GM_JITTER_INSERT_ACCEPTED = 1,
+    GM_JITTER_INSERT_DUPLICATE = 2,
+    GM_JITTER_INSERT_LATE = 3,
+    GM_JITTER_INSERT_EARLY = 4,
+    /* Accepted as the first packet after a gap over 120 ms; older audio was flushed. */
+    GM_JITTER_INSERT_DISCONTINUITY = 5
+} gm_jitter_insert_result;
+
+typedef enum gm_jitter_pull_kind {
+    /* Idle or still priming; no samples were written. */
+    GM_JITTER_PULL_NONE = 0,
+    GM_JITTER_PULL_AUDIO = 1,
+    GM_JITTER_PULL_CONCEALED = 2,
+    /* 120 ms was concealed in a row. Priming restarted; no samples were written. */
+    GM_JITTER_PULL_REPRIMING = 3,
+    /* The target was not reached in 500 ms. Priming restarted; no samples were
+     * written. Report output loss. */
+    GM_JITTER_PULL_PRIME_TIMEOUT = 4
+} gm_jitter_pull_kind;
+
+typedef struct gm_jitter_metrics {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t state;
+    uint32_t target_frames;
+    uint32_t buffered_frames;
+    uint64_t accepted_packets;
+    uint64_t duplicate_packets;
+    uint64_t late_packets;
+    uint64_t early_packets;
+    uint64_t played_packets;
+    uint64_t concealed_packets;
+    uint64_t reprimes;
+    uint64_t prime_timeouts;
+} gm_jitter_metrics;
+
+typedef struct gm_jitter_pull_info {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t kind;
+    uint32_t frames;
+    uint32_t reserved;
+    uint64_t media_timestamp;
+} gm_jitter_pull_info;
+
+/* PCM playout buffer ordered by sender timestamp. The caller owns this state and
+ * its sample storage, and must serialize calls. No call allocates or blocks.
+ * Treat the fields as private. */
+typedef struct gm_jitter_buffer {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t state;
+    uint32_t frames_per_packet;
+    uint32_t capacity_packets;
+    uint32_t target_frames;
+    uint32_t lookbehind_frames;
+    uint32_t lookahead_frames;
+    uint32_t head;
+    uint32_t concealed_run_frames;
+    uint8_t has_timeline;
+    uint8_t last_block_valid;
+    uint8_t reserved[2];
+    uint64_t expected_timestamp;
+    uint64_t end_timestamp;
+    uint64_t prime_started_ns;
+    int16_t *samples;
+    gm_jitter_metrics stats;
+    uint8_t occupied[GM_JITTER_MAX_PACKETS];
+    int16_t last_block[GM_JITTER_BLOCK_SAMPLES];
+} gm_jitter_buffer;
+
 GM_API const char *gm_status_string(gm_status status);
 GM_API gm_status gm_get_version(gm_core_version *out_version);
 GM_API gm_status gm_control_validate_json_text(gm_bytes json_text);
@@ -475,6 +558,18 @@ GM_API gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_conte
 GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys);
 GM_API gm_status gm_media_build_aad(const gm_media_header *header, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_validate_aead_inputs(gm_bytes key, gm_bytes nonce, gm_bytes aad, gm_bytes payload, gm_bytes tag);
+/* samples holds at least GM_JITTER_STORAGE_SAMPLES values and must outlive buffer. */
+GM_API gm_status gm_jitter_buffer_init(gm_jitter_buffer *buffer, const gm_audio_profile *profile, uint32_t playout_target_ms, int16_t *samples, size_t sample_count);
+/* Discards buffered audio and primes. Call for stream.start and local route changes. */
+GM_API gm_status gm_jitter_buffer_start(gm_jitter_buffer *buffer, uint64_t now_ns);
+GM_API gm_status gm_jitter_buffer_stop(gm_jitter_buffer *buffer);
+/* payload is one authenticated PCM packet. GM_BAD_MESSAGE means a wrong length or a
+ * timestamp that is not aligned to the stream. */
+GM_API gm_status gm_jitter_buffer_insert(gm_jitter_buffer *buffer, uint64_t media_timestamp, gm_bytes payload, uint64_t now_ns, uint32_t *out_result);
+/* Produces the next packet interval as interleaved native-endian samples. Once
+ * playing, a missing packet is concealed and the timeline advances. */
+GM_API gm_status gm_jitter_buffer_pull(gm_jitter_buffer *buffer, uint64_t now_ns, int16_t *output, size_t sample_count, gm_jitter_pull_info *out_info);
+GM_API gm_status gm_jitter_buffer_get_metrics(const gm_jitter_buffer *buffer, gm_jitter_metrics *out_metrics);
 
 #ifdef __cplusplus
 }
