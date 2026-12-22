@@ -2,6 +2,7 @@
 import Foundation
 import GhostMediaAppleCore
 import GhostMediaAudio
+import os
 
 /// Runs a `ReceiverServer` for as long as the app is open, one client after another.
 /// The output device is open only during a session, so an idle app lets the Mac sleep.
@@ -30,6 +31,16 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         output = try AppleAudioOutput()
         sink = PausableSink(output)
         microphone?.observe { [weak self] in self?.publish() }
+        let log = Logger(subsystem: "com.ghostmedia.output-server", category: "audio")
+        microphone?.observeClosing { [output] isClosing in
+            output.setQuiet(isClosing)
+            let totals = output.statistics
+            log.notice("""
+                microphone \(isClosing ? "closing" : "closed", privacy: .public); totals: \
+                \(totals.deviceRestarts) speaker restarts, \(totals.underflowEvents) underflows, \
+                \(totals.overflowFrames) dropped frames
+                """)
+        }
     }
 
     public func start() async {

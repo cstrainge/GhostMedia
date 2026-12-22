@@ -6,6 +6,8 @@ public struct AudioOutputStatistics: Equatable, Sendable {
     public let underflowEvents: UInt64
     public let underflowFrames: UInt64
     public let overflowFrames: UInt64
+    /// Times the device's clock jumped, as when macOS restarts it.
+    public let deviceRestarts: UInt64
 }
 
 /// Owns the preallocated ring read by the real-time callback. Producer-side calls
@@ -32,12 +34,14 @@ final class PCMRing: @unchecked Sendable {
             renderedFrames: raw.rendered_frames,
             underflowEvents: raw.underflow_events,
             underflowFrames: raw.underflow_frames,
-            overflowFrames: raw.overflow_frames
+            overflowFrames: raw.overflow_frames,
+            deviceRestarts: raw.device_restarts
         )
     }
 
     func setLimit(_ frames: UInt32) -> Bool { gm_audio_ring_set_limit(handle, frames) }
     func setActive(_ active: Bool) { gm_audio_ring_set_active(handle, active) }
+    func setQuiet(_ quiet: Bool) { gm_audio_ring_set_quiet(handle, quiet) }
     func flush() { gm_audio_ring_flush(handle) }
 
     /// `samples` is interleaved stereo; its count must be even.

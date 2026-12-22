@@ -55,6 +55,24 @@ func withdrawingPermissionStopsAudioAtOnceAndClosesTheDevice() throws {
 }
 
 @Test
+func theOutputIsQuietWhileTheDeviceCloses() throws {
+    final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String] = []
+        func add(_ value: String) { lock.withLock { values.append(value) } }
+        var all: [String] { lock.withLock { values } }
+    }
+    let capture = FakeCapture(), log = Log()
+    let microphone = LiveMicrophone(capture: capture)
+    microphone.observeClosing { log.add("\($0 ? "quiet" : "audible"), open: \(capture.isOpen)") }
+    microphone.setPermitted(true)
+    _ = try microphone.start { _ in }
+    microphone.stop()
+    for _ in 0..<200 where log.all.count < 2 { Thread.sleep(forTimeInterval: 0.005) }
+    #expect(log.all == ["quiet, open: true", "audible, open: false"])
+}
+
+@Test
 func eachRecordingStartsLaterThanEverythingSent() throws {
     let capture = FakeCapture(), sent = Sent()
     let microphone = LiveMicrophone(capture: capture)

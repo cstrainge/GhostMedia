@@ -9,6 +9,10 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
     private let capture: any MicrophoneCapture
     private let queue = DispatchQueue(label: "GhostMedia.LiveMicrophone", qos: .userInitiated)
     private let lock = NSLock()
+    /// Time for the output to fade before the device closes, and for macOS to settle after.
+    private static let fadeSeconds = 0.03
+    private static let settleSeconds = 0.15
+    private var closings = 0  // Confined to queue.
 
     // Guarded by lock.
     private var permitted = false
@@ -17,6 +21,7 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
     private var firstTimestamp: UInt64?  // Nil while not running.
     private var packetizer = MicrophonePacketizer(firstTimestamp: 0)
     private var onChange: @Sendable () -> Void = {}
+    private var onClosing: @Sendable (Bool) -> Void = { _ in }
 
     public init(capture: any MicrophoneCapture = AppleMicrophoneCapture()) { self.capture = capture }
 
@@ -30,6 +35,12 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
 
     /// `body` runs on whichever thread made the change.
     public func observe(_ body: @escaping @Sendable () -> Void) { lock.withLock { onChange = body } }
+
+    /// `body(true)` runs shortly before the device closes, and `body(false)` once macOS has
+    /// settled. Closing it makes macOS restart this Mac's speakers several times.
+    public func observeClosing(_ body: @escaping @Sendable (Bool) -> Void) {
+        lock.withLock { onClosing = body }
+    }
 
     public func setPermitted(_ isPermitted: Bool) {
         lock.withLock { permitted = isPermitted }
@@ -76,9 +87,21 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
         endSession(nil)
         queue.async { [self] in
             // A new session may have begun; it opened the device after this point.
-            if !isRunning { capture.stop() }
+            if !isRunning { close() }
         }
         notify()
+    }
+
+    private func close() {
+        let onClosing = lock.withLock { self.onClosing }
+        closings += 1
+        let closing = closings
+        onClosing(true)
+        Thread.sleep(forTimeInterval: Self.fadeSeconds)
+        capture.stop()
+        queue.asyncAfter(deadline: .now() + Self.settleSeconds) { [self] in
+            if closings == closing { onClosing(false) }
+        }
     }
 
     private func endSession(_ expected: UInt64?) {

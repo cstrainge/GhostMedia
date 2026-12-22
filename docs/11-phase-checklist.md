@@ -479,7 +479,13 @@ permission. This was started at the owner's request before the Phase 6 exit chec
 - [x] The microphone closes when the recording stops on Windows.
 - [x] Mute and unmute during a recording, three times over two recordings. The PC received
   no microphone packets while muted, and the same stream carried on afterwards.
-- [ ] Permission withdrawn during a recording.
+- [x] Permission withdrawn during a recording. The Mac closed the microphone within about
+  10 ms, and the PC received `event.stream.stopped` and no more audio.
+- [ ] Permission restored during a recording brings the microphone back. Today it returns
+  only at the next recording.
+- [ ] Speakers stay free of static when a recording stops. The owner heard some once. The
+  likely cause is macOS restarting its audio devices as the microphone closes; the output
+  now fades around that, which still needs a listening check.
 - [x] Echo removal with music playing, at speaker volume 54 on the Mac's built-in speakers.
   The owner heard no music in a 14 s recording. The PC-side peak was about -54 dBFS for 3 s
   with music and apparently no speech, against -13 to -5 dBFS with speech.

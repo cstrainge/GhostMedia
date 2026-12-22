@@ -10,6 +10,8 @@ namespace {
 
 constexpr uint32_t kChannels = 2;
 constexpr uint32_t kMaxLimitFrames = 1u << 20;
+constexpr float kGainStep = 1.0f / 480.0f;
+constexpr uint32_t kRestartHoldFrames = 1440;
 
 using Frame = std::atomic<uint64_t>;
 static_assert(sizeof(uint64_t) == kChannels * sizeof(float));
@@ -38,6 +40,14 @@ struct gm_audio_ring {
     std::atomic<uint64_t> underflow_events{0};
     std::atomic<uint64_t> underflow_frames{0};
     std::atomic<uint64_t> overflow_frames{0};
+    std::atomic<uint64_t> device_restarts{0};
+    std::atomic<bool> quiet{false};
+
+    // Used only by the render callback.
+    float gain = 1.0f;
+    uint32_t hold_frames = 0;
+    bool has_sample_time = false;
+    double next_sample_time = 0.0;
 };
 
 gm_audio_ring *gm_audio_ring_create(uint32_t max_limit_frames) {
@@ -86,6 +96,10 @@ void gm_audio_ring_flush(gm_audio_ring *ring) {
     ring->flushed_to.store(ring->written.load(std::memory_order_relaxed), std::memory_order_release);
 }
 
+void gm_audio_ring_set_quiet(gm_audio_ring *ring, bool quiet) {
+    ring->quiet.store(quiet, std::memory_order_relaxed);
+}
+
 uint32_t gm_audio_ring_buffered_frames(const gm_audio_ring *ring) {
     const uint64_t start = std::max(ring->read.load(std::memory_order_acquire),
                                     ring->flushed_to.load(std::memory_order_acquire));
@@ -100,6 +114,7 @@ void gm_audio_ring_get_stats(const gm_audio_ring *ring, gm_audio_ring_stats *out
     out_stats->underflow_events = ring->underflow_events.load(std::memory_order_relaxed);
     out_stats->underflow_frames = ring->underflow_frames.load(std::memory_order_relaxed);
     out_stats->overflow_frames = ring->overflow_frames.load(std::memory_order_relaxed);
+    out_stats->device_restarts = ring->device_restarts.load(std::memory_order_relaxed);
 }
 
 uint32_t gm_audio_ring_read(gm_audio_ring *ring, float *interleaved, uint32_t frame_count) {
@@ -150,16 +165,43 @@ uint32_t gm_audio_ring_read(gm_audio_ring *ring, float *interleaved, uint32_t fr
     return count - lapped;
 }
 
+static void apply_gain(gm_audio_ring *ring, float *interleaved, uint32_t frame_count) {
+    const bool quiet = ring->quiet.load(std::memory_order_relaxed);
+    if (!quiet && ring->hold_frames == 0 && ring->gain == 1.0f) return;
+    for (uint32_t i = 0; i < frame_count; ++i) {
+        const bool holding = ring->hold_frames > 0;
+        if (holding) --ring->hold_frames;
+        ring->gain = quiet || holding ? std::max(ring->gain - kGainStep, 0.0f)
+                                      : std::min(ring->gain + kGainStep, 1.0f);
+        interleaved[size_t{i} * kChannels] *= ring->gain;
+        interleaved[size_t{i} * kChannels + 1] *= ring->gain;
+    }
+}
+
+static void check_sample_time(gm_audio_ring *ring, const AudioTimeStamp *time, uint32_t frames) {
+    if ((time->mFlags & kAudioTimeStampSampleTimeValid) == 0) return;
+    const double difference = time->mSampleTime - ring->next_sample_time;
+    if (ring->has_sample_time && (difference > 1.0 || difference < -1.0)) {
+        ring->device_restarts.fetch_add(1, std::memory_order_relaxed);
+        ring->gain = 0.0f;  // The sound was already cut off.
+        ring->hold_frames = kRestartHoldFrames;
+    }
+    ring->has_sample_time = true;
+    ring->next_sample_time = time->mSampleTime + frames;
+}
+
 OSStatus gm_audio_ring_render(void *ref_con, AudioUnitRenderActionFlags *flags,
-                              const AudioTimeStamp *, UInt32, UInt32 frame_count,
+                              const AudioTimeStamp *timestamp, UInt32, UInt32 frame_count,
                               AudioBufferList *data) {
     if (data == nullptr || data->mNumberBuffers != 1 || data->mBuffers[0].mData == nullptr ||
         data->mBuffers[0].mDataByteSize < uint64_t{frame_count} * kChannels * sizeof(float)) {
         return kAudio_ParamError;
     }
-    const uint32_t rendered = gm_audio_ring_read(
-        static_cast<gm_audio_ring *>(ref_con), static_cast<float *>(data->mBuffers[0].mData),
-        frame_count);
+    auto *ring = static_cast<gm_audio_ring *>(ref_con);
+    auto *samples = static_cast<float *>(data->mBuffers[0].mData);
+    const uint32_t rendered = gm_audio_ring_read(ring, samples, frame_count);
+    check_sample_time(ring, timestamp, frame_count);
+    apply_gain(ring, samples, frame_count);
     if (rendered == 0 && flags != nullptr) *flags |= kAudioUnitRenderAction_OutputIsSilence;
     return noErr;
 }
