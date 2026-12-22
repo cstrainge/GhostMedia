@@ -115,7 +115,7 @@ public final class LiveInput: @unchecked Sendable {
         defer {
             // Release first: telling the client may fail or take time.
             let goodbye = target.end(.ending)
-            if setControlling(false) { Self.logEnd(target.roundTrips) }
+            if setControlling(false) { Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld) }
             try? send(goodbye)
         }
         do {
@@ -126,7 +126,7 @@ public final class LiveInput: @unchecked Sendable {
                 }
                 try send(target.tick(at: Self.now))
                 if setControlling(target.isControlled), !target.isControlled {
-                    Self.logEnd(target.roundTrips)
+                    Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld)
                 }
                 try connection.receive(waitingUpTo: Self.pollMilliseconds)
             }
@@ -139,11 +139,12 @@ public final class LiveInput: @unchecked Sendable {
         Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
     }
 
-    private static func logEnd(_ trips: InputRoundTrips) {
+    private static func logEnd(_ trips: InputRoundTrips, wasPointerHeld: Bool) {
         let average = trips.count == 0 ? 0 : trips.total / Double(trips.count) * 1_000
         log.notice("""
             control ended; there and back \(average, format: .fixed(precision: 1)) ms on average, \
-            \(trips.longest * 1_000, format: .fixed(precision: 1)) ms at most, \(trips.count) times
+            \(trips.longest * 1_000, format: .fixed(precision: 1)) ms at most, \(trips.count) times; \
+            an app held the pointer: \(wasPointerHeld ? "yes" : "no", privacy: .public)
             """)
     }
 

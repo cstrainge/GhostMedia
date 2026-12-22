@@ -21,7 +21,10 @@ public protocol InputTargetEnvironment: AnyObject {
     /// The edge of this computer that leads to the peer.
     var homeEdge: InputEdge { get }
     /// An app seems to be holding or hiding the pointer, so an edge means nothing.
+    /// The answer may be a moment old.
     var isPointerHeld: Bool { get }
+    /// Looks again now, which takes longer. Used only before going home through the edge.
+    func checkPointerHeld() -> Bool
     var doubleClickInterval: Double { get }
     /// Where the pointer really is, or nil if unknown.
     var pointerPosition: CGPoint? { get }
@@ -156,6 +159,8 @@ public final class InputTarget {
     public var isControlled: Bool { control != nil }
     /// For the current period of control, or the last one.
     public private(set) var roundTrips = InputRoundTrips()
+    /// Whether an app held the pointer at any time during the latest control.
+    public private(set) var wasPointerHeld = false
 
     public func receive(_ message: InputMessage, at now: Double) throws -> [InputMessage] {
         // Check the time first: a message that arrives too late must not revive control.
@@ -271,6 +276,7 @@ public final class InputTarget {
         guard !environment.isLocked else { return refuse(.locked) }
         guard let layout = environment.layout else { return refuse(.unavailable) }
         roundTrips = InputRoundTrips()
+        wasPointerHeld = false
         environment.controlChanged(isControlled: true)
         let arrival = layout.arrival(
             through: environment.homeEdge, position: position, inset: tuning.arrivalInset)
@@ -285,6 +291,7 @@ public final class InputTarget {
         to totals: InputTotals, at now: Double, mayGoHome: Bool
     ) -> [InputMessage] {
         let isHeld = environment.isPointerHeld
+        if isHeld { wasPointerHeld = true }
         findPointer(isHeld: isHeld, at: now)
         guard var current = control, let layout = environment.layout else { return [] }
         let countsX = totals.x &- current.totals.x
@@ -326,8 +333,18 @@ public final class InputTarget {
         } else {
             current.push.reset()
         }
+        guard pushed >= tuning.pushCounts else {
+            control = current
+            return []
+        }
+        // An app may have taken the pointer since the last look.
+        if environment.checkPointerHeld() {
+            wasPointerHeld = true
+            current.push.reset()
+            control = current
+            return []
+        }
         control = current
-        guard pushed >= tuning.pushCounts else { return [] }
         return end(.edge(position: layout.position(of: current.position, along: edge)))
     }
 

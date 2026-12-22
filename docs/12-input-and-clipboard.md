@@ -282,14 +282,19 @@ even if its network or user-interface thread is blocked.
 - **Windows target:** an ordinary app cannot type into administrators' windows, the lock
   screen or permission prompts. This stays a documented limit.
 - **macOS target:** tested on 2026-12-22 on macOS 27.0.1 with `GhostMediaPointerProbe`.
-  - A window received every count in full, with the pointer free and while it was held as
-    winit holds it for games: 200 moves at 125 per second, 500 at 1000 per second, and 50 at
+  - A window received every count in full, with the pointer free and while it was
+    switched off and locked in place: 200 moves at 125 per second, 500 at 1000 per second, and 50 at
     once. macOS merged some moves and added their counts.
   - A position sent while an app holds the pointer still moves it. The pointer could leave
     the game's window, and the next click would land elsewhere. So while the pointer is
     hidden the target sends the place where it already is, and looks for no edge.
   - Another process can see within 20 ms that the pointer is hidden, but only through a call
     that macOS has deprecated (`CGCursorIsVisible`).
+  - That call misses winit games, which leave the pointer on and give it an empty picture. In
+    the first real test, the pointer left through the edge while Ork Empire was open. The
+    target now also looks for an empty picture (`NSCursor.currentSystem`), which another
+    process saw within about 20 ms. That takes about 1 ms, so it is done beside the thread
+    that moves the pointer, and once more on it just before control would go home.
   - Buttons, double clicks, dragging and scrolling arrived as sent.
 - **macOS:** both roles need permission from the user in System Settings. Secure input,
   used for password fields, can hide the Mac's keyboard from the source role.

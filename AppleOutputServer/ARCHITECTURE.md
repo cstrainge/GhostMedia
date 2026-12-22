@@ -78,7 +78,8 @@ ppm, and tops up the ring. `AppleMicrophoneCapture` records the microphone.
 `GhostMediaInput` lets the client control the pointer. `InputTarget` decides what to do and
 what to release, without a thread, clock or connection of its own. `MacInputEvents` builds and
 posts the macOS events, and `MacInputDesk` watches the screens, the lock and this Mac's own
-mouse and keyboard. `GhostMediaCursor` makes one C call that Swift cannot make.
+mouse and keyboard. `PointerPicture` notices a game that hides the pointer behind an empty
+picture. `GhostMediaCursor` makes one C call that Swift cannot make.
 
 `GhostMediaReceiver` is the live server that the app runs through `LiveOutputServer`.
 `ReceiverServer` serves one pinned client over TLS and answers control requests.
