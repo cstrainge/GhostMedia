@@ -1,5 +1,6 @@
 // source <dll>    reads the camera source directly, without installing anything
 // decoder         decodes video as the Mac sends it, and damaged video
+// file <gmv> <height> [picture]  decodes a recorded video connection, and saves the last NV12 picture
 // live [seconds]  shows the installed camera to this user and reads it as an application would
 // show [seconds]  only shows it, for trying it in other applications
 #include "camera_feeder.h"
@@ -7,6 +8,8 @@
 #include "test_encoder.h"
 #include "video_decoder.h"
 #include "virtual_camera.h"
+
+#include <ghostmedia/gm_core.h>
 
 #define NOMINMAX
 #include <windows.h>
@@ -21,6 +24,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <random>
 #include <stdexcept>
@@ -281,6 +287,47 @@ void test_decoder() {
     }
 }
 
+void test_file(const std::filesystem::path &path, uint32_t height, const std::filesystem::path &save) {
+    std::ifstream file(path, std::ios::binary);
+    const std::vector<char> text((std::istreambuf_iterator<char>(file)), {});
+    const auto *bytes = reinterpret_cast<const uint8_t *>(text.data());
+    VideoDecoder decoder(height * 16u / 9u, height);
+    std::vector<uint8_t> picture;
+    size_t at = 0u;
+    unsigned frames = 0u;
+    unsigned keyframes = 0u;
+    unsigned at_once = 0u;
+    double worst_ms = 0.0;
+    uint64_t last_time = 0u;
+    while (at < text.size()) {
+        gm_video_frame_header header{};
+        header.struct_size = sizeof(header);
+        if (text.size() - at < GM_VIDEO_FRAME_HEADER_BYTES ||
+            gm_video_decode_frame_header(gm_bytes{bytes + at, GM_VIDEO_FRAME_HEADER_BYTES}, frames == 0u ? 1u : 0u,
+                                         &header) != GM_OK ||
+            text.size() - at - GM_VIDEO_FRAME_HEADER_BYTES < header.payload_length) {
+            throw std::runtime_error("the recording is malformed");
+        }
+        check(frames == 0u || header.capture_time_us > last_time, "the capture time increases");
+        last_time = header.capture_time_us;
+        at += GM_VIDEO_FRAME_HEADER_BYTES;
+        const auto began = Clock::now();
+        const auto result = decoder.decode({bytes + at, header.payload_length}, picture);
+        worst_ms = std::max(worst_ms, std::chrono::duration<double, std::milli>(Clock::now() - began).count());
+        check(result != VideoDecoder::Result::failed, "every frame decodes");
+        at_once += result == VideoDecoder::Result::picture ? 1u : 0u;
+        keyframes += header.flags;
+        at += header.payload_length;
+        ++frames;
+    }
+    std::printf("%u frames, %u keyframes, %u pictures at once, slowest %.1f ms\n", frames, keyframes, at_once, worst_ms);
+    check(frames != 0u && at_once == frames, "every frame gives its picture at once");
+    if (!save.empty()) {
+        std::ofstream(save, std::ios::binary).write(reinterpret_cast<const char *>(picture.data()),
+                                                   static_cast<std::streamsize>(picture.size()));
+    }
+}
+
 void test_live(double seconds, bool read) {
     const VirtualCamera camera;
     std::printf("the camera is available\n");
@@ -330,12 +377,14 @@ int wmain(int count, wchar_t **arguments) {
             test_source(arguments[2]);
         } else if (mode == L"decoder") {
             test_decoder();
+        } else if (mode == L"file" && count >= 4) {
+            test_file(arguments[2], static_cast<uint32_t>(std::stoul(arguments[3])), count == 5 ? arguments[4] : L"");
         } else if (mode == L"live") {
             test_live(count == 3 ? std::stod(arguments[2]) : 5.0, true);
         } else if (mode == L"show") {
             test_live(count == 3 ? std::stod(arguments[2]) : 600.0, false);
         } else {
-            std::printf("usage: GhostMediaWinCameraTests source <dll> | decoder | live [seconds] | show [seconds]\n");
+            std::printf("usage: GhostMediaWinCameraTests source <dll> | decoder | file <gmv> <height> [picture] | live [seconds] | show [seconds]\n");
             return 2;
         }
     } catch (const std::exception &error) {
