@@ -6,7 +6,9 @@
 namespace ghostmedia::win {
 namespace {
 constexpr size_t kCapacityFrames = 4800u; // 100 ms
-constexpr double kDriftToleranceFrames = 120.0;
+constexpr double kDriftToleranceFrames = 48.0;
+// At most one frame per 20 ms: a pitch change of about 0.1%, too small to hear.
+constexpr uint32_t kPacketsPerAdjustment = 4u;
 constexpr double kAverageWeight = 1.0 / 400.0; // About 2 s of 5 ms packets.
 }
 
@@ -37,10 +39,13 @@ void CaptureQueue::push(const float *samples, size_t frames) {
     }
     for (size_t frame = 0u; frame < frames; ++frame) {
         const size_t slot = (head_ + size_ + frame) % kCapacityFrames;
+        bool sound = false;
         for (size_t channel = 0u; channel < kChannels; ++channel) {
-            ring_[slot * kChannels + channel] =
-                samples == nullptr ? 0.0f : samples[frame * kChannels + channel];
+            const float sample = samples == nullptr ? 0.0f : samples[frame * kChannels + channel];
+            ring_[slot * kChannels + channel] = sample;
+            sound = sound || sample != 0.0f;
         }
+        stats_.frames_with_sound += sound ? 1u : 0u;
     }
     size_ += frames;
 }
@@ -48,14 +53,10 @@ void CaptureQueue::push(const float *samples, size_t frames) {
 void CaptureQueue::pop(PcmPacket &packet) {
     const std::lock_guard lock(mutex_);
     if (size_ > kFreshnessFrames) {
-        const size_t stale = size_ - kTargetFrames;
-        discard(stale);
-        stats_.frames_dropped += stale;
-        average_fill_ = static_cast<double>(size_);
+        start_at_target();
     }
-    if (!primed_ && size_ >= kTargetFrames) {
-        primed_ = true;
-        average_fill_ = static_cast<double>(size_);
+    if (!primed_ && size_ >= kStartFrames) {
+        start_at_target();
     }
     // One spare frame leaves room to squeeze 241 frames into a packet.
     if (!primed_ || size_ < kFramesPerPacket + 1u) {
@@ -77,12 +78,10 @@ void CaptureQueue::pop(PcmPacket &packet) {
 
     average_fill_ += (static_cast<double>(size_) - average_fill_) * kAverageWeight;
     size_t consumed = kFramesPerPacket;
-    if (average_fill_ > static_cast<double>(kTargetFrames) + kDriftToleranceFrames) {
-        ++consumed;
-    } else if (average_fill_ < static_cast<double>(kTargetFrames) - kDriftToleranceFrames) {
-        --consumed;
-    }
-    if (consumed != kFramesPerPacket) {
+    const double error = average_fill_ - static_cast<double>(kTargetFrames);
+    if (++packets_since_adjustment_ >= kPacketsPerAdjustment && std::abs(error) > kDriftToleranceFrames) {
+        consumed = error > 0.0 ? consumed + 1u : consumed - 1u;
+        packets_since_adjustment_ = 0u;
         ++stats_.adjusted_packets;
     }
     const double step = static_cast<double>(consumed) / static_cast<double>(kFramesPerPacket);
@@ -109,11 +108,21 @@ void CaptureQueue::clear() {
 
 CaptureStats CaptureQueue::stats() const {
     const std::lock_guard lock(mutex_);
-    return stats_;
+    CaptureStats current = stats_;
+    current.frames_queued = size_;
+    return current;
 }
 
 float CaptureQueue::at(size_t frame, size_t channel) const {
     return ring_[((head_ + frame) % kCapacityFrames) * kChannels + channel];
+}
+
+void CaptureQueue::start_at_target() {
+    const size_t excess = size_ - kStartFrames;
+    discard(excess);
+    stats_.frames_dropped += excess;
+    average_fill_ = static_cast<double>(kTargetFrames);
+    primed_ = true;
 }
 
 void CaptureQueue::discard(size_t frames) {

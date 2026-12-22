@@ -35,7 +35,7 @@ if(GM_BUILD_TESTS)
         target_compile_options(GhostMediaWinCaptureTests PRIVATE /W4 /permissive-)
     endif()
     # The "device" scenario needs an audio device, so it is run by hand.
-    foreach(scenario queue drift_none drift_fast drift_slow)
+    foreach(scenario queue late_bursts drift_none drift_fast drift_slow)
         add_test(NAME win_capture_${scenario}
             COMMAND GhostMediaWinCaptureTests ${scenario})
     endforeach()

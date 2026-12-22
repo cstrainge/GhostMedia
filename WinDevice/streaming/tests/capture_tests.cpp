@@ -48,17 +48,19 @@ void test_prime_and_underrun() {
     queue.pop(packet);
     check(packet[0] == 0 && queue.stats().silent_packets == 1u, "audio waits for the cushion");
     queue.push(loud.data(), 480u);
+    queue.push(loud.data(), 480u);
     queue.pop(packet);
     check(packet[0] == 16384 && packet.back() == 16384, "audio plays once the cushion fills");
-    for (int count = 0; count < 3; ++count) {
+    for (int count = 0; count < 4; ++count) {
         queue.pop(packet);
     }
-    check(packet[0] == 16384, "the tail plays when audio stops");
+    check(packet[0] == 16384 && packet.back() == 0 && queue.stats().gaps == 1u,
+          "the tail plays when audio stops");
     queue.pop(packet);
-    check(packet[0] == 0, "an empty queue gives silence");
+    check(packet[0] == 0 && queue.stats().gaps == 1u, "an empty queue gives silence");
     queue.push(nullptr, 960u);
     queue.pop(packet);
-    check(packet[0] == 0 && queue.stats().frames_captured == 1920u, "silent buffers are accepted");
+    check(packet[0] == 0 && queue.stats().frames_captured == 2400u, "silent buffers are accepted");
 }
 
 void test_overflow() {
@@ -70,9 +72,36 @@ void test_overflow() {
     }
     queue.push(ramp.data(), 10000u);
     queue.pop(packet);
-    check(packet[0] == static_cast<int16_t>(10000u - CaptureQueue::kTargetFrames),
-          "falling behind keeps the newest 15 ms");
-    check(queue.stats().frames_dropped == 10000u - CaptureQueue::kTargetFrames, "every dropped frame is counted");
+    check(packet[0] == static_cast<int16_t>(10000u - CaptureQueue::kStartFrames),
+          "falling behind keeps only the newest audio");
+    check(queue.stats().frames_dropped == 10000u - CaptureQueue::kStartFrames, "every dropped frame is counted");
+}
+
+// Bursts normally arrive every 10 ms, but now and then one is held up for 10 ms.
+void test_late_bursts() {
+    for (int phase = 0; phase < 480; phase += 80) {
+        CaptureQueue queue;
+        PcmPacket packet{};
+        int next_burst = 0;
+        uint64_t settled_silence = 0u;
+        for (int index = 0; index < 12'000; ++index) {
+            for (;;) {
+                const int lateness = next_burst > 0 && next_burst % 97 == 0 ? 480 : 0;
+                if (next_burst * 480 + phase + lateness > index * 240) {
+                    break;
+                }
+                queue.push(nullptr, 480u);
+                ++next_burst;
+            }
+            queue.pop(packet);
+            if (index == 20) {
+                settled_silence = queue.stats().silent_packets;
+            }
+        }
+        const CaptureStats stats = queue.stats();
+        check(stats.gaps == 0u && stats.silent_packets == settled_silence,
+              "a delivery held up by 10 ms never causes a gap");
+    }
 }
 
 // Three simulated minutes, enough for 200 ppm to use up the cushion twice,
@@ -87,7 +116,7 @@ void test_drift(double ppm) {
     uint64_t position = 0u;
     int previous = 0;
     int largest_step = 0;
-    uint64_t silent_at_start = 0u;
+    CaptureStats at_start; // Start-up waits for the cushion and trims it to size.
     for (int index = 0; index < kPackets; ++index) {
         while (due <= static_cast<double>(index)) {
             for (size_t frame = 0u; frame < 480u; ++frame, ++position) {
@@ -99,7 +128,7 @@ void test_drift(double ppm) {
         }
         queue.pop(packet);
         if (index == 20) {
-            silent_at_start = queue.stats().silent_packets;
+            at_start = queue.stats();
         }
         for (size_t frame = 0u; frame < kFramesPerPacket; ++frame) {
             const int sample = packet[frame * kChannels];
@@ -111,7 +140,8 @@ void test_drift(double ppm) {
     }
     const CaptureStats stats = queue.stats();
     std::cout << ppm << " ppm: adjusted " << stats.adjusted_packets << ", largest step " << largest_step << '\n';
-    check(stats.silent_packets == silent_at_start && stats.frames_dropped == 0u,
+    check(stats.gaps == 0u && stats.silent_packets == at_start.silent_packets &&
+              stats.frames_dropped == at_start.frames_dropped,
           "clock drift never causes a gap or a drop");
     // The tone itself moves at most 944 per sample; a click would be far larger.
     check(largest_step < 960, "drift correction leaves the waveform continuous");
@@ -211,6 +241,8 @@ int main(int argument_count, char **arguments) {
         test_conversion();
         test_prime_and_underrun();
         test_overflow();
+    } else if (scenario == "late_bursts") {
+        test_late_bursts();
     } else if (scenario == "drift_none") {
         test_drift(0.0);
     } else if (scenario == "drift_fast") {
@@ -220,7 +252,7 @@ int main(int argument_count, char **arguments) {
     } else if (scenario == "device") {
         test_device();
     } else {
-        std::cerr << "usage: GhostMediaWinCaptureTests queue|drift_none|drift_fast|drift_slow|device\n";
+        std::cerr << "usage: GhostMediaWinCaptureTests queue|late_bursts|drift_none|drift_fast|drift_slow|device\n";
         return 2;
     }
     return failures == 0 ? 0 : 1;

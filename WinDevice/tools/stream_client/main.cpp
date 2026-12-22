@@ -8,12 +8,15 @@
 #include <windows.h>
 
 #include <charconv>
+#include <condition_variable>
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace {
 using namespace ghostmedia::win;
@@ -32,6 +35,50 @@ constexpr char kPhase3ServerId[] = "01234567-89ab-cdef-0123-456789abcdef";
 
 std::atomic<bool> stop_requested{false};
 
+// Prints what changed each second, so a problem can be placed in time.
+class Monitor {
+public:
+    Monitor(const StreamSession &session, const LoopbackSource *capture)
+        : thread_([this, &session, capture] { run(session, capture); }) {}
+    ~Monitor() {
+        {
+            const std::lock_guard lock(mutex_);
+            done_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+
+private:
+    void run(const StreamSession &session, const LoopbackSource *capture) {
+        StreamStats sent = session.stats();
+        CaptureStats captured = capture == nullptr ? CaptureStats{} : capture->stats();
+        std::unique_lock lock(mutex_);
+        for (int second = 1; !wake_.wait_for(lock, std::chrono::seconds(1), [&] { return done_; }); ++second) {
+            const StreamStats now = session.stats();
+            std::string line = std::to_string(second) + " s: sent " + std::to_string(now.packets_sent - sent.packets_sent) +
+                               ", skipped " + std::to_string(now.packets_skipped - sent.packets_skipped);
+            sent = now;
+            if (capture != nullptr) {
+                const CaptureStats current = capture->stats();
+                line += ", captured " + std::to_string(current.frames_captured - captured.frames_captured) +
+                        " (sound " + std::to_string(current.frames_with_sound - captured.frames_with_sound) +
+                        "), queued " + std::to_string(current.frames_queued) + ", gaps " +
+                        std::to_string(current.gaps - captured.gaps) + ", corrections " +
+                        std::to_string(current.adjusted_packets - captured.adjusted_packets) + ", dropped " +
+                        std::to_string(current.frames_dropped - captured.frames_dropped);
+                captured = current;
+            }
+            std::cout << (line + '\n') << std::flush;
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool done_ = false;
+    std::thread thread_;
+};
+
 BOOL WINAPI on_console_event(DWORD event) {
     if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) {
         return FALSE;
@@ -43,7 +90,8 @@ BOOL WINAPI on_console_event(DWORD event) {
 void print_usage() {
     std::cerr << "usage: GhostMediaStreamClient --connect <ipv4> <port> --phase3-test\n"
                  "           [--source tone|system] [--seconds <1..1700>] [--udp-port <1..65535>]\n"
-                 "           [--playout-target-ms <15..120>]\n"
+                 "           [--playout-target-ms <15..120>] [--monitor]\n"
+                 "--monitor prints a line of statistics every second.\n"
                  "--playout-target-ms sets the receiver's buffer; larger rides out more network delay.\n"
                  "--source system sends what this PC is playing; the default is a 440 Hz tone.\n"
                  "--phase3-test uses public lab identities; use it only on a private network.\n";
@@ -80,12 +128,15 @@ int main(int argument_count, char **arguments) {
     std::chrono::seconds duration{0};
     bool phase3_test = false;
     bool system_audio = false;
+    bool monitor = false;
     try {
         for (int index = 1; index < argument_count; ++index) {
             const std::string_view argument = arguments[index];
             const int remaining = argument_count - index - 1;
             if (argument == "--phase3-test") {
                 phase3_test = true;
+            } else if (argument == "--monitor") {
+                monitor = true;
             } else if (argument == "--connect" && remaining >= 2) {
                 config.host = arguments[++index];
                 config.port = static_cast<uint16_t>(parse_number(arguments[++index], 1u, 65535u));
@@ -139,6 +190,8 @@ int main(int argument_count, char **arguments) {
             "; press Ctrl+C to stop");
         ToneSource tone;
         AudioSource &source = system_audio ? static_cast<AudioSource &>(*system) : tone;
+        const std::unique_ptr<Monitor> statistics =
+            monitor ? std::make_unique<Monitor>(*session, system.get()) : nullptr;
         session->run(source, stop_requested, duration);
     } catch (const std::exception &error) {
         std::cerr << "error: " << error.what() << '\n';

@@ -11,6 +11,8 @@ namespace ghostmedia::win {
 
 struct CaptureStats {
     uint64_t frames_captured = 0u;
+    uint64_t frames_with_sound = 0u; // Captured frames that were not digital silence.
+    uint64_t frames_queued = 0u;
     uint64_t frames_dropped = 0u;   // Discarded because the reader fell behind.
     uint64_t gaps = 0u;             // Times playing audio ran out.
     uint64_t silent_packets = 0u;   // Sent while no captured audio was available.
@@ -22,7 +24,11 @@ struct CaptureStats {
 // at a time, so neither clock's error builds up into a gap or added latency.
 class CaptureQueue {
 public:
-    static constexpr size_t kTargetFrames = 720u;     // 15 ms
+    // 20 ms on average before each packet is taken. Deliveries come in 10 ms
+    // bursts, so this still covers one that arrives a further 10 ms late.
+    static constexpr size_t kTargetFrames = 960u;
+    // Playback starts just after a burst, half a burst above the average.
+    static constexpr size_t kStartFrames = kTargetFrames + 120u;
     static constexpr size_t kFreshnessFrames = 2400u; // 50 ms, as for the driver bridge
 
     CaptureQueue();
@@ -37,6 +43,7 @@ public:
 private:
     float at(size_t frame, size_t channel) const;
     void discard(size_t frames);
+    void start_at_target();
 
     mutable std::mutex mutex_;
     std::vector<float> ring_;
@@ -44,6 +51,7 @@ private:
     size_t size_ = 0u;
     bool primed_ = false;
     double average_fill_ = 0.0;
+    uint32_t packets_since_adjustment_ = 0u;
     CaptureStats stats_;
 };
 
