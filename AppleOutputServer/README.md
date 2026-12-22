@@ -61,7 +61,16 @@ identity so that the Keychain recognizes the app after a rebuild:
 tools/build-macos-app.sh
 ```
 
-It accepts only the Windows PC paired in its window, and opens no ports until then. To
+To share it, build `dist/GhostMedia-<version>.dmg` instead. The app in it is signed ad hoc,
+so macOS blocks a downloaded copy until its owner allows it under System Settings, Privacy &
+Security. Never share a build signed with an Apple Development certificate, which contains
+your email address:
+
+```sh
+tools/build-macos-dmg.sh
+```
+
+The app accepts only the Windows PC paired in its window, and opens no ports until then. To
 pair, enter each machine's ID on the other, compare all 52 characters, and approve on both.
 `--phase3-test` runs it with the public test identities instead.
 
