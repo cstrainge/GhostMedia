@@ -1,12 +1,14 @@
 # WinDevice
 
 The Windows side of GhostMedia: the tray app, the virtual speakers and microphone, the
-camera, pairing and the installer. The protocol is described in [docs](../docs/README.md).
+camera, mouse, keyboard and clipboard sharing, pairing and the installer. The protocol is described in [docs](../docs/README.md).
 
 | Folder | Contents |
 | --- | --- |
 | `app/` | `GhostMedia.exe`, the tray app that people run |
-| `streaming/` | Sound, microphone and video connections to the Mac |
+| `streaming/` | The connections to the Mac |
+| `input/` | Mouse and keyboard, in both directions |
+| `clipboard/` | The Windows clipboard |
 | `driver/` | Virtual speakers and microphone |
 | `camera/` | Virtual camera and video decoding |
 | `pairing/` | This PC's identity and its paired server |
@@ -96,9 +98,10 @@ test identities instead; use that only on a private network.
 ## Tray app
 
 `app/` builds `GhostMedia.exe`, which does the same as
-`GhostMediaStreamClient --source system --microphone` without a terminal. Its icon next
-to the clock shows the state; its menu has **Start when I sign in**,
-**Pair with a server**, **Open log** and **Quit**. Pair first, then install it for the current user, without an administrator:
+`GhostMediaStreamClient --source system --microphone` without a terminal, and also handles
+the camera, mouse, keyboard and clipboard. Its icon next to the clock shows the state and
+opens the menu. **Share my mouse and keyboard**, **Let the server control this PC** and
+**Share my clipboard** are off until the user ticks them. Pair first, then install it for the current user, without an administrator:
 
 ```powershell
 cmake --build --preset windows-msvc --config Release --target GhostMediaApp
@@ -131,6 +134,25 @@ in its files.
 
 `GhostMediaWinCameraTests show` offers the camera with a test picture instead. Quit the
 tray app first. `live` also reads it back as an app would.
+
+## Mouse, keyboard and clipboard
+
+The design is in [document 12](../docs/12-input-and-clipboard.md). `InputSource` decides when
+this PC's mouse goes to the Mac, and `InputTarget` what the Mac may do here. Neither calls
+Windows, so the tests cover them fully. `MouseCapture` connects both to the real mouse and
+keyboard.
+
+- While the Mac may control this PC, `GhostMedia.exe` runs a second time as a small helper.
+  It releases held keys and buttons if the app crashes.
+- The Mac cannot control windows that run as administrator, nor the lock screen or
+  permission prompts.
+- The clipboard carries text and images. Files are not shared, nor anything that an app marks
+  as private. An app fetches the contents only when it pastes.
+- The log never contains keys that were pressed or what was copied.
+
+CTest leaves the real mouse, keyboard and clipboard alone. Three programs use the real ones,
+so run them by hand with your hands off: `GhostMediaWinMouseTests`,
+`GhostMediaWinInjectionTests`, which moves the pointer, and `GhostMediaWinReleaseGuardTests`.
 
 ## Installer
 
