@@ -176,7 +176,10 @@ paired computer that may share a keyboard and mouse, as they stand on the desk.
 - The screen says which computer is the source, who has given permission, and why an edge
   does not work, if it does not. A button shows a large number on each monitor.
 
-#### Messages (reviewed by both sides, not built)
+#### Messages
+
+The three messages and the geometry are in the shared code. The changes to `enter`, `leave`
+and the attach magic are not built yet; both apps switch to them together.
 
 They go over the input connection, so they need no other permission or connection, and are
 the same in both directions. They have the usual 32 bytes, with their own use of some fields.

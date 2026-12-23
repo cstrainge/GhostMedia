@@ -60,6 +60,9 @@
 #define GM_INPUT_MESSAGE_BYTES 32u
 #define GM_INPUT_MAX_BUTTON 5u
 #define GM_INPUT_MAX_WHEEL 12000
+#define GM_MAX_MONITORS 16u
+#define GM_MAX_DESK_EXITS 64u
+#define GM_MONITOR_MAX_POSITION 1048576
 #define GM_AUDIO_OPUS_MAX_PAYLOAD_BYTES 1128u
 #define GM_FEEDBACK_PAYLOAD_BYTES 32u
 #define GM_AUDIO_SAMPLE_RATE_HZ 48000u
@@ -701,7 +704,10 @@ typedef enum gm_input_kind {
     GM_INPUT_KEY = 7,        /* state: 1 down, 0 up; code: usage; usage_page */
     GM_INPUT_LEAVE = 8,      /* state: gm_input_leave_reason; code: position when it is an edge */
     GM_INPUT_ALIVE = 9,      /* time_us: the sender's monotonic clock */
-    GM_INPUT_ALIVE_REPLY = 10 /* time_us: copied from the message it answers */
+    GM_INPUT_ALIVE_REPLY = 10, /* time_us: copied from the message it answers */
+    GM_INPUT_MONITOR = 11,   /* These three are gm_desk_message. The first byte tells which it is. */
+    GM_INPUT_EXIT = 12,
+    GM_INPUT_PLACE = 13
 } gm_input_kind;
 
 typedef enum gm_input_edge { /* The edge of the source's screen that was crossed. */
@@ -745,6 +751,74 @@ typedef struct gm_input_message {
     uint64_t time_us;
 } gm_input_message;
 
+/* One monitor, in its computer's pointer coordinates and in real pixels. */
+typedef struct gm_monitor {
+    uint32_t id; /* Nonzero, and the same after a restart. */
+    uint32_t main; /* 1 for the main one, or 0. */
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pixel_width;
+    uint32_t pixel_height;
+} gm_monitor;
+
+/* How two computers stand. other_monitor touches that edge of monitor. */
+typedef struct gm_desk_place {
+    uint32_t revision; /* The higher one counts. 0 was never set by a user. */
+    uint32_t edge; /* gm_input_edge */
+    uint32_t monitor;
+    uint32_t other_monitor;
+    int32_t offset; /* From the edge's top or left end to other_monitor's, in real pixels. */
+} gm_desk_place;
+
+/* A part of an edge of the target's monitor through which control goes home. Edges have
+ * positions 0 to 65535 from the top or left, and first and last both belong to it. */
+typedef struct gm_desk_exit {
+    uint32_t edge; /* gm_input_edge */
+    uint32_t monitor;
+    uint32_t first;
+    uint32_t last;
+} gm_desk_exit;
+
+/* Only the member of its kind is used. */
+typedef struct gm_desk_message {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t kind; /* GM_INPUT_MONITOR, GM_INPUT_EXIT or GM_INPUT_PLACE */
+    uint32_t sequence; /* Counted together with gm_input_message. */
+    uint32_t number; /* In this list, from 1. An empty list of exits is one message with 0 of 0. */
+    uint32_t count;
+    gm_monitor monitor;
+    gm_desk_exit exit;
+    gm_desk_place place; /* From the sender's side. All 0 if not placed. */
+} gm_desk_message;
+
+typedef struct gm_desk_rect { /* In real pixels. */
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+} gm_desk_rect;
+
+/* A part of an edge, and the part of the other computer's edge to which it leads. */
+typedef struct gm_desk_crossing {
+    uint32_t monitor;
+    uint32_t edge; /* gm_input_edge */
+    uint32_t first;
+    uint32_t last;
+    uint32_t to_monitor;
+    uint32_t to_edge;
+    uint32_t to_first;
+    uint32_t to_last;
+} gm_desk_crossing;
+
+typedef struct gm_desk_arrival {
+    uint32_t monitor; /* 0 if nothing lies beyond. */
+    uint32_t edge;
+    uint32_t position;
+} gm_desk_arrival;
+
 GM_API gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys);
 /* Decoding a header cannot tell which way its stream runs, so every receiver also checks
@@ -768,6 +842,29 @@ GM_API gm_status gm_input_encode_attach(const gm_input_attach *attach, gm_mut_by
 GM_API gm_status gm_input_decode_attach(gm_bytes input, gm_input_attach *out_attach);
 GM_API gm_status gm_input_encode_message(const gm_input_message *message, gm_mut_bytes output);
 GM_API gm_status gm_input_decode_message(gm_bytes input, gm_input_message *out_message);
+/* The same for the kinds that describe the desk. */
+GM_API gm_status gm_desk_encode_message(const gm_desk_message *message, gm_mut_bytes output);
+GM_API gm_status gm_desk_decode_message(gm_bytes input, gm_desk_message *out_message);
+
+/* Where the monitors of two computers stand. Both sides get the same answer from the same
+ * lists and place. "own" is the computer from whose side the place is described. */
+/* A list needs 1 to GM_MAX_MONITORS monitors with different IDs, one of them the main one. */
+GM_API gm_status gm_desk_validate_monitors(const gm_monitor *monitors, size_t count);
+GM_API gm_status gm_desk_validate_place(const gm_desk_place *place);
+/* The same place, described from the other side. */
+GM_API gm_status gm_desk_flip_place(const gm_desk_place *place, gm_desk_place *out_place);
+/* Until a user arranges them, the server stands to the right of the client. */
+GM_API gm_status gm_desk_default_place(const gm_monitor *own, size_t own_count, const gm_monitor *other, size_t other_count, uint32_t own_is_client, gm_desk_place *out_place);
+/* One rectangle to draw per monitor, in the order of the lists. A place that names a missing
+ * monitor, or no longer touches, is attached on the same side. */
+GM_API gm_status gm_desk_layout(const gm_monitor *own, size_t own_count, const gm_monitor *other, size_t other_count, const gm_desk_place *place, gm_desk_rect *out_own, gm_desk_rect *out_other);
+/* The place nearest to where the user dropped the other computer. x and y are the top left of
+ * all its monitors, in the coordinates that gm_desk_layout gives. */
+GM_API gm_status gm_desk_drop(const gm_monitor *own, size_t own_count, const gm_monitor *other, size_t other_count, int32_t x, int32_t y, uint32_t revision, gm_desk_place *out_place);
+/* Every way from own to other. GM_MAX_DESK_EXITS is always enough. */
+GM_API gm_status gm_desk_crossings(const gm_monitor *own, size_t own_count, const gm_monitor *other, size_t other_count, const gm_desk_place *place, gm_desk_crossing *out_crossings, size_t capacity, size_t *out_count);
+/* Where the pointer arrives when it leaves there. */
+GM_API gm_status gm_desk_cross(const gm_desk_crossing *crossings, size_t count, uint32_t monitor, uint32_t edge, uint32_t position, gm_desk_arrival *out_arrival);
 /* samples holds at least GM_JITTER_STORAGE_SAMPLES values and must outlive buffer. */
 GM_API gm_status gm_jitter_buffer_init(gm_jitter_buffer *buffer, const gm_audio_profile *profile, uint32_t playout_target_ms, int16_t *samples, size_t sample_count);
 /* Discards buffered audio and primes. Call for stream.start and local route changes. */

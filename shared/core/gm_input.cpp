@@ -98,6 +98,112 @@ bool valid_message(const gm_input_message &m) {
     }
     return state && code && page && totals && wheel && time;
 }
+
+bool valid_desk_message(const gm_desk_message &m) {
+    const auto in_list = [&m](uint32_t longest) { return within(m.count, 1u, longest) && within(m.number, 1u, m.count); };
+    if (m.sequence == 0u) {
+        return false;
+    }
+    switch (m.kind) {
+    case GM_INPUT_MONITOR: {
+        // Alone it must be a valid list, but for which one is the main one.
+        gm_monitor alone = m.monitor;
+        alone.main = 1u;
+        return in_list(GM_MAX_MONITORS) && m.monitor.main <= 1u && gm_desk_validate_monitors(&alone, 1u) == GM_OK;
+    }
+    case GM_INPUT_EXIT: {
+        const gm_desk_exit &exit = m.exit;
+        if (m.number == 0u && m.count == 0u) {
+            return exit.edge == 0u && exit.monitor == 0u && exit.first == 0u && exit.last == 0u;
+        }
+        return in_list(GM_MAX_DESK_EXITS) && within(exit.edge, GM_INPUT_EDGE_LEFT, GM_INPUT_EDGE_BOTTOM) && exit.monitor != 0u &&
+               exit.first <= exit.last && exit.last <= 0xFFFFu;
+    }
+    case GM_INPUT_PLACE: {
+        const gm_desk_place &place = m.place;
+        const bool none = place.revision == 0u && place.edge == 0u && place.monitor == 0u && place.other_monitor == 0u && place.offset == 0;
+        return m.number == 0u && m.count == 0u && (none || gm_desk_validate_place(&place) == GM_OK);
+    }
+    default:
+        return false;
+    }
+}
+}
+
+gm_status gm_desk_encode_message(const gm_desk_message *message, gm_mut_bytes output) {
+    if (!valid(message) || message->abi_version != GM_ABI_VERSION || output.data == nullptr || !valid_desk_message(*message)) {
+        return GM_BAD_ARGUMENT;
+    }
+    if (output.size < GM_INPUT_MESSAGE_BYTES) {
+        return GM_BUFFER_TOO_SMALL;
+    }
+    uint8_t *const wire = output.data;
+    std::memset(wire, 0, GM_INPUT_MESSAGE_BYTES);
+    wire[0] = static_cast<uint8_t>(message->kind);
+    write_u32(wire + 8u, message->sequence);
+    if (message->kind == GM_INPUT_PLACE) {
+        wire[1] = static_cast<uint8_t>(message->place.edge);
+        write_u32(wire + 4u, message->place.monitor);
+        write_u32(wire + 12u, static_cast<uint32_t>(message->place.offset));
+        write_u32(wire + 16u, message->place.revision);
+        write_u32(wire + 20u, message->place.other_monitor);
+        return GM_OK;
+    }
+    wire[2] = static_cast<uint8_t>(message->number);
+    wire[3] = static_cast<uint8_t>(message->count);
+    if (message->kind == GM_INPUT_EXIT) {
+        wire[1] = static_cast<uint8_t>(message->exit.edge);
+        write_u32(wire + 4u, message->exit.monitor);
+        write_u16(wire + 20u, message->exit.first);
+        write_u16(wire + 22u, message->exit.last);
+        return GM_OK;
+    }
+    wire[1] = static_cast<uint8_t>(message->monitor.main);
+    write_u32(wire + 4u, message->monitor.id);
+    write_u32(wire + 12u, static_cast<uint32_t>(message->monitor.x));
+    write_u32(wire + 16u, static_cast<uint32_t>(message->monitor.y));
+    write_u16(wire + 20u, message->monitor.width);
+    write_u16(wire + 22u, message->monitor.height);
+    write_u16(wire + 24u, message->monitor.pixel_width);
+    write_u16(wire + 26u, message->monitor.pixel_height);
+    return GM_OK;
+}
+
+gm_status gm_desk_decode_message(gm_bytes input, gm_desk_message *out_message) {
+    if (!valid(out_message) || input.data == nullptr) {
+        return GM_BAD_ARGUMENT;
+    }
+    clear(out_message);
+    if (input.size != GM_INPUT_MESSAGE_BYTES) {
+        return GM_BAD_MESSAGE;
+    }
+    const uint8_t *const wire = input.data;
+    gm_desk_message m{};
+    m.struct_size = out_message->struct_size;
+    m.abi_version = GM_ABI_VERSION;
+    m.kind = wire[0];
+    m.sequence = read_u32(wire + 8u);
+    if (m.kind == GM_INPUT_PLACE) {
+        m.place = gm_desk_place{read_u32(wire + 16u), wire[1], read_u32(wire + 4u), read_u32(wire + 20u),
+                                static_cast<int32_t>(read_u32(wire + 12u))};
+    } else {
+        m.number = wire[2];
+        m.count = wire[3];
+        if (m.kind == GM_INPUT_EXIT) {
+            m.exit = gm_desk_exit{wire[1], read_u32(wire + 4u), read_u16(wire + 20u), read_u16(wire + 22u)};
+        } else {
+            m.monitor = gm_monitor{read_u32(wire + 4u), wire[1], static_cast<int32_t>(read_u32(wire + 12u)),
+                                   static_cast<int32_t>(read_u32(wire + 16u)), read_u16(wire + 20u), read_u16(wire + 22u),
+                                   read_u16(wire + 24u), read_u16(wire + 26u)};
+        }
+    }
+    // Encoding it again shows whether any byte that it does not use is set.
+    uint8_t again[GM_INPUT_MESSAGE_BYTES];
+    if (gm_desk_encode_message(&m, gm_mut_bytes{again, sizeof(again)}) != GM_OK || !std::equal(again, again + sizeof(again), wire)) {
+        return GM_BAD_MESSAGE;
+    }
+    *out_message = m;
+    return GM_OK;
 }
 
 gm_status gm_input_encode_attach(const gm_input_attach *attach, gm_mut_bytes output) {
