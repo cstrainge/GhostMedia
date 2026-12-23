@@ -241,7 +241,7 @@ void Streamer::stream_while_paired() {
                 status_.mouse_away = mouse.away();
             }
             last = now;
-            if (second % 60 == 0) {
+            if (second % 60 == 0 && !quit_) {
                 const CaptureStats captured = source.stats();
                 const uint64_t skipped = now.packets_skipped - minute.packets_skipped;
                 const uint64_t failed = now.send_failures - minute.send_failures;

@@ -132,8 +132,11 @@ class Pair {
 public:
     Pair() : clipboard(enabled, [this](const std::string &line) {
         const std::lock_guard lock(other.mutex);
-        std::cout << "log: " << line << std::endl;
-        ++logged;
+        if (line.find("could not") != std::string::npos || line.find("missed") != std::string::npos) {
+            std::cout << "log: " << line << std::endl;
+            ++logged;
+        }
+        leaked = leaked || line.find("secret") != std::string::npos;
     }) { connect(); }
     ~Pair() { disconnect(); }
 
@@ -207,6 +210,7 @@ public:
     std::atomic<bool> enabled{true};
     std::atomic<uint32_t> logged{0u};
     std::atomic<bool> broken{false};
+    std::atomic<bool> leaked{false};
     Other other;
     WindowsClipboard clipboard;
     std::shared_ptr<ClipboardExchange> ours, theirs;
@@ -254,6 +258,7 @@ void test_private() {
         check(pair.announced({{CF_UNICODETEXT, wide(L"secret")}, {named(name), zero}}, 0u), "a private copy is announced as empty");
         check(pair.other_pastes(GM_CLIPBOARD_TEXT).empty(), "and cannot be fetched");
     }
+    check(!pair.leaked, "the log never has contents");
     check(pair.announced({{CF_UNICODETEXT, wide(L"C:\\file")}, {CF_HDROP, Bytes(64u)}}, 0u), "copied files are not shared");
     check(!pair.broken, "without trouble");
 }

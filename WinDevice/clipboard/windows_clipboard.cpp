@@ -93,6 +93,10 @@ bool put_text(const Bytes &text) {
     return put(CF_UNICODETEXT, wide.c_str(), (wide.size() + 1u) * sizeof(wchar_t));
 }
 
+std::string kinds(uint32_t formats) {
+    return formats == (kText | kImage) ? "text and an image" : formats == kText ? "text" : formats == kImage ? "an image" : "nothing to share";
+}
+
 const char *reason(const ClipboardPaste &paste) {
     switch (paste.refusal) {
     case GM_CLIPBOARD_REFUSED_CHANGED: return "it has changed on the other computer";
@@ -199,7 +203,9 @@ struct WindowsClipboard::Impl {
             }
         }
         if (const auto connection = current()) {
-            connection->local_copy(name, shareable());
+            const uint32_t found = shareable();
+            log("copied here: " + kinds(found));
+            connection->local_copy(name, found);
         }
     }
 
@@ -230,6 +236,7 @@ struct WindowsClipboard::Impl {
         if (!connection || (offered != 0u && !connection->offers(change))) {
             return;
         }
+        log("copied on the other computer: " + kinds(offered));
         const OpenedClipboard opened(self);
         if (!opened) {
             log("the other computer's copy was missed: another app is using the clipboard");
@@ -292,6 +299,7 @@ struct WindowsClipboard::Impl {
             log(std::string("could not paste from the other computer: ") + reason(*pasted));
             return nullptr;
         }
+        log("pasted from the other computer: " + std::to_string(pasted->contents.size()) + " bytes");
         return pasted;
     }
 
@@ -387,6 +395,7 @@ uint32_t WindowsClipboard::read(uint64_t copy, uint32_t format, std::vector<uint
             impl_->sequence = GetClipboardSequenceNumber();
         }
         if (format == GM_CLIPBOARD_TEXT) {
+            impl_->log("the other computer reads the text copied here: " + std::to_string(contents.size()) + " bytes");
             return 0u;
         }
         // Converting takes long, so other apps get the clipboard back first.
@@ -401,6 +410,7 @@ uint32_t WindowsClipboard::read(uint64_t copy, uint32_t format, std::vector<uint
             return GM_CLIPBOARD_REFUSED_UNAVAILABLE;
         }
         contents = std::move(png);
+        impl_->log("the other computer reads the image copied here: " + std::to_string(contents.size()) + " bytes");
         return 0u;
     } catch (const std::exception &error) {
         impl_->log(std::string("could not read the clipboard: ") + error.what());
