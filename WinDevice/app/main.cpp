@@ -33,6 +33,7 @@ constexpr UINT kQuit = 3u;  // Install-App.ps1 sends this too.
 constexpr UINT kPair = 4u;
 constexpr UINT kShareMouse = 5u;
 constexpr UINT kArrange = 6u;
+constexpr UINT kShareClipboard = 7u;
 constexpr uint16_t kDefaultPort = 51837u;
 
 std::unique_ptr<LogFile> log_file;
@@ -94,6 +95,17 @@ void set_share_mouse(bool shared) {
     log_file->write(shared ? "the mouse and keyboard are shared from now on" : "the mouse and keyboard are no longer shared");
 }
 
+bool shares_clipboard() { return read_text(kSettingsKey, L"ShareClipboard") == L"1"; }
+
+void set_share_clipboard(bool shared) {
+    if (!write_text(kSettingsKey, L"ShareClipboard", shared ? L"1" : L"0")) {
+        log_file->write("could not save the clipboard setting");
+        return;
+    }
+    streamer->share_clipboard(shared);
+    log_file->write(shared ? "the clipboard is shared from now on" : "the clipboard is no longer shared");
+}
+
 std::wstring status_text() {
     const Streamer::Status status = streamer->status();
     const std::wstring server = status.server.empty() ? L"the server" : widen(status.server);
@@ -131,6 +143,7 @@ void show_menu(HWND window) {
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
     AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse and keyboard");
+    AppendMenuW(menu, MF_STRING | (shares_clipboard() ? MF_CHECKED : 0u), kShareClipboard, L"Share my clipboard");
     AppendMenuW(menu, MF_STRING, kArrange, L"Arrange monitors...");
     AppendMenuW(menu, MF_STRING, kPair, L"Pair with a server...");
     AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
@@ -162,6 +175,8 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
             set_start_at_sign_in(!starts_at_sign_in());
         } else if (LOWORD(wide) == kShareMouse) {
             set_share_mouse(!shares_mouse());
+        } else if (LOWORD(wide) == kShareClipboard) {
+            set_share_clipboard(!shares_clipboard());
         } else if (LOWORD(wide) == kArrange) {
             open_desk_window(GetModuleHandleW(nullptr), *desk, {shares_mouse, set_share_mouse});
         } else if (LOWORD(wide) == kOpenLog) {
@@ -246,7 +261,7 @@ int run(HINSTANCE instance) {
         });
     streamer = std::make_unique<Streamer>(known ? std::filesystem::path(host).string() : std::string(),
                                           known ? static_cast<uint16_t>(std::stoul(port)) : kDefaultPort, save_address,
-                                          shares_mouse(), *desk, *log_file);
+                                          shares_mouse(), shares_clipboard(), *desk, *log_file);
 
     WNDCLASSW type{};
     type.lpfnWndProc = on_message;

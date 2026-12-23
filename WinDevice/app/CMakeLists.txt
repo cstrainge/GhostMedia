@@ -1,7 +1,7 @@
 add_executable(GhostMediaApp WIN32 desk_keeper.cpp desk_picture.cpp desk_window.cpp main.cpp mouse_sharing.cpp streamer.cpp)
 gm_add_program_info(GhostMediaApp GhostMedia.exe "GhostMedia")
 set_target_properties(GhostMediaApp PROPERTIES OUTPUT_NAME GhostMedia)
-target_link_libraries(GhostMediaApp PRIVATE GhostMediaWinCamera GhostMediaWinInput GhostMediaWinPairing shell32 advapi32 gdi32)
+target_link_libraries(GhostMediaApp PRIVATE GhostMediaWinCamera GhostMediaWinClipboard GhostMediaWinInput GhostMediaWinPairing shell32 advapi32 gdi32)
 target_compile_features(GhostMediaApp PRIVATE cxx_std_20)
 add_dependencies(GhostMediaApp GhostMediaPair) # The menu opens it.
 

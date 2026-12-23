@@ -80,6 +80,11 @@ void ClipboardExchange::wait(const std::shared_ptr<ClipboardPaste> &paste) {
     }
 }
 
+bool ClipboardExchange::offers(uint32_t change) const {
+    const std::lock_guard lock(mutex_);
+    return change != 0u && change == their_change_;
+}
+
 std::optional<std::vector<uint8_t>> ClipboardExchange::fetched_text(uint32_t change) const {
     const std::lock_guard lock(mutex_);
     return change != 0u && change == their_change_ ? text_ : std::nullopt;
