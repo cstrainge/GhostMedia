@@ -34,44 +34,8 @@ void require(gm_status status, const char *operation) {
 
 }
 
-// Waits for a signal or a precise time. A condition variable would round 2 ms up to 15.
-class InputConnection::Wake {
-public:
-    Wake()
-        : signal_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
-          timer_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)) {
-        if (signal_ == nullptr || timer_ == nullptr) {
-            close();
-            throw std::runtime_error("cannot create the mouse connection's timer");
-        }
-    }
-    ~Wake() { close(); }
-    Wake(const Wake &) = delete;
-    Wake &operator=(const Wake &) = delete;
-
-    void signal() { SetEvent(signal_); }
-    void wait(std::chrono::milliseconds limit) {
-        LARGE_INTEGER due{};
-        due.QuadPart = -limit.count() * 10'000;
-        const bool timed = SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE) != FALSE;
-        const HANDLE handles[]{signal_, timer_};
-        WaitForMultipleObjects(timed ? 2u : 1u, handles, FALSE, static_cast<DWORD>(limit.count()) + 20u);
-    }
-
-private:
-    void close() {
-        for (const HANDLE handle : {signal_, timer_}) {
-            if (handle != nullptr) {
-                CloseHandle(handle);
-            }
-        }
-    }
-    HANDLE signal_;
-    HANDLE timer_;
-};
-
 InputConnection::InputConnection(AttachTarget target, InputEndpoint &endpoint, Log log)
-    : target_(std::move(target)), endpoint_(endpoint), log_(std::move(log)), wake_(std::make_unique<Wake>()), thread_([this] { run(); }) {}
+    : target_(std::move(target)), endpoint_(endpoint), log_(std::move(log)), thread_([this] { run(); }) {}
 
 InputConnection::~InputConnection() {
     cancel();
@@ -80,7 +44,7 @@ InputConnection::~InputConnection() {
 
 void InputConnection::cancel() {
     cancelled_ = true;
-    wake_->signal();
+    wake_.signal();
 }
 
 void InputConnection::queue(const InputItem &item) {
@@ -98,7 +62,7 @@ void InputConnection::queue(const InputItem &item) {
             overflowed_ = true; // A missing click would be worse than a new connection.
         }
     }
-    wake_->signal();
+    wake_.signal();
 }
 
 void InputConnection::run() {
@@ -143,7 +107,7 @@ void InputConnection::exchange() {
     std::vector<uint8_t> wire;
     auto last_sent = Clock::now() - kActiveFor;
     while (!cancelled_) {
-        wake_->wait(Clock::now() - last_sent < kActiveFor ? kActivePoll : kIdlePoll);
+        wake_.wait(Clock::now() - last_sent < kActiveFor ? kActivePoll : kIdlePoll);
         batch.clear();
         {
             const std::lock_guard lock(mutex_);

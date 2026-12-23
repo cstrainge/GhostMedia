@@ -10,6 +10,8 @@ namespace {
 constexpr std::chrono::seconds kFirstPart{5};
 constexpr std::chrono::seconds kLaterPart{2};
 constexpr std::chrono::seconds kWhole{10};
+// If the connection itself is stuck. An app is waiting.
+constexpr std::chrono::seconds kStuck{11};
 
 [[noreturn]] void broken(const char *what) {
     throw std::runtime_error(what);
@@ -37,6 +39,14 @@ void ClipboardExchange::local_copy(uint64_t copy, uint32_t formats) {
     their_formats_ = 0u;
     prefetch_ = false;
     text_.reset();
+    wake();
+}
+
+// With the lock held, so that it is never called after end().
+void ClipboardExchange::wake() const {
+    if (wake_) {
+        wake_();
+    }
 }
 
 std::shared_ptr<ClipboardPaste> ClipboardExchange::paste(uint32_t change, uint32_t format, Clock::time_point now) {
@@ -55,13 +65,19 @@ std::shared_ptr<ClipboardPaste> ClipboardExchange::paste(uint32_t change, uint32
         }
         paste_ = wanted;
         paste_due_ = now + kWhole;
+        wake();
     }
     return wanted;
 }
 
 void ClipboardExchange::wait(const std::shared_ptr<ClipboardPaste> &paste) {
     std::unique_lock lock(mutex_);
-    settled_.wait(lock, [&] { return paste->done; });
+    if (!settled_.wait_for(lock, kStuck, [&] { return paste->done; })) {
+        settle(*paste, 0u, false);
+        if (paste_ == paste) {
+            paste_.reset();
+        }
+    }
 }
 
 std::optional<std::vector<uint8_t>> ClipboardExchange::fetched_text(uint32_t change) const {
@@ -305,6 +321,7 @@ std::vector<uint8_t> ClipboardExchange::next(Clock::time_point now) {
 void ClipboardExchange::end() {
     const std::lock_guard lock(mutex_);
     ended_ = true;
+    wake_ = nullptr;
     if (paste_) {
         settle(*paste_, 0u, false);
         paste_.reset();

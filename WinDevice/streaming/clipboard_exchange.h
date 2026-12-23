@@ -5,9 +5,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace ghostmedia::win {
@@ -41,13 +43,15 @@ class ClipboardExchange {
 public:
     using Clock = std::chrono::steady_clock;
 
-    // The client's copy wins when both computers copy at the same time.
-    ClipboardExchange(ClipboardHost &host, bool client) : host_(host), client_(client) {}
+    // The client's copy wins when both computers copy at the same time. wake tells the
+    // connection's thread that there is something to do. It must not call back.
+    ClipboardExchange(ClipboardHost &host, bool client, std::function<void()> wake = {})
+        : host_(host), client_(client), wake_(std::move(wake)) {}
 
     // Something was copied here. Without formats it is not to be shared.
     void local_copy(uint64_t copy, uint32_t formats);
 
-    // Starts to fetch. wait() then blocks until it is done, which next() makes sure of.
+    // Starts to fetch. wait() then blocks until it is done, but never much longer than docs/12 allows.
     std::shared_ptr<ClipboardPaste> paste(uint32_t change, uint32_t format, Clock::time_point now);
     void wait(const std::shared_ptr<ClipboardPaste> &paste);
     // Small text that was fetched in advance.
@@ -89,12 +93,14 @@ private:
     void take_offer(const gm_clipboard_header &header, uint32_t formats);
     void take_part(const gm_clipboard_header &header, const std::vector<uint8_t> &payload, Clock::time_point now);
     void finish_fetch(uint32_t refusal, bool ok);
+    void wake() const;
     void settle(ClipboardPaste &paste, uint32_t refusal, bool ok);
     std::vector<uint8_t> message(uint32_t type, const Asked &about, const std::vector<uint8_t> &payload = {}, uint32_t flags = 0u,
                                  uint32_t reason = 0u) const;
 
     ClipboardHost &host_;
     const bool client_;
+    std::function<void()> wake_; // Not after end().
     mutable std::mutex mutex_;
     std::condition_variable settled_;
     bool ended_ = false;
