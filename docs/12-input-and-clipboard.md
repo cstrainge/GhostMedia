@@ -294,21 +294,87 @@ even if its network or user-interface thread is blocked.
 
 ## 8. Clipboard
 
-- Version 1 carries plain text and PNG images. Files and rich text are left for later.
-- A change is announced with its formats and sizes. The data is fetched only when it is
-  pasted, within a short time limit because the pasting app waits for it. Small text may be
-  fetched in advance.
-- Limits: 1 MiB of text and 32 MiB for an image (tune), measured after compression. A
-  screenshot of a whole 4K screen has to fit. If something is too big, the app says so.
-  Images are decoded within fixed
-  size limits, because the data comes from another computer.
-- Anything that the copying app marked as concealed or excluded from clipboard monitoring,
-  as password managers do, is never announced.
-- A computer never announces what it just received, so copies cannot loop.
+Version 1 carries plain text and PNG images. Files and rich text are left for later.
+
+### Behaviour
+
+- A copy is announced with its formats. Text of up to 64 KiB is fetched at once. Anything
+  else is fetched only when it is pasted.
+- No clipboard work happens on the thread that handles the mouse and keyboard, and a
+  crossing never starts or waits for any.
+- Both computers need `share_clipboard`. Without its own, a computer announces nothing,
+  ignores `offer` and answers `request` with `refuse`. When it is withdrawn, the computer
+  sends an empty `offer`, stops any transfer and removes what it had promised locally.
+- Only changes made while the connection is attached are announced, never what was already
+  on the clipboard.
+- Anything that the copying app marked as concealed, transient or excluded from clipboard
+  monitoring, as password managers do, is announced as an empty `offer`. The other computer
+  then no longer offers the previous copy, and learns nothing about the new one.
+- A computer never announces what it put on its own clipboard for the other one, so copies
+  cannot loop.
 - Received content is marked as local to the computer where the platform allows it, so that
-  it does not travel on to the user's other devices. Images are converted to PNG.
+  it does not travel on to the user's other devices.
+
+### Messages
+
+The clipboard has its own TLS connection (document 03 section 4.9), attached with the magic
+`GMC1`. After that each message is a 16-byte header, in network byte order, and a payload.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | type |
+| 1 | 1 | format: 0 none, 1 text, 2 PNG |
+| 2 | 1 | flags: 1 = last part, only in `data` |
+| 3 | 1 | reason, only in `refuse` |
+| 4 | 4 | change: which copy this is about |
+| 8 | 4 | seen, only in `offer` |
+| 12 | 4 | payload length |
+
+Fields that a type does not use are 0. Anything else that is not described here closes the
+connection.
+
+| Type | Name | Sent by | Payload |
+| --- | --- | --- | --- |
+| 1 | `offer` | the computer where something was copied | one byte per format, each format once; none if there is nothing to share |
+| 2 | `request` | the other one | none |
+| 3 | `data` | the computer that offered | 1 to 65,536 bytes; empty only for empty text |
+| 4 | `refuse` | the computer that offered | none |
+| 5 | `cancel` | the computer that requested | none |
+
+- Each computer numbers its own offers from 1 and adds 1 each time. An offer replaces its
+  earlier ones. `seen` is the highest offer received from the other computer, or 0.
+- If both users copy at almost the same time, the two offers cross. An offer has crossed if
+  its `seen` is lower than the receiver's own latest offer. The client then ignores it and
+  the server accepts it, so both end up with the client's copy.
+- A computer has at most one request open. A `request` for an old change is answered with
+  `refuse`. A new offer doesn't stop a transfer that has started.
+- `data` parts arrive in order, and the last one has the flag. `refuse` can also end a
+  transfer that has started. Its reasons are 1 `changed`, 2 `not_permitted`, 3 `too_big` and
+  4 `unavailable`.
+- After `cancel`, parts that were already on their way are ignored until the last part or a
+  `refuse`. The computer that offered always sends one of the two, with `changed` if it
+  stopped early. Only then may another request be sent.
+
+### Contents and limits
+
+- Text is valid UTF-8 of up to 1 MiB, with LF line ends and no NUL. Each computer converts
+  line ends to and from its own.
+- An image is a PNG of up to 32 MiB, at most 16,384 pixels on a side and 64 million pixels
+  in all. The receiver counts the bytes as they arrive, and checks the size in the PNG
+  header before it decodes anything.
+- Something too big gets `refuse` with `too_big`, and the app that pastes gets nothing. The
+  GhostMedia app on the receiving computer says why.
+- The app that pastes waits for the data, so a fetch ends with `cancel` if nothing arrives
+  for 2 seconds, or after 10 seconds in all.
+- When the connection ends, the receiver removes what it promised but hadn't fetched. Text
+  that was already fetched stays.
+
+### To be tested
+
 - macOS may ask before an app reads the clipboard when nobody pasted. Sharing from the Mac
-  can therefore need the user to always allow GhostMedia. To be tested.
+  can therefore need the user to always allow GhostMedia.
+- Whether common apps on both computers accept an image that is supplied only when pasted.
+- How long a screenshot of a whole 4K screen takes over Wi-Fi.
 
 ## 9. Privacy
 

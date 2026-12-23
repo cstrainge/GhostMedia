@@ -413,6 +413,23 @@ section 7, the session and the other streams continue, and Windows sends another
 `stream.start` at most once every 2 seconds. `stream.stop`, `stream.close` and the end of
 the session close the input connection.
 
+### 4.9 Clipboard stream
+
+Both peers use this section only after hello negotiated `clipboard`, which means supported,
+not permitted. An open without it is `STATE_CONFLICT`. Document 12 section 8 describes what
+the stream carries.
+
+```json
+{"v":1,"id":14,"type":"stream.open","kind":"clipboard"}
+{"v":1,"id":15,"type":"stream.start","stream_id":5,"direction":"both"}
+```
+
+It works as the input stream does in section 4.8: at most one per session, no profile, UDP
+path, key epoch or `stream.rekey`, the same results and token rules, and at most one new
+`stream.start` every 2 seconds after the connection ends. Windows attaches with the magic
+`GMC1`. Neither request needs a permission; each computer checks its own `share_clipboard`
+for every message. The two streams don't depend on each other.
+
 ## 5. Events and error codes
 
 Events are ordered with responses over the TCP byte stream. Events are emitted
