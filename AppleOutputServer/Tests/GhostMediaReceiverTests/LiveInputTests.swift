@@ -361,7 +361,7 @@ func bothDirectionsShareOneConnection() throws {
     let isHidden = OSAllocatedUnfairLock(initialState: false)
     let source = MacInputSource(pointer: SourcePointer(
         place: { .zero }, move: { _ in }, setHidden: { new in isHidden.withLock { $0 = new } },
-        mayCross: { true }, mustStop: { nil }))
+        blocker: { nil }, mustStop: { nil }))
     let rig = try Rig(source: source)
     _ = try rig.open()
     let wire = try rig.attach(token: rig.start())

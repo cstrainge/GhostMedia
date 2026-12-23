@@ -107,6 +107,9 @@ public struct InputSource {
 
     /// True while the mouse belongs to the other computer, so local apps must not see it.
     public var isControlling: Bool { state == .controlling }
+    public var hasLocalButton: Bool { !localButtons.isEmpty }
+    /// macOS reported movement without a button, so a release was missed.
+    public mutating func forgetLocalButtons() { localButtons = [] }
     public var isAsking: Bool { state == .asking }
     /// Something is down whose release local apps must not see either.
     public var isHolding: Bool { !takenKeys.isEmpty || !takenButtons.isEmpty }

@@ -277,6 +277,7 @@ public final class LiveInput: @unchecked Sendable {
         case .refused(let reason):
             log.notice("the client refused: \(String(describing: reason), privacy: .public)")
         case .noAnswer: log.notice("the client did not answer in time")
+        case .blocked(let why): log.notice("the pointer stays on this Mac: \(why, privacy: .public)")
         }
     }
 

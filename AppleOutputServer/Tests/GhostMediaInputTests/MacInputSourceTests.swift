@@ -10,14 +10,14 @@ private let pc = [DeskMonitor(id: 9, isMain: true, x: 0, y: 0, width: 2000, heig
 
 /// Made-up events and a made-up pointer. Nothing here touches the real ones.
 private final class Rig {
-    final class Pointer { var place = CGPoint(x: 0, y: 400), isHidden = false, moves = 0, stop: InputSource.End? }
+    final class Pointer { var place = CGPoint(x: 0, y: 400), blocker: String?, isHidden = false, moves = 0, stop: InputSource.End? }
     let pointer = Pointer()
     let source: MacInputSource
     init(natural: Bool = false) throws {
         source = MacInputSource(pointer: SourcePointer(
             place: { [pointer] in pointer.place },
             move: { [pointer] in (pointer.place, pointer.moves) = ($0, pointer.moves + 1) },
-            setHidden: { [pointer] in pointer.isHidden = $0 }, mayCross: { true },
+            setHidden: { [pointer] in pointer.isHidden = $0 }, blocker: { [pointer] in pointer.blocker },
             mustStop: { [pointer] in pointer.stop }), isScrollingNatural: { natural })
         source.connect(tapping: false)
         source.setDesk(try Desk(
@@ -193,4 +193,27 @@ private final class Rig {
     let waited = ProcessInfo.processInfo.systemUptime - start
     #expect(!rig.pointer.isHidden && waited > 0.8 && waited < 1.3)
     #expect(!rig.source.isActive)
+}
+
+@Test func aReleaseThatWasNeverSeenDoesNotHoldThePointerHere() throws {
+    let rig = try Rig()
+    let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 500, y: 400), mouseButton: .left)!
+    #expect(!rig.source.handle(.leftMouseDown, down, isTaking: false))
+    // The client takes control before the button is let go.
+    rig.source.setControlled(true)
+    let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: CGPoint(x: 500, y: 400), mouseButton: .left)!
+    #expect(!rig.source.handle(.leftMouseUp, up, isTaking: false))
+    rig.source.setControlled(false)
+    try rig.take()
+}
+
+@Test func aBlockedCrossingSaysWhyOnce() throws {
+    let rig = try Rig()
+    rig.pointer.blocker = "test"
+    for _ in 0..<20 { rig.move(-10, at: CGPoint(x: 0, y: 400)) }
+    #expect(rig.sent().isEmpty)
+    #expect(rig.source.takeEvents() == [.blocked("test")])
+    rig.move(10, at: CGPoint(x: 300, y: 400))
+    rig.pointer.blocker = nil
+    try rig.take()
 }

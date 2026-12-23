@@ -9,8 +9,8 @@ public struct SourcePointer {
     var place: () -> CGPoint?
     var move: (CGPoint) -> Void
     var setHidden: (Bool) -> Void
-    /// False while an app hides the pointer or a password field is protected.
-    var mayCross: () -> Bool
+    /// Why the pointer has to stay on this Mac, or nil.
+    var blocker: () -> String?
     /// The session is locked, or a password field became protected during control.
     var mustStop: () -> InputSource.End?
 
@@ -23,7 +23,10 @@ public struct SourcePointer {
                 if $0 { CGDisplayHideCursor(CGMainDisplayID()) }
                 else { CGDisplayShowCursor(CGMainDisplayID()) }
             },
-            mayCross: { !IsSecureEventInputEnabled() && gm_cursor_is_visible() },
+            blocker: {
+                if IsSecureEventInputEnabled() { return "a password field is protected" }
+                return gm_cursor_is_visible() ? nil : "an app hides the pointer"
+            },
             mustStop: {
                 if isLocked() { return .locked }
                 return IsSecureEventInputEnabled() ? .stopped : nil
@@ -55,6 +58,7 @@ public final class MacInputSource: @unchecked Sendable {
     private var leftFrom = CGPoint.zero
     private var endedAt: Double?
     private var drifts = 0
+    private var lastBlocker: String?
     private var scrollRemainder = CGVector.zero
     private var events: [Event] = []
     private var taps: Taps?
@@ -65,6 +69,8 @@ public final class MacInputSource: @unchecked Sendable {
         case ended(InputSource.End, drifts: Int)
         case refused(InputRefusal)
         case noAnswer
+        /// The pointer was pushed at the edge, but had to stay here.
+        case blocked(String)
     }
 
     /// Movement that waits to be sent is merged. Everything else keeps its order.
@@ -213,7 +219,15 @@ public final class MacInputSource: @unchecked Sendable {
             guard let desk else { return false }
             let place = event.location
             var seen = desk.pointer(at: place, moving: CGVector(dx: Double(x), dy: Double(y)), mayCross: true)
-            if seen.exit != nil { seen.mayCross = pointer.mayCross() }
+            if type == .mouseMoved { core.forgetLocalButtons() }
+            var blocker: String?
+            if seen.exit != nil {
+                blocker = pointer.blocker()
+                seen.mayCross = blocker == nil
+                if blocker == nil, core.hasLocalButton { blocker = "a button is held" }
+            }
+            if let blocker, blocker != lastBlocker { events.append(.blocked(blocker)) }
+            lastBlocker = blocker
             leftFrom = place
             core.moved(x: x, y: y, pointer: seen, at: now)
             return false
