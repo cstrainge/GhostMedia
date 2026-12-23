@@ -118,11 +118,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard CommandLine.arguments.contains("--phase3-test") else {
                 let microphone = LiveMicrophone()
                 let camera = LiveCamera(capture: AppleCameraCapture())
+                let desk = MacInputDesk()
                 let input = LiveInput(
                     injector: GuardedInput(
                         MacInputEvents.live(),
                         helper: Bundle.main.url(forAuxiliaryExecutable: "GhostMediaInputGuard")),
-                    environment: MacInputDesk(),
+                    environment: desk,
+                    source: MacInputSource(pointer: .live(isLocked: { desk.isLocked })),
                     requestAccess: MacInputDesk.requestAccess)
                 let pasteboard = MacPasteboard()
                 let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }

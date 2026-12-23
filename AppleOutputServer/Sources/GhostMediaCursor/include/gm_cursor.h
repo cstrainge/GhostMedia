@@ -12,4 +12,8 @@ bool gm_cursor_is_visible(void);
  * an app stays where it is. Needs Accessibility. Returns whether macOS took the event. */
 bool gm_pointer_move_relative(int32_t dx, int32_t dy);
 
+/* Lets this app hide the pointer while another one is in front. macOS has no documented way.
+ * Returns whether it worked. */
+bool gm_pointer_allow_hiding_in_background(void);
+
 #endif

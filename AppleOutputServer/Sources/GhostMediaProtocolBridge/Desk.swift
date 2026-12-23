@@ -93,6 +93,23 @@ public struct DeskRect: Equatable, Sendable {
     public let width, height: UInt32
 }
 
+/// The ways from one computer to the other.
+public struct DeskCrossings: @unchecked Sendable {  // Plain numbers from C.
+    fileprivate let raw: [gm_desk_crossing]
+
+    /// Where the pointer arrives when it leaves there, or nil at a wall.
+    public func beyond(
+        monitor: UInt32, edge: InputEdge, position: UInt16
+    ) -> (edge: InputEdge, monitor: UInt32, position: UInt16)? {
+        var arrival = gm_desk_arrival()
+        guard gm_desk_cross(
+            raw, raw.count, monitor, edge.rawValue, UInt32(position), &arrival) == GM_OK,
+            arrival.monitor != 0, let edge = InputEdge(rawValue: arrival.edge)
+        else { return nil }
+        return (edge, arrival.monitor, UInt16(clamping: arrival.position))
+    }
+}
+
 /// What the computers tell each other about the desk. `number` counts from 1 in its list.
 public enum DeskEvent: Equatable, Sendable {
     case monitor(DeskMonitor, number: Int, count: Int)
@@ -158,6 +175,20 @@ public struct Desk: Equatable, Sendable {
             == GM_OK, let result = DeskPlace(place)
         else { throw InputStreamError.malformed }
         return result
+    }
+
+    /// Every way from this computer to the other, or back.
+    public func crossings(back: Bool = false) throws -> DeskCrossings {
+        var place = try (back ? self.place.flipped() : self.place).raw
+        let (from, to) = back ? (other, own) : (own, other)
+        var count = 0
+        var crossings = [gm_desk_crossing](
+            repeating: gm_desk_crossing(), count: Int(GM_MAX_DESK_EXITS))
+        guard gm_desk_crossings(
+            from.map(\.raw), from.count, to.map(\.raw), to.count, &place, &crossings,
+            crossings.count, &count) == GM_OK
+        else { throw InputStreamError.malformed }
+        return DeskCrossings(raw: Array(crossings.prefix(count)))
     }
 
     /// The parts of this computer's edges that lead to the other.

@@ -125,6 +125,20 @@ Refusals: 1 no permission, 2 locked, 3 busy, 4 unavailable. Reasons for leaving:
 2 shortcut (not used), 3 local input, 4 permission withdrawn, 5 locked, 6 `accept` came too late,
 7 the app is ending.
 
+### Both directions on one connection
+
+- The control number says which computer is the source, for every message including `alive`
+  and its answer: odd is the client, even is the server.
+- Each side has one sequence count for everything that it sends.
+- If both ask at the same time, the client wins. The server drops its own request and
+  answers the client's. The client refuses the server's request as busy, and the server
+  ignores that late answer.
+- While one computer controls the other, a request the other way is refused as busy.
+- While a computer is being controlled it sends no input of its own, and injected input never
+  counts as its own.
+- An open connection does not mean that the peer allows control. If it does not, `enter` is
+  refused with no permission.
+
 ## 5. Crossing an edge
 
 The arrangement (below) says which edge leads where. The first test build has none yet: the

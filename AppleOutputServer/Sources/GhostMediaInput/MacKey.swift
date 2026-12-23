@@ -50,6 +50,23 @@ public enum MacKey: Equatable, Sendable {
         }
     }
 
+    /// The HID usage of a key on this Mac's own keyboard, for sending it to the other computer.
+    /// Nil for a key that has none, such as Fn.
+    static func usage(ofKeyCode code: CGKeyCode) -> UInt32? { usages[code] }
+
+    private static let usages: [CGKeyCode: UInt32] = {
+        // Two usages can mean one Mac key. The lower one is the ordinary key.
+        var usages = Dictionary(codes.map { ($1, $0) }, uniquingKeysWith: min)
+        for (usage, modifier) in modifiers { usages[modifier.rawValue] = usage }
+        usages[0x39] = 0x39  // Caps Lock.
+        return usages
+    }()
+
+    /// The same for an `NX_KEYTYPE` value, on the consumer page.
+    static func usage(ofMedia type: Int) -> UInt32? {
+        consumerMedia.first { $0.value == type }?.key
+    }
+
     /// Whether holding it down repeats it.
     var isRepeating: Bool {
         switch self {
