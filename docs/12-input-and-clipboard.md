@@ -158,9 +158,8 @@ The pointer looked stuck because it kept going back and forth. Test for bounces 
 Both apps have an arrangement screen. It shows this computer's monitors and those of every
 paired computer that may share a keyboard and mouse, as they stand on the desk.
 
-- **The source's arrangement counts.** The computer whose mouse is in use decides where each
-  crossing leads. When a computer becomes the source for the first time, it starts from the
-  other one's arrangement, since the desk is the same.
+- **Both computers show the same desk.** Either user can change it, and the other screen
+  follows. The computer whose mouse is in use works out where each crossing leads.
 - The user drags a computer, and all its monitors move together. How they stand relative to
   each other comes from its system settings, and the screen follows when those change.
 - Every monitor of every computer is drawn to one scale by its size in real pixels, and
@@ -177,7 +176,10 @@ paired computer that may share a keyboard and mouse, as they stand on the desk.
 - The screen says which computer is the source, who has given permission, and why an edge
   does not work, if it does not. A button shows a large number on each monitor.
 
-#### Messages (draft, not built)
+#### Messages
+
+The three messages and the geometry are in the shared code. The changes to `enter`, `leave`
+and the attach magic are not built yet; both apps switch to them together.
 
 They go over the input connection, so they need no other permission or connection, and are
 the same in both directions. They have the usual 32 bytes, with their own use of some fields.
@@ -193,7 +195,7 @@ offset size monitor (11)                exit (12)                  place (13)
 8      4    sequence                    sequence                   sequence
 12     4    signed x                    0                          signed offset along the
                                                                    edge, in real pixels
-16     4    signed y                    0                          0
+16     4    signed y                    0                          revision
 20     2+2  width, height               first and last position    20, 4 bytes: the
                                         along the edge, 0 to 65535 receiver's monitor ID
 24     2+2  width, height in pixels     0                          0
@@ -205,30 +207,39 @@ offset size monitor (11)                exit (12)                  place (13)
   sent in order when the connection starts and whenever it changes. The receiver uses it once
   the last one has arrived. IDs are nonzero, unique in the list, and stay the same after a
   restart where the system allows it. An unknown ID is a new monitor.
-- `exit` is sent by the source, about the target's monitors. The list, up to 64 long, replaces
-  the last one when it is complete. The source sends it after it has the target's monitors and
-  again when anything changes. An empty list is one message without exits. Until a target has
-  exits, control goes home only in the other ways of section 7.
+- `exit` is sent by the source, about the target's monitors, and before `enter`. The list, up
+  to 64 long, replaces the last one when it is complete. The source sends it once it has the
+  target's monitors and again when anything changes. An empty list is one message without
+  exits. Exits on one edge do not overlap; the first position is not after the last, and both
+  belong to the exit. Until a target has exits, control goes home only in the other ways of
+  section 7.
+- Number 1 always starts a new list. Other kinds may come between the messages of a list.
 - `place` says how the two computers stand: the receiver's monitor touches that edge of the
   sender's monitor. The offset is from the top or left end of the sender's edge to the top or
   left end of the receiver's monitor. All other positions follow from it and the two lists.
-  - The client sends its own first, once it has both lists. If that says "not placed", the
-    server answers with its own, if it has one. So both screens show the same desk.
-  - After that, either side sends it when its user moves a computer. The last one counts. If
-    they cross on the way, the client's wins, and it sends its own again.
+  - Each drag, on either computer, uses the highest revision seen plus 1. The higher revision
+    wins, and the client's wins a tie. A place that was never set has revision 0.
+  - Both sides save it with its revision, and send theirs once they have both lists. That also
+    settles a drag made while the other computer was off.
+  - If a monitor it names is missing, or the two no longer touch, the saved place stays as it
+    is. Until that changes, the computer is attached on the same side by its nearest monitor.
 - `enter` changes: the edge is the one of the **target's** monitor where the pointer arrives,
   the position is along that edge, and offset 20 holds that monitor's ID.
-- `leave` through an edge gives the number of the exit at offset 20. Its position is along the
-  whole edge of that exit's monitor. The source works out what lies beyond.
+- `leave` through an edge has the edge of the target's monitor at offset 20, 1 byte, and that
+  monitor's ID at offset 24, with the position along the whole edge. The source works out what
+  lies beyond, and takes the mouse home if it does not know the monitor.
 - An exit or `enter` can name a monitor that was unplugged a moment ago. The target ignores
   such an exit, and arrives on its main monitor instead. An ID of 0, a list out of order or
   one longer than allowed closes the connection.
+- The attach magic becomes `GMI2`, so that a build with the older `enter` and `leave` is
+  refused at once. Only unreleased builds have them.
+
+The geometry is shared code too: from two monitor lists and a place it makes the rectangles to
+draw and the exits. Two versions of it would disagree sooner or later, most likely where a
+computer mixes scale factors.
 
 A mouse can go from one target straight to another: the source ends one control and starts the
 next, and targets never need to know each other.
-
-Only builds that were never released use the older `enter` and `leave`, so there is no way to
-mix the two. Both computers must be updated together.
 
 Today a PC holds one paired server. The screen is built for several, and works with one.
 

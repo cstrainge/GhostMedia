@@ -3,6 +3,7 @@ include(GNUInstallDirs)
 add_library(gm_core STATIC
     core/gm_control.cpp
     core/gm_crypto.cpp
+    core/gm_desk.cpp
     core/gm_core.cpp
     core/gm_input.cpp
     core/gm_jitter.cpp
@@ -97,6 +98,15 @@ if(GM_BUILD_TESTS)
         target_compile_options(gm_input_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME gm_input_tests COMMAND gm_input_tests)
+
+    add_executable(gm_desk_tests tests/gm_desk_tests.cpp)
+    target_link_libraries(gm_desk_tests PRIVATE GhostMedia::Core)
+    if(MSVC)
+        target_compile_options(gm_desk_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(gm_desk_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME gm_desk_tests COMMAND gm_desk_tests)
 
     add_executable(gm_core_c_abi_tests
         tests/gm_core_c_abi_tests.c)
