@@ -1,7 +1,7 @@
 import Foundation
 import GhostMediaCore
 
-public enum InputEdge: UInt32, CaseIterable, Sendable {
+public enum InputEdge: UInt32, CaseIterable, Codable, Sendable {
     case left = 1, right, top, bottom
 
     public var opposite: InputEdge {
@@ -96,6 +96,41 @@ public struct InputMessageCodec: Sendable {
         guard status == GM_OK else { throw InputStreamError.malformed }
         lastSent += 1
         return Data(bytes)
+    }
+
+    public mutating func encode(_ event: DeskEvent) throws -> Data {
+        guard lastSent < .max else { throw InputStreamError.exhausted }
+        var raw = event.raw
+        raw.struct_size = MemoryLayout<gm_desk_message>.size
+        raw.abi_version = UInt32(GM_ABI_VERSION)
+        raw.sequence = lastSent + 1
+        var bytes = [UInt8](repeating: 0, count: Self.messageBytes)
+        let status = bytes.withUnsafeMutableBufferPointer {
+            gm_desk_encode_message(&raw, gm_mut_bytes(data: $0.baseAddress, size: $0.count))
+        }
+        guard status == GM_OK else { throw InputStreamError.malformed }
+        lastSent += 1
+        return Data(bytes)
+    }
+
+    /// The first byte tells the two sorts of message apart.
+    public static func isDeskMessage(_ data: Data) -> Bool {
+        data.first.map { (GM_INPUT_MONITOR.rawValue...GM_INPUT_PLACE.rawValue).contains(.init($0)) }
+            ?? false
+    }
+
+    public mutating func decodeDesk(_ data: Data) throws -> DeskEvent {
+        var raw = gm_desk_message()
+        raw.struct_size = MemoryLayout<gm_desk_message>.size
+        let status = [UInt8](data).withUnsafeBufferPointer {
+            gm_desk_decode_message(gm_bytes(data: $0.baseAddress, size: $0.count), &raw)
+        }
+        guard status == GM_OK, let event = DeskEvent(raw) else { throw InputStreamError.malformed }
+        guard lastReceived < .max, raw.sequence == lastReceived + 1 else {
+            throw InputStreamError.outOfSequence
+        }
+        lastReceived = raw.sequence
+        return event
     }
 
     public mutating func decode(_ data: Data) throws -> InputMessage {
