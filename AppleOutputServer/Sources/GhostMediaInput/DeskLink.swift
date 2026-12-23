@@ -22,6 +22,9 @@ public struct DeskLink: Sendable {
         (self.own, self.other, self.saved, self.isClient) = (own, other, saved, isClient)
     }
 
+    /// The peer's list has arrived over this connection.
+    public var isInStep: Bool { hasSentPlace }
+
     /// Nil until both lists are known.
     public var desk: Desk? {
         guard !other.isEmpty else { return nil }

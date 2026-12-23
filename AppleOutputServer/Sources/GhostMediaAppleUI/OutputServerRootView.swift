@@ -5,8 +5,13 @@ import SwiftUI
 public struct OutputServerRootView: View {
     private let configuration: HostConfiguration
     private let model: OutputServerModel
+    private let arrange: () -> Void
 
-    public init(configuration: HostConfiguration, model: OutputServerModel) {
+    public init(
+        configuration: HostConfiguration, model: OutputServerModel,
+        arrange: @escaping () -> Void = {}
+    ) {
+        self.arrange = arrange
         self.configuration = configuration
         self.model = model
     }
@@ -50,7 +55,8 @@ public struct OutputServerRootView: View {
                 }
                 .frame(width: 330, alignment: .leading)
                 if model.pairing != nil || model.pairingError != nil {
-                    ClientView(model: model).frame(maxWidth: .infinity, alignment: .leading)
+                    ClientView(model: model, arrange: arrange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -80,12 +86,15 @@ public struct OutputServerRootView: View {
 /// The menu in MACOS_UX.md: status, pause, the microphone, camera and control if allowed, details, and quit.
 public struct OutputServerMenu: View {
     private let model: OutputServerModel
+    private let arrange: () -> Void
     private let showDetails: () -> Void
     private let quit: () -> Void
 
     public init(
-        model: OutputServerModel, showDetails: @escaping () -> Void, quit: @escaping () -> Void
+        model: OutputServerModel, arrange: @escaping () -> Void = {},
+        showDetails: @escaping () -> Void, quit: @escaping () -> Void
     ) {
+        self.arrange = arrange
         self.model = model
         self.showDetails = showDetails
         self.quit = quit
@@ -111,6 +120,7 @@ public struct OutputServerMenu: View {
         if let control = model.snapshot.control, control.isAllowed {
             Divider()
             Text(control.statusText)
+            Button("Arrange Monitors…") { arrange() }
         }
         Divider()
         Button("Show Details") { showDetails() }
