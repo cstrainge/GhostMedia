@@ -2,10 +2,10 @@
 
 #include "attached_link.h"
 #include "input_endpoint.h"
+#include "stream_connection.h"
 
 #include <atomic>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -15,22 +15,20 @@ namespace ghostmedia::win {
 
 // The input connection (docs/12). It runs on its own thread and ends by itself when
 // anything is wrong.
-class InputConnection {
+class InputConnection final : public StreamConnection {
 public:
     using Log = std::function<void(const std::string &)>;
 
     InputConnection(AttachTarget target, InputEndpoint &endpoint, Log log);
     // Can take the target's silence_ms if the server is not answering.
-    ~InputConnection();
+    ~InputConnection() override;
     InputConnection(const InputConnection &) = delete;
     InputConnection &operator=(const InputConnection &) = delete;
 
-    void cancel();
-    bool finished() const { return finished_; }
+    void cancel() override;
+    bool finished() const override { return finished_; }
 
 private:
-    class Wake;
-
     void run();
     void exchange();
     void queue(const InputItem &item);
@@ -39,7 +37,7 @@ private:
     InputEndpoint &endpoint_;
     const Log log_;
     std::mutex mutex_;
-    std::unique_ptr<Wake> wake_;
+    Wake wake_;
     std::vector<InputItem> outgoing_;
     bool overflowed_ = false;
     std::atomic<bool> cancelled_{false};

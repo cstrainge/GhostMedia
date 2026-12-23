@@ -169,13 +169,16 @@ struct StreamSession::Impl {
                 camera_stopped_by_server(info.reason);
                 continue;
             }
-            if (info.kind == GM_CONTROL_EVENT_STREAM_STOPPED && input_stream_id != 0u && info.stream_id == input_stream_id) {
-                input_started = false;
-                if (input) {
-                    input->cancel();
+            if (SharedStream *const shared = info.kind != GM_CONTROL_EVENT_STREAM_STOPPED || info.stream_id == 0u ? nullptr
+                                             : info.stream_id == input.stream_id                                 ? &input
+                                             : info.stream_id == clipboard.stream_id                             ? &clipboard
+                                                                                                                 : nullptr) {
+                shared->started = false;
+                if (shared->connection) {
+                    shared->connection->cancel();
                 }
-                input_retry_at = Clock::now() + config.input_failure_retry;
-                log(std::string("the Mac stopped sharing the mouse: ") + info.reason);
+                shared->retry_at = Clock::now() + config.input_failure_retry;
+                log(std::string("the Mac stopped sharing the ") + shared->name + ": " + info.reason);
                 continue;
             }
             if (info.kind == GM_CONTROL_EVENT_CAMERA_PERMITTED) {
@@ -423,69 +426,91 @@ struct StreamSession::Impl {
         }
     }
 
-    // The mouse. Its connection stays open while the user shares it, so that crossing is
-    // immediate. Like the camera, it may not end the sound.
+    // The mouse and the clipboard. Each connection stays open while the user shares it, so
+    // that nothing has to wait for one. Like the camera, they may not end the sound.
 
-    void input_failed(const std::string &code) {
-        input_retry_at = Clock::now() + config.input_failure_retry;
-        if (code != input_problem) {
-            input_problem = code;
-            log("the Mac did not start sharing the mouse: " + code);
+    struct SharedStream {
+        const char *kind;
+        const char *name; // For the log.
+        std::function<bool()> enabled;
+        std::function<std::unique_ptr<StreamConnection>(AttachTarget)> connect;
+        bool offered = false;
+        uint32_t stream_id = 0u;
+        bool started = false; // As far as the server has said.
+        std::unique_ptr<StreamConnection> connection;
+        Clock::time_point retry_at{};
+        std::string problem;
+    };
+
+    void sharing_failed(SharedStream &shared, const std::string &code) {
+        shared.retry_at = Clock::now() + config.input_failure_retry;
+        if (code != shared.problem) {
+            shared.problem = code;
+            log(std::string("the Mac did not start sharing the ") + shared.name + ": " + code);
         }
     }
 
-    void start_input() {
-        if (input_stream_id == 0u) {
-            const auto opened = request_or_error("stream.open", "\"kind\":\"input\"");
+    void start_sharing(SharedStream &shared) {
+        if (shared.stream_id == 0u) {
+            const auto opened = request_or_error("stream.open", std::string("\"kind\":\"") + shared.kind + "\"");
             if (opened.kind == GM_CONTROL_RESPONSE_ERROR) {
-                input_failed(opened.error_code);
+                sharing_failed(shared, opened.error_code);
                 return;
             }
             if (opened.stream_id == 0u || opened.stream_id == speakers->stream_id() ||
-                (microphone && opened.stream_id == microphone->stream_id()) || opened.stream_id == camera_stream_id) {
-                throw std::runtime_error("server opened an invalid input stream");
+                (microphone && opened.stream_id == microphone->stream_id()) || opened.stream_id == camera_stream_id ||
+                opened.stream_id == input.stream_id || opened.stream_id == clipboard.stream_id) {
+                throw std::runtime_error(std::string("server opened an invalid stream for the ") + shared.name);
             }
-            input_stream_id = opened.stream_id;
+            shared.stream_id = opened.stream_id;
         }
         const auto started =
-            request_or_error("stream.start", "\"stream_id\":" + std::to_string(input_stream_id) + ",\"direction\":\"both\"");
+            request_or_error("stream.start", "\"stream_id\":" + std::to_string(shared.stream_id) + ",\"direction\":\"both\"");
         if (started.kind == GM_CONTROL_RESPONSE_ERROR) {
-            input_failed(started.error_code);
+            sharing_failed(shared, started.error_code);
             return;
         }
         if (started.attach_token[0] == '\0') {
-            throw std::runtime_error("server did not start the input stream correctly");
+            throw std::runtime_error(std::string("server did not correctly start the stream for the ") + shared.name);
         }
-        input_started = true;
-        input_problem.clear();
-        input_retry_at = Clock::now() + config.input_retry;
-        AttachTarget target = attach_target(input_stream_id, started.attach_token);
+        shared.started = true;
+        shared.problem.clear();
+        shared.retry_at = Clock::now() + config.input_retry;
+        AttachTarget target = attach_target(shared.stream_id, started.attach_token);
         target.silence_ms = static_cast<uint32_t>(config.input_silence.count());
-        input = std::make_unique<InputConnection>(std::move(target), *config.input, log);
+        shared.connection = shared.connect(std::move(target));
     }
 
-    void stop_input() {
-        if (input) {
-            input->cancel();
+    void stop_sharing(SharedStream &shared) {
+        if (shared.connection) {
+            shared.connection->cancel();
         }
-        if (input_started) {
-            input_started = false;
-            (void)request_or_error("stream.stop", "\"stream_id\":" + std::to_string(input_stream_id));
+        if (shared.started) {
+            shared.started = false;
+            (void)request_or_error("stream.stop", "\"stream_id\":" + std::to_string(shared.stream_id));
         }
     }
 
     // Called often by the control thread.
-    void drive_input() {
-        if (!input_offered) {
+    void drive_sharing(SharedStream &shared) {
+        if (!shared.offered) {
             return;
         }
-        if (input && input->finished()) {
-            input.reset();
+        if (shared.connection && shared.connection->finished()) {
+            shared.connection.reset();
         }
-        if (!config.input->enabled()) {
-            stop_input();
-        } else if (!input && Clock::now() >= input_retry_at) {
-            start_input();
+        if (!shared.enabled()) {
+            stop_sharing(shared);
+        } else if (!shared.connection && Clock::now() >= shared.retry_at) {
+            start_sharing(shared);
+        }
+    }
+
+    void close_sharing(SharedStream &shared) {
+        if (shared.stream_id != 0u) {
+            stop_sharing(shared);
+            (void)request_or_error("stream.close", "\"stream_id\":" + std::to_string(shared.stream_id));
+            shared.connection.reset();
         }
     }
 
@@ -709,7 +734,8 @@ struct StreamSession::Impl {
                 rekey_if_due(*speakers);
                 drive_microphone();
                 drive_camera();
-                drive_input();
+                drive_sharing(input);
+                drive_sharing(clipboard);
                 if (now >= next_ping) {
                     const std::string token = "ping-" + std::to_string(last_request_id + 1u);
                     if (token != request("ping", "\"token\":\"" + token + "\"").token) {
@@ -742,19 +768,17 @@ struct StreamSession::Impl {
         require_runtime(gm_runtime_tls_handshake(new_tls), "TLS handshake");
     }
 
-    gm_control_message_info say_hello(const std::string &udp_port_field, bool with_camera, bool with_input) {
+    gm_control_message_info say_hello(const std::string &udp_port_field, bool with_camera, bool with_input, bool with_clipboard) {
         return request("session.hello", "\"role\":\"win-client\",\"client_name\":\"" + escape_json(config.client_name) +
                                             "\",\"versions\":[1]," + udp_port_field +
                                             (config.microphone != nullptr ? ",\"microphone\":true" : "") +
-                                            (with_camera ? ",\"camera\":true" : "") + (with_input ? ",\"input\":true" : ""));
+                                            (with_camera ? ",\"camera\":true" : "") + (with_input ? ",\"input\":true" : "") +
+                                            (with_clipboard ? ",\"clipboard\":true" : ""));
     }
 
     void close_session() {
-        if (input_stream_id != 0u) {
-            stop_input();
-            (void)request_or_error("stream.close", "\"stream_id\":" + std::to_string(input_stream_id));
-            input.reset();
-        }
+        close_sharing(clipboard);
+        close_sharing(input);
         if (camera_stream_id != 0u) {
             stop_camera();
             (void)request_or_error("stream.close", "\"stream_id\":" + std::to_string(camera_stream_id));
@@ -801,12 +825,11 @@ struct StreamSession::Impl {
     Clock::time_point next_keyframe_request{};
     std::string camera_problem;
 
-    bool input_offered = false;
-    uint32_t input_stream_id = 0u;
-    bool input_started = false; // As far as the server has said.
-    std::unique_ptr<InputConnection> input;
-    Clock::time_point input_retry_at{};
-    std::string input_problem;
+    SharedStream input{"input", "mouse", [this] { return config.input->enabled(); },
+                       [this](AttachTarget target) { return std::make_unique<InputConnection>(std::move(target), *config.input, log); }};
+    SharedStream clipboard{"clipboard", "clipboard", [this] { return config.clipboard->enabled(); }, [this](AttachTarget target) {
+                               return std::make_unique<ClipboardConnection>(std::move(target), *config.clipboard, log);
+                           }};
 
     std::mutex microphone_mutex;
     std::shared_ptr<MediaChannel> incoming_microphone; // The receiver thread's view of it.
@@ -845,20 +868,22 @@ void StreamSession::connect() {
     const std::string udp_port = "\"udp_port\":" + std::to_string(local_port);
 
     gm_control_message_info hello{};
-    for (bool with_camera = self.config.camera != nullptr, with_input = self.config.input != nullptr;;) {
+    for (bool with_camera = self.config.camera != nullptr, with_input = self.config.input != nullptr,
+              with_clipboard = self.config.clipboard != nullptr;;) {
         const auto asked = Clock::now();
         try {
-            hello = self.say_hello(udp_port, with_camera, with_input);
+            hello = self.say_hello(udp_port, with_camera, with_input, with_clipboard);
             break;
         } catch (const std::exception &) {
             // An older Mac app closes the connection when it reads an unknown field. Leave
             // out the newest one first.
-            if ((!with_camera && !with_input) || Clock::now() - asked > std::chrono::seconds(2)) {
+            if ((!with_camera && !with_input && !with_clipboard) || Clock::now() - asked > std::chrono::seconds(2)) {
                 throw;
             }
-            self.log(with_input ? "this Mac app may not support sharing the mouse yet"
+            self.log(with_clipboard ? "this Mac app may not support sharing the clipboard yet"
+                     : with_input ? "this Mac app may not support sharing the mouse yet"
                                 : "this Mac app does not support the camera yet");
-            (with_input ? with_input : with_camera) = false;
+            (with_clipboard ? with_clipboard : with_input ? with_input : with_camera) = false;
         }
         self.open_control_connection();
     }
@@ -869,9 +894,13 @@ void StreamSession::connect() {
     }
     self.microphone_offered = self.config.microphone != nullptr && hello.microphone != 0u;
     self.camera_offered = self.config.camera != nullptr && hello.camera != 0u;
-    self.input_offered = self.config.input != nullptr && hello.input != 0u;
-    if (self.config.input != nullptr && self.config.input->enabled() && !self.input_offered) {
+    self.input.offered = self.config.input != nullptr && hello.input != 0u;
+    if (self.config.input != nullptr && self.config.input->enabled() && !self.input.offered) {
         self.log("the mouse stays here: this Mac app cannot receive it yet");
+    }
+    self.clipboard.offered = self.config.clipboard != nullptr && hello.clipboard != 0u;
+    if (self.config.clipboard != nullptr && self.config.clipboard->enabled() && !self.clipboard.offered) {
+        self.log("the clipboard is not shared: this Mac app cannot do so yet");
     }
     self.server_udp_port = static_cast<uint16_t>(hello.udp_port);
 

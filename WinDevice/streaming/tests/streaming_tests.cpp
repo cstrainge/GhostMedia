@@ -70,6 +70,74 @@ struct AudioPacket {
     std::vector<uint8_t> payload;
 };
 
+// A clipboard that is only a variable.
+class TestClipboard final : public ClipboardEndpoint {
+public:
+    using Bytes = std::vector<uint8_t>;
+
+    bool enabled() const override { return on; }
+    void begin(std::shared_ptr<ClipboardExchange> exchange) override {
+        const std::lock_guard lock(mutex_);
+        exchange_ = std::move(exchange);
+        ++begins;
+    }
+    void end() override {
+        const std::lock_guard lock(mutex_);
+        if (exchange_) {
+            exchange_->end();
+            exchange_ = nullptr;
+            ++ends;
+        }
+    }
+    uint32_t read(uint64_t copy, uint32_t, Bytes &contents) override {
+        const std::lock_guard lock(mutex_);
+        contents = here_;
+        return copy == copy_ ? 0u : GM_CLIPBOARD_REFUSED_CHANGED;
+    }
+    void offered(uint32_t change, uint32_t) override { promise = change; }
+
+    void copy(Bytes contents, uint32_t format) {
+        std::shared_ptr<ClipboardExchange> exchange;
+        uint64_t copy = 0u;
+        {
+            const std::lock_guard lock(mutex_);
+            here_ = std::move(contents);
+            copy = ++copy_;
+            exchange = exchange_;
+        }
+        promise = 0u;
+        if (exchange) {
+            exchange->local_copy(copy, 1u << format);
+        }
+    }
+    // As an app would, so it blocks.
+    std::shared_ptr<ClipboardPaste> paste(uint32_t format) {
+        std::shared_ptr<ClipboardExchange> exchange;
+        {
+            const std::lock_guard lock(mutex_);
+            exchange = exchange_;
+        }
+        if (!exchange) {
+            return std::make_shared<ClipboardPaste>();
+        }
+        const auto result = exchange->paste(promise, format, std::chrono::steady_clock::now());
+        exchange->wait(result);
+        return result;
+    }
+    bool connected() const { return begins > ends; }
+
+    std::atomic<bool> on{true};
+    std::atomic<uint32_t> begins{0u};
+    std::atomic<uint32_t> ends{0u};
+    std::atomic<uint32_t> promise{0u};
+
+private:
+    std::mutex mutex_;
+    std::shared_ptr<ClipboardExchange> exchange_;
+    Bytes here_;
+    uint64_t copy_ = 0u;
+};
+
 class TestServer {
 public:
     TestServer(const Identity &server, const Identity &client, uint16_t listen_port = 0u,
@@ -106,6 +174,7 @@ public:
         }
         stop_video();
         stop_input();
+        stop_clipboard();
     }
 
     uint16_t port = 0u;
@@ -131,6 +200,14 @@ public:
     std::atomic<uint32_t> keyframe_requests{0u};
     std::atomic<uint32_t> attached{0u};
     std::atomic<bool> unknown_camera{false};   // Behaves like an app from before the camera.
+    std::atomic<bool> unknown_clipboard{false};
+    std::atomic<uint32_t> clipboard_starts{0u};
+    std::atomic<uint32_t> clipboard_stops{0u};
+    std::atomic<uint32_t> clipboard_attached{0u};
+    std::atomic<bool> drop_clipboard{false};      // Closes the current clipboard connection once.
+    std::atomic<bool> malformed_clipboard{false}; // Sends an unknown message once.
+    std::atomic<bool> clipboard_wrong{false};
+    TestClipboard clipboard;
     std::atomic<bool> unknown_input{false};    // Behaves like 0.1.0.
     std::atomic<uint32_t> rejected_hellos{0u};
     std::atomic<uint32_t> input_starts{0u};
@@ -169,7 +246,8 @@ private:
         const auto unknown = [&] {
             const std::string text(first.begin(), first.end());
             return (unknown_camera && text.find("\"camera\"") != std::string::npos) ||
-                   (unknown_input && text.find("\"input\"") != std::string::npos);
+                   (unknown_input && text.find("\"input\"") != std::string::npos) ||
+                   (unknown_clipboard && text.find("\"clipboard\"") != std::string::npos);
         };
         while (unknown()) {
             gm_runtime_tls_session_destroy(tls_);
@@ -191,6 +269,7 @@ private:
         config.role = GM_CONTROL_SESSION_ROLE_APPLE_OUTPUT_SERVER;
         config.camera_supported = 1u;
         config.input_supported = 1u;
+        config.clipboard_supported = 1u;
         config.apple_udp_port = udp_port_;
         config.max_audio_subscribers = 1u;
         config.playout_target_ms_min = 15u;
@@ -339,6 +418,10 @@ private:
 
     void respond(const gm_control_action &action) {
         std::string result;
+        if (action.clipboard_stream != 0u) {
+            send_json(action.response_id, "result", clipboard_result(action));
+            return;
+        }
         if (action.input_stream != 0u) {
             send_json(action.response_id, "result", input_result(action));
             return;
@@ -359,7 +442,8 @@ private:
                      ",\"capabilities\":{\"audio_send\":false,\"audio_receive\":true,\"microphone\":" +
                      (action.microphone != 0u ? "true" : "false") + ","
                      "\"camera\":" + (action.camera != 0u && !unknown_camera ? "true" : "false") +
-                     (action.input_offered != 0u ? ",\"input\":true" : "") + ",\"audio_profiles\":[" + kProfile +
+                     (action.input_offered != 0u ? ",\"input\":true" : "") +
+                     (action.clipboard_offered != 0u ? ",\"clipboard\":true" : "") + ",\"audio_profiles\":[" + kProfile +
                      "]},\"limits\":{\"max_audio_subscribers\":1,\"playout_target_ms_min\":15,"
                      "\"playout_target_ms_max\":120}";
             break;
@@ -664,6 +748,98 @@ private:
         }
     }
 
+    std::string clipboard_result(const gm_control_action &action) {
+        const std::string stream = "\"stream_id\":" + std::to_string(action.stream_id);
+        stop_clipboard();
+        switch (action.kind) {
+        case GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT:
+            return stream + ",\"state\":\"open\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_START_RESULT:
+            ++clipboard_starts;
+            stopping_clipboard_ = false;
+            clipboard_ = std::thread([this, id = action.stream_id] {
+                try {
+                    serve_clipboard(id);
+                } catch (const std::exception &error) {
+                    std::cout << "test clipboard ended: " << error.what() << '\n';
+                }
+                clipboard.end();
+            });
+            return "\"state\":\"started\",\"attach_token\":\"" + std::string(62u, 'd') + "a5\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT:
+            ++clipboard_stops;
+            return stream + ",\"state\":\"stopped\"";
+        case GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT:
+            return stream + ",\"state\":\"closed\"";
+        default:
+            throw std::runtime_error("unexpected clipboard action");
+        }
+    }
+
+    void stop_clipboard() {
+        stopping_clipboard_ = true;
+        if (clipboard_.joinable()) {
+            clipboard_.join();
+        }
+    }
+
+    // One clipboard connection, by the same rules from the server's side.
+    void serve_clipboard(uint32_t stream) {
+        gm_runtime_tcp_socket *tcp = nullptr;
+        gm_runtime_tls_session *tls = nullptr;
+        struct Cleanup {
+            gm_runtime_tcp_socket *&tcp;
+            gm_runtime_tls_session *&tls;
+            ~Cleanup() {
+                gm_runtime_tls_session_destroy(tls);
+                gm_runtime_tcp_socket_destroy(tcp);
+            }
+        } cleanup{tcp, tls};
+        require(gm_runtime_tcp_accept(listener_, accept_ms_, &tcp), "clipboard accept");
+        require(gm_runtime_tls_server_create(tcp, server_.value.get(),
+                                             gm_bytes{client_.digest.data(), client_.digest.size()}, &tls), "clipboard TLS");
+        require(gm_runtime_tls_handshake(tls), "clipboard handshake");
+        std::array<uint8_t, GM_CLIPBOARD_ATTACH_BYTES> bytes{};
+        require(gm_runtime_tls_receive_exact(tls, gm_mut_bytes{bytes.data(), bytes.size()}), "clipboard attach");
+        gm_clipboard_attach attach{};
+        attach.struct_size = sizeof(attach);
+        require(gm_clipboard_decode_attach(gm_bytes{bytes.data(), bytes.size()}, &attach), "clipboard attach");
+        const SessionId session = decode_session_id(kSessionId);
+        if (attach.stream_id != stream || std::memcmp(attach.session_id, session.data(), session.size()) != 0 ||
+            attach.token[0] != 0xddu || attach.token[31] != 0xa5u) {
+            clipboard_wrong = true;
+        }
+        const auto exchange = std::make_shared<ClipboardExchange>(clipboard, false);
+        clipboard.begin(exchange);
+        ++clipboard_attached;
+        while (!stopping_clipboard_ && !drop_clipboard.exchange(false)) {
+            const auto now = std::chrono::steady_clock::now();
+            exchange->work();
+            std::vector<uint8_t> wire = exchange->next(now);
+            if (malformed_clipboard.exchange(false)) {
+                wire.assign(GM_CLIPBOARD_HEADER_BYTES, 99u);
+            }
+            if (!wire.empty()) {
+                require(gm_runtime_tls_send_all(tls, gm_bytes{wire.data(), wire.size()}), "clipboard send");
+            }
+            std::array<uint8_t, GM_CLIPBOARD_HEADER_BYTES> head{};
+            size_t count = 0u;
+            require(gm_runtime_tls_receive_within(tls, wire.empty() ? 5u : 0u, gm_mut_bytes{head.data(), 1u}, &count), "clipboard receive");
+            if (count == 0u) {
+                continue;
+            }
+            require(gm_runtime_tls_receive_exact(tls, gm_mut_bytes{head.data() + 1, head.size() - 1u}), "clipboard receive");
+            gm_clipboard_header header{};
+            header.struct_size = sizeof(header);
+            require(gm_clipboard_decode_header(gm_bytes{head.data(), head.size()}, &header), "clipboard decode");
+            std::vector<uint8_t> payload(header.length);
+            if (!payload.empty()) {
+                require(gm_runtime_tls_receive_exact(tls, gm_mut_bytes{payload.data(), payload.size()}), "clipboard receive");
+            }
+            exchange->received(header, std::move(payload), now);
+        }
+    }
+
     void apply_permission(gm_control_session &session, bool permitted) {
         (void)gm_control_session_set_microphone_permitted(&session, permitted ? 1u : 0u);
         if (!permitted && stop_capture()) {
@@ -811,6 +987,8 @@ private:
     std::thread video_;
     std::atomic<bool> stopping_input_{false};
     std::thread input_;
+    std::atomic<bool> stopping_clipboard_{false};
+    std::thread clipboard_;
 
     // Streams and epochs.
     using KeyId = std::pair<uint32_t, uint32_t>;
@@ -1748,6 +1926,116 @@ void test_input_old_server() {
     }
 }
 
+// Like with_input, for the clipboard.
+void with_clipboard(TestServer &server, const Identity &server_identity, const Identity &client, TestClipboard &clipboard,
+                    InputEndpoint *input, const std::function<void()> &steps) {
+    StreamConfig config = make_config(server, server_identity, client);
+    config.clipboard = &clipboard;
+    config.input = input;
+    config.input_retry = milliseconds(300);
+    config.input_silence = milliseconds(500);
+    StreamSession session(config, log_line);
+    session.connect();
+    ToneSource tone;
+    std::atomic<bool> stop{false};
+    std::string problem;
+    std::thread runner([&] {
+        try {
+            session.run(tone, stop);
+        } catch (const std::exception &error) {
+            problem = error.what();
+        }
+    });
+    steps();
+    stop = true;
+    runner.join();
+    server.finish();
+    check(problem.empty() && server.failure.empty() && server.closed_cleanly, "the session survives: " + problem + server.failure);
+    check(session.stats().packets_skipped == 0u && server.audio.size() == session.stats().packets_sent && server.starts.size() == 1u,
+          "the sound does not notice the clipboard");
+    check(!clipboard.connected() && !server.clipboard_wrong, "the attach was right, and the connection is closed");
+}
+
+TestClipboard::Bytes large_image() {
+    TestClipboard::Bytes bytes{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 9, 0, 0, 0, 9};
+    bytes.resize(8'000'000u);
+    for (size_t index = 24u; index < bytes.size(); ++index) {
+        bytes[index] = static_cast<uint8_t>(index * 31u >> 5u);
+    }
+    return bytes;
+}
+
+void test_clipboard() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    TestClipboard here;
+    here.on = false;
+    with_clipboard(server, server_identity, client, here, nullptr, [&] {
+        std::this_thread::sleep_for(milliseconds(300));
+        check(server.clipboard_starts == 0u, "nothing starts until the clipboard is shared");
+        here.on = true;
+        check(eventually([&] { return here.connected() && server.clipboard_attached == 1u; }), "sharing connects");
+        TestClipboard &there = server.clipboard;
+        const TestClipboard::Bytes image = large_image();
+        for (const bool outward : {true, false}) {
+            TestClipboard &from = outward ? here : there, &to = outward ? there : here;
+            from.copy({'h', 'i'}, GM_CLIPBOARD_TEXT);
+            check(eventually([&] { return to.promise != 0u; }), "a copy is announced");
+            check(to.paste(GM_CLIPBOARD_TEXT)->contents == TestClipboard::Bytes{'h', 'i'}, "text");
+            const uint32_t before = to.promise;
+            from.copy(image, GM_CLIPBOARD_PNG);
+            check(eventually([&] { return to.promise > before; }), "an image is announced");
+            const auto began = std::chrono::steady_clock::now();
+            const auto pasted = to.paste(GM_CLIPBOARD_PNG);
+            std::cout << "8 MB on this computer took " << (std::chrono::steady_clock::now() - began) / milliseconds(1) << " ms\n";
+            check(pasted->ok && pasted->contents == image, "an image");
+        }
+        here.on = false;
+        check(eventually([&] { return !here.connected() && server.clipboard_stops == 1u; }), "switching it off disconnects");
+        here.on = true;
+        check(eventually([&] { return here.connected() && server.clipboard_attached == 2u; }), "and on again reconnects");
+    });
+}
+
+void test_clipboard_failure() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    TestClipboard here;
+    with_clipboard(server, server_identity, client, here, nullptr, [&] {
+        check(eventually([&] { return here.connected() && server.clipboard_attached == 1u; }), "sharing connects");
+        uint32_t ended = 0u;
+        for (std::atomic<bool> *const fault : {&server.drop_clipboard, &server.malformed_clipboard}) {
+            server.clipboard.copy(large_image(), GM_CLIPBOARD_PNG);
+            check(eventually([&] { return here.promise != 0u; }), "an image is announced");
+            std::shared_ptr<ClipboardPaste> pasted;
+            std::thread app([&] { pasted = here.paste(GM_CLIPBOARD_PNG); });
+            *fault = true;
+            app.join();
+            ++ended;
+            check(pasted->done && !pasted->ok, "an app that pastes is let go");
+            check(eventually([&] { return here.ends == ended && here.connected() && server.clipboard_attached == ended + 1u; }), "it reconnects");
+            here.promise = 0u;
+        }
+        here.copy({'x'}, GM_CLIPBOARD_TEXT);
+        check(eventually([&] { return server.clipboard.promise == 1u; }) && server.clipboard.paste(GM_CLIPBOARD_TEXT)->ok, "and works again");
+    });
+}
+
+void test_clipboard_old_server() {
+    const Identity server_identity;
+    const Identity client;
+    TestServer server(server_identity, client);
+    server.unknown_clipboard = true;
+    TestClipboard here;
+    TestInput input;
+    with_clipboard(server, server_identity, client, here, &input, [&] {
+        check(eventually([&] { return input.connected(); }) && server.rejected_hellos == 1u, "an app without the clipboard keeps the mouse");
+        check(here.begins == 0u && server.clipboard_starts == 0u, "without the clipboard");
+    });
+}
+
 // A new installation knows no address.
 void test_first_server() {
     const Identity server_identity;
@@ -1861,6 +2149,12 @@ int main(int argument_count, char **arguments) {
             test_input_failure();
         } else if (scenario == "input_old_server") {
             test_input_old_server();
+        } else if (scenario == "clipboard") {
+            test_clipboard();
+        } else if (scenario == "clipboard_failure") {
+            test_clipboard_failure();
+        } else if (scenario == "clipboard_old_server") {
+            test_clipboard_old_server();
         } else if (scenario == "first_server") {
             test_first_server();
         } else if (scenario == "moved_server") {
