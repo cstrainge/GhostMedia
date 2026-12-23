@@ -21,9 +21,11 @@ public protocol InputTargetEnvironment: AnyObject {
     var layout: ScreenLayout? { get }
     /// The edge of this computer that leads to the peer.
     var homeEdge: InputEdge { get }
-    /// An app seems to be holding or hiding the pointer, so an edge means nothing.
+    /// An app has locked the pointer in place, so an edge means nothing.
     /// The answer may be a moment old.
     var isPointerHeld: Bool { get }
+    /// The pointer is not shown. Typing does that, and so do games that keep putting it back.
+    var isPointerHidden: Bool { get }
     /// Looks again now, which takes longer. Used on arrival, and before going home through
     /// the edge.
     func checkPointerHeld() -> Bool
@@ -40,6 +42,7 @@ public protocol InputTargetEnvironment: AnyObject {
 
 extension InputTargetEnvironment {
     public var pointerPosition: CGPoint? { nil }
+    public var isPointerHidden: Bool { false }
     public var keyRepeat: (delay: Double, interval: Double) { (0.5, 0.05) }
     public func takeLocalInput() -> LocalInput { LocalInput() }
     public func controlChanged(isControlled: Bool) {}
@@ -379,9 +382,11 @@ public final class InputTarget {
 
     /// An app that holds the pointer keeps it in place, but macOS would still move it to any
     /// position sent, perhaps out of the app's window. So send the place where it is.
+    /// A hidden one may be put back all the time, which must not add up to a push at an edge.
     /// Otherwise look only after a pause, when an app may have put it somewhere else.
     private func findPointer(isHeld: Bool, at now: Double) {
-        guard let current = control, isHeld || now - current.lastMove > tuning.pointerCheckDelay,
+        guard let current = control,
+            isHeld || environment.isPointerHidden || now - current.lastMove > tuning.pointerCheckDelay,
             let actual = environment.pointerPosition,
             hypot(actual.x - current.position.x, actual.y - current.position.y) > 2
         else { return }

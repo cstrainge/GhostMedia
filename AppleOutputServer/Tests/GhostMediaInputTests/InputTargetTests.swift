@@ -41,6 +41,7 @@ private final class Desk: InputTargetEnvironment {
     var layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
     var homeEdge = InputEdge.left
     var isPointerHeld = false
+    var isPointerHidden = false
     /// What a new look would find, when the last answer is out of date.
     var isHeldByNow: Bool?
     func checkPointerHeld() -> Bool {
@@ -639,4 +640,29 @@ private let a = MacKey.ordinary(0), command = MacKey.modifier(.leftCommand)
     #expect(
         rig.recorder.actions
             == Array(repeating: .move(CGPoint(x: 500, y: 400), -60, 0, nil), count: 500))
+}
+
+@Test func aPointerHiddenByTypingStillMovesAndGoesHome() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.desk.isPointerHidden = true
+    for _ in 0..<20 {
+        rig.desk.pointerPosition = rig.recorder.position
+        try rig.move(20)
+    }
+    #expect(rig.recorder.position.x > 300)
+    for _ in 0..<200 where rig.target.isControlled {
+        rig.desk.pointerPosition = rig.recorder.position
+        try rig.move(-50)
+    }
+    #expect(!rig.target.isControlled)
+}
+
+@Test func aHiddenPointerThatAGameKeepsPuttingBackNeverReachesAnEdge() throws {
+    let rig = Rig()
+    try rig.enter()
+    rig.desk.isPointerHidden = true
+    rig.desk.pointerPosition = CGPoint(x: 500, y: 400)
+    for _ in 0..<500 { #expect(try rig.move(-60).isEmpty) }
+    #expect(rig.target.isControlled)
 }

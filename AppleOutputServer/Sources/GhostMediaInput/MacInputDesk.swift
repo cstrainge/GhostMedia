@@ -3,6 +3,7 @@ import ApplicationServices
 import GhostMediaCursor
 import GhostMediaProtocolBridge
 import IOKit.pwr_mgt
+import os
 
 /// What the target needs to know about this Mac. Answers that are slow to get are kept for a
 /// moment. Safe to call from any thread.
@@ -38,6 +39,7 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
     private var isHidden = false
     private var hiddenReadAt = 0.0
     private var isReadingHidden = false
+    private var wasHidden = false
     private var isLockedInPlace = false
     private var nudgedAt = -Double.infinity
     private var keyCount: UInt32 = 0
@@ -55,22 +57,20 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         lock.withLock {
             let now = Self.now
             if now - hiddenReadAt >= 0.02 { readHidden() }
-            if now - nudgedAt >= (isHidden || isLockedInPlace ? 1 : 0.25) {
+            // An app that has just hidden the pointer may have locked it too.
+            let isNews = isHidden && !wasHidden
+            wasHidden = isHidden
+            if isNews || now - nudgedAt >= (isLockedInPlace ? 1 : 0.25) {
                 nudgedAt = now
-                pointerQueue.async { [self] in nudge() }
+                pointerQueue.async { [self] in checkLock() }
             }
-            // A pointer that can be seen may be locked all the same. One that is hidden but
-            // not locked may belong to a game that keeps putting it back.
-            return isLockedInPlace || isHidden
+            // Hidden is not held: typing hides the pointer too.
+            return isLockedInPlace
         }
     }
+    public var isPointerHidden: Bool { lock.withLock { isHidden } }
     public func checkPointerHeld() -> Bool {
-        if pointerQueue.sync(execute: nudge) { return true }
-        // Typing hides the pointer until it moves, which it just has. Give macOS a moment.
-        if Self.readIsHidden() { usleep(10_000) }
-        let isHidden = Self.readIsHidden()
-        lock.withLock { (self.isHidden, hiddenReadAt) = (isHidden, Self.now) }
-        return isHidden
+        pointerQueue.sync(execute: checkLock)
     }
     public var doubleClickInterval: Double { NSEvent.doubleClickInterval }
     public var keyRepeat: (delay: Double, interval: Double) {
@@ -117,20 +117,32 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         }
     }
 
-    /// Moves the pointer a little as a mouse would, and back. Only a pointer that an app has
-    /// locked stays where it is. Keeps the last answer when it cannot tell.
-    /// Runs on the pointer queue. Movement sent meanwhile is not lost, because the nudge takes
-    /// back exactly what it added.
+    /// Finds out whether an app has locked the pointer. Runs on the pointer queue. Keeps the
+    /// last answer when it cannot tell.
     @discardableResult
-    private func nudge() -> Bool {
-        lock.withLock { nudgedAt = Self.now }
-        let last = lock.withLock { isLockedInPlace }
+    private func checkLock() -> Bool {
+        let last = lock.withLock { () -> Bool in
+            nudgedAt = Self.now
+            return isLockedInPlace
+        }
+        guard var isLocked = nudge() else { return last }
+        // Movement sent at the same moment can make a free pointer seem to stay where it was,
+        // so it takes three nudges to believe that. A mistake would freeze the pointer.
+        for _ in 0..<2 where isLocked && !last { isLocked = nudge() ?? false }
+        lock.withLock { isLockedInPlace = isLocked }
+        return isLocked
+    }
+
+    /// Moves the pointer a little as a mouse would, and back, and returns whether it stayed
+    /// where it was. Movement sent meanwhile is not lost, because the nudge takes back exactly
+    /// what it added. Nil if it cannot tell.
+    private func nudge() -> Bool? {
         // During a drag it would look like a move without the button.
         guard !Self.isAnyButtonDown, let before = pointerPosition,
             let screen = layout?.nearestScreen(to: before)
-        else { return last }
+        else { return nil }
         let step: Int32 = before.x < screen.midX ? 2 : -2
-        guard let counts = watcher.nudge(by: step), let after = pointerPosition else { return last }
+        guard let counts = watcher.nudge(by: step), let after = pointerPosition else { return nil }
         let isLocked = hypot(after.x - before.x, after.y - before.y) < 0.5
         // Put it back, and take back what the nudge told apps. That can be far more than the
         // step: macOS adds how far the pointer went by other means since the last nudge.
@@ -142,7 +154,6 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         undo?.setIntegerValueField(.mouseEventDeltaY, value: -Int64(counts.dy.rounded()))
         undo?.setIntegerValueField(.eventSourceUserData, value: MacInputEvents.marker)
         undo?.post(tap: .cghidEventTap)
-        lock.withLock { isLockedInPlace = isLocked }
         return isLocked
     }
 
@@ -206,8 +217,10 @@ private final class LocalMouseWatcher: @unchecked Sendable {
     private var isWatching = false
     private var input = LocalInput()
     private var isNudging = false
+    private var unmarkedRepeats = 0
     private var nudged: CGVector?
 
+    private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "input")
     private let arrived = DispatchSemaphore(value: 0)
     private let ready = DispatchSemaphore(value: 0)
 
@@ -242,6 +255,10 @@ private final class LocalMouseWatcher: @unchecked Sendable {
             self.isWatching = isWatching
             input = LocalInput()
             if let tap { CGEvent.tapEnable(tap: tap, enable: isWatching) }
+            if !isWatching, unmarkedRepeats > 0 {
+                Self.log.notice("ignored \(self.unmarkedRepeats) key repeats without our mark")
+            }
+            unmarkedRepeats = 0
             guard isWatching, !isStarted else { return false }
             isStarted = true
             return true
@@ -294,7 +311,26 @@ private final class LocalMouseWatcher: @unchecked Sendable {
                     dx: event.getDoubleValueField(.mouseEventDeltaX),
                     dy: event.getDoubleValueField(.mouseEventDeltaY))
                 arrived.signal()
+            case .keyDown where event.getIntegerValueField(.keyboardEventAutorepeat) != 0:
+                // Every use of this Mac's own keyboard begins with a press that is not a repeat,
+                // so a repeat never has to count.
+                unmarkedRepeats += 1
+            case .flagsChanged where MacKey.Modifier(rawValue: UInt16(
+                truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))) == nil:
+                // Arrows and Delete carry the Fn flag, and macOS may answer with an Fn event of
+                // its own. Only the ordinary modifiers count.
+                break
+            case _ where event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()):
+                Self.log.notice("ignored our own event without our mark, type \(type.rawValue)")
             case .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .flagsChanged:
+                if !input.isPressed {
+                    // The kind of event and whether hardware sent it, never which key.
+                    let sender = event.getIntegerValueField(.eventSourceUnixProcessID)
+                    Self.log.notice("""
+                        this Mac's own input: type \(type.rawValue), from \
+                        \(sender == 0 ? "hardware" : "another app", privacy: .public)
+                        """)
+                }
                 input.isPressed = true
             default:
                 input.movement += hypot(

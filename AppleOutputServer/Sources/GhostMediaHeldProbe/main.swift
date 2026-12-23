@@ -70,6 +70,13 @@ private final class HoldingView: NSView {
                         CGAssociateMouseAndMouseCursorPosition(0)
                     case "full":
                         window.setFrame(NSScreen.screens[0].frame, display: true)
+                    case "type":  // An ordinary text window, which hides the pointer.
+                        CGAssociateMouseAndMouseCursorPosition(1)
+                        let text = NSTextView(frame: view.bounds)
+                        text.string = String(repeating: "Some words to delete. ", count: 60)
+                        window.contentView = text
+                        window.makeFirstResponder(text)
+                        text.setSelectedRange(NSRange(location: 600, length: 0))
                     case "free":
                         CGAssociateMouseAndMouseCursorPosition(1)
                         view.isHolding = false
@@ -130,6 +137,18 @@ private final class Turner {
             InputMessage(control: control, event: .enter(edge: .right, position: 32768)), at: now))
     }
     /// Returns the longest that one move took, in milliseconds, and how many took over 10.
+    /// Holds keys for a while, as the client does: one press each, and signs of life.
+    func hold(_ usages: [UInt32], for seconds: Double) throws {
+        func send(_ event: InputEvent) throws {
+            note(try target.receive(InputMessage(control: control, event: event), at: now))
+        }
+        for usage in usages { try send(.key(usagePage: 7, usage: usage, isDown: true)) }
+        for _ in 0..<Int(seconds * 50) where target.isControlled {
+            try send(.alive(microseconds: 1))
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        for usage in usages.reversed() { try send(.key(usagePage: 7, usage: usage, isDown: false)) }
+    }
     func turn(steps: Int, by counts: Int32 = -30) throws -> (Double, Int) {
         var longest = 0.0, slow = 0
         for _ in 0..<steps where target.isControlled {
@@ -152,6 +171,11 @@ private final class Turner {
     func stop() { target.stop() }
 }
 
+/// Shows a small window that asks for a key on this Mac's own keyboard.
+private func askForKey(_ isAsking: Bool) {
+    DispatchQueue.main.async { MainActor.assumeIsolated { probe.askForKey(isAsking) } }
+}
+
 private func experiments(report: (String) -> Void) throws {
     func wait(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
     let turner = Turner()
@@ -168,7 +192,7 @@ private func experiments(report: (String) -> Void) throws {
         turner.stop()
     }
 
-    if !CommandLine.arguments.contains("--game-only") {
+    if !CommandLine.arguments.contains("--typing-only") {
         let holder = try Holder()
         wait(1.5)
         for size in ["window", "full"] {
@@ -197,6 +221,33 @@ private func experiments(report: (String) -> Void) throws {
         }
     }
     wait(0.5)
+
+    do {
+        let holder = try Holder()
+        wait(1.5)
+        holder.ask("type")
+        for (name, usages) in [
+            ("Backspace", [0x2A]), ("Delete", [0x4C]), ("Left", [0x50]), ("a letter", [0x04]),
+            ("Shift and a letter", [0xE1, 0x04]), ("Command and Left", [0xE3, 0x50]),
+        ] as [(String, [UInt32])] {
+            wait(0.2)
+            try turner.arrive()
+            try turner.hold(usages, for: 3)
+            let isKept = turner.isControlled, before = pointer()
+            _ = try turner.turn(steps: 30, by: 10)  // Straight after typing.
+            wait(0.1)
+            let moved = pointer().x - before.x
+            report("\(isKept && moved > 100 ? "OK   " : "WRONG") holding \(name): kept \(isKept) "
+                + "\(turner.ending), pointer moved \(Int(moved)), saw held \(turner.sawHeld)")
+            turner.stop()
+        }
+        try turner.arrive()
+        askForKey(true)
+        try turner.hold([], for: 20)
+        askForKey(false)
+        report("\(turner.ending == "localInput" ? "OK   " : "WRONG") this Mac's own keyboard: \(turner.ending)")
+        turner.stop()
+    }
 
     guard CommandLine.arguments.count > 2 else { return }
     let game = Process()
@@ -262,13 +313,21 @@ private func experiments(report: (String) -> Void) throws {
                 """
             while !AXIsProcessTrusted() { try? await Task.sleep(for: .milliseconds(500)) }
             label.stringValue = """
-                Click Start, then keep your hands off both mice and keyboards for about a \
-                minute. A second window and then the game open, and the pointer moves by itself.
+                Click Start, then keep your hands off both mice and keyboards until it \
+                asks for one key. A second window and then the game open, and the pointer moves by itself.
                 """
             button.isEnabled = true
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func askForKey(_ isAsking: Bool) {
+        label.stringValue = isAsking
+            ? "Now press the space bar on THIS MAC'S OWN keyboard." : "Thank you. Hands off again."
+        label.font = .boldSystemFont(ofSize: 22)
+        window.level = .floating
+        window.orderFrontRegardless()
+    }
 
     @objc private func start() {
         button.isEnabled = false
@@ -288,10 +347,10 @@ private func experiments(report: (String) -> Void) throws {
     }
 }
 
+private let probe = Probe()
 if CommandLine.arguments.contains("--hold") {
     hold()
 } else {
-    let probe = Probe()
     NSApplication.shared.delegate = probe
     NSApplication.shared.setActivationPolicy(.regular)
     NSApplication.shared.run()
