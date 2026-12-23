@@ -30,8 +30,6 @@ public protocol InputTargetEnvironment: AnyObject {
     var doubleClickInterval: Double { get }
     /// How long a key is held before it repeats, and the time between repeats, in seconds.
     var keyRepeat: (delay: Double, interval: Double) { get }
-    /// The peer's Control key works as Command here, and its Windows key as Control.
-    var swapsCommandAndControl: Bool { get }
     /// Where the pointer really is, or nil if unknown.
     var pointerPosition: CGPoint? { get }
     /// What this computer's own mouse and keyboard did since the last call.
@@ -43,7 +41,6 @@ public protocol InputTargetEnvironment: AnyObject {
 extension InputTargetEnvironment {
     public var pointerPosition: CGPoint? { nil }
     public var keyRepeat: (delay: Double, interval: Double) { (0.5, 0.05) }
-    public var swapsCommandAndControl: Bool { true }
     public func takeLocalInput() -> LocalInput { LocalInput() }
     public func controlChanged(isControlled: Bool) {}
 }
@@ -128,7 +125,6 @@ public final class InputTarget {
         var lastClick: Click?
     }
 
-    /// What was pressed for a usage, so that the same is released if a setting changes.
     private struct HeldKey {
         let usagePage: UInt32
         let usage: UInt32
@@ -398,9 +394,7 @@ public final class InputTarget {
         let key: MacKey
         if isDown {
             guard index == nil,
-                let pressed = MacKey(
-                    usagePage: usagePage, usage: usage,
-                    swapsCommandAndControl: environment.swapsCommandAndControl)
+                let pressed = MacKey(usagePage: usagePage, usage: usage)
             else { return }
             key = pressed
             current.keys.append(HeldKey(usagePage: usagePage, usage: usage, key: key))

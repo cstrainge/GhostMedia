@@ -5,7 +5,7 @@ import Testing
 @testable import GhostMediaInput
 
 private func key(_ usage: UInt32, page: UInt32 = 7) -> MacKey? {
-    MacKey(usagePage: page, usage: usage, swapsCommandAndControl: true)
+    MacKey(usagePage: page, usage: usage)
 }
 
 @Test func usagesNameTheRightKeys() {
@@ -15,9 +15,12 @@ private func key(_ usage: UInt32, page: UInt32 = 7) -> MacKey? {
     #expect(key(0x27) == .ordinary(0x1D))  // 0
     #expect(key(0x45) == .ordinary(0x6F))  // F12
     #expect(key(0x52) == .ordinary(0x7E))  // Up
-    #expect(key(0xE0) == .modifier(.leftCommand))
-    #expect(key(0xE3) == .modifier(.leftControl))
-    #expect(key(0xE7) == .modifier(.rightControl))
+    // Nothing is remapped: Control is Control, and the Windows key is Command.
+    #expect(key(0xE0) == .modifier(.leftControl))
+    #expect(key(0xE4) == .modifier(.rightControl))
+    #expect(key(0xE3) == .modifier(.leftCommand))
+    #expect(key(0xE7) == .modifier(.rightCommand))
+    #expect(key(0xE6) == .modifier(.rightOption))
     #expect(key(0xE2) == .modifier(.leftOption))
     #expect(key(0xE9, page: 0x0C) == .media(0))
     // Every key of an ordinary keyboard has a meaning, and only these share one: the two

@@ -49,7 +49,6 @@ private final class Desk: InputTargetEnvironment {
     }
     var doubleClickInterval = 0.5
     var keyRepeat = (delay: 0.5, interval: 0.05)
-    var swapsCommandAndControl = true
     var pointerPosition: CGPoint?
     var local = LocalInput()
     var changes: [Bool] = []
@@ -548,7 +547,7 @@ private let a = MacKey.ordinary(0), command = MacKey.modifier(.leftCommand)
     for end in endings {
         let rig = Rig()
         try rig.enter()
-        try rig.key(0xE0, true)
+        try rig.key(0xE3, true)
         try rig.key(0x04, true)
         try rig.press(.left, true)
         rig.recorder.actions = []
@@ -626,17 +625,6 @@ private let a = MacKey.ordinary(0), command = MacKey.modifier(.leftCommand)
     try rig.key(0x04, false)
     #expect(rig.recorder.keys.count == count + 1)
     #expect(rig.recorder.keys.last == .key(a, false, false))
-}
-
-@Test func aSettingChangedWhileAKeyIsHeldReleasesWhatWasPressed() throws {
-    let rig = Rig()
-    try rig.enter()
-    try rig.key(0xE0, true)
-    rig.desk.swapsCommandAndControl = false
-    try rig.key(0xE0, false)
-    #expect(rig.recorder.keys == [.key(command, true, false), .key(command, false, false)])
-    try rig.key(0xE0, true)
-    #expect(rig.recorder.keys.last == .key(.modifier(.leftControl), true, false))
 }
 
 @Test func aPointerHeldOnArrivalIsNotMovedAndTurningNeverGoesHome() throws {
