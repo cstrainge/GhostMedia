@@ -177,16 +177,58 @@ paired computer that may share a keyboard and mouse, as they stand on the desk.
 - The screen says which computer is the source, who has given permission, and why an edge
   does not work, if it does not. A button shows a large number on each monitor.
 
-What the protocol needs, to be specified before it is built:
+#### Messages (draft, not built)
 
-- Each side tells the other its monitors: a stable number, name, position and size in its
-  own pointer coordinates, size in real pixels, and which is the main one, at most 16, again whenever they change. They are checked like any other
-  input, and names are only labels. They are sent only while input is negotiated.
-- `enter` names the target's monitor and edge as well as the position along it. The source
-  also tells the target which parts of its edges are exits. The target reports the exit that
-  was pushed in `leave`, and the source decides what is beyond it.
-- So a mouse can go from one target straight to another. The source ends one control and
-  starts the next, and targets never need to know each other.
+They go over the input connection, so they need no other permission or connection, and are
+the same in both directions. They have the usual 32 bytes, with their own use of some fields.
+Unlike the others they do not belong to a period of control, so they may come at any time.
+
+```text
+offset size monitor (11)                exit (12)                  place (13)
+1      1    1 for the main one, or 0    edge of the target's       edge of the sender's
+                                        monitor, 0 if no exits     monitor, 0 if not placed
+2      1    number in this list, from 1 the same, 0 if no exits    0
+3      1    length of this list         the same, 0 if no exits    0
+4      4    monitor ID                  the target's monitor ID    the sender's monitor ID
+8      4    sequence                    sequence                   sequence
+12     4    signed x                    0                          signed offset along the
+                                                                   edge, in real pixels
+16     4    signed y                    0                          0
+20     2+2  width, height               first and last position    20, 4 bytes: the
+                                        along the edge, 0 to 65535 receiver's monitor ID
+24     2+2  width, height in pixels     0                          0
+28     4    0                           0                          0
+```
+
+- `monitor` describes one of the sender's monitors. Position and size are in the sender's own
+  pointer coordinates, and the second size is in real pixels. The whole list, 1 to 16 long, is
+  sent in order when the connection starts and whenever it changes. The receiver uses it once
+  the last one has arrived. IDs are nonzero, unique in the list, and stay the same after a
+  restart where the system allows it. An unknown ID is a new monitor.
+- `exit` is sent by the source, about the target's monitors. The list, up to 64 long, replaces
+  the last one when it is complete. The source sends it after it has the target's monitors and
+  again when anything changes. An empty list is one message without exits. Until a target has
+  exits, control goes home only in the other ways of section 7.
+- `place` says how the two computers stand: the receiver's monitor touches that edge of the
+  sender's monitor. The offset is from the top or left end of the sender's edge to the top or
+  left end of the receiver's monitor. All other positions follow from it and the two lists.
+  - The client sends its own first, once it has both lists. If that says "not placed", the
+    server answers with its own, if it has one. So both screens show the same desk.
+  - After that, either side sends it when its user moves a computer. The last one counts. If
+    they cross on the way, the client's wins, and it sends its own again.
+- `enter` changes: the edge is the one of the **target's** monitor where the pointer arrives,
+  the position is along that edge, and offset 20 holds that monitor's ID.
+- `leave` through an edge gives the number of the exit at offset 20. Its position is along the
+  whole edge of that exit's monitor. The source works out what lies beyond.
+- An exit or `enter` can name a monitor that was unplugged a moment ago. The target ignores
+  such an exit, and arrives on its main monitor instead. An ID of 0, a list out of order or
+  one longer than allowed closes the connection.
+
+A mouse can go from one target straight to another: the source ends one control and starts the
+next, and targets never need to know each other.
+
+Only builds that were never released use the older `enter` and `leave`, so there is no way to
+mix the two. Both computers must be updated together.
 
 Today a PC holds one paired server. The screen is built for several, and works with one.
 
