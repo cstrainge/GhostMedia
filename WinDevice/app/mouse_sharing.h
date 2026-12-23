@@ -36,8 +36,12 @@ private:
     const std::atomic<bool> &allow_control_;
     DeskKeeper &desk_;
     const Log log_;
+    ReleaseGuard guard_; // Used by the capture thread, and before there is one.
     mutable std::mutex mutex_; // Guards the pointer, for away() and controlled().
     std::unique_ptr<MouseCapture> capture_;
+    bool guard_failed_ = false;
+
+    bool may_be_controlled();
 };
 
 }

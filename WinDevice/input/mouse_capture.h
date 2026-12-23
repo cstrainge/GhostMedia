@@ -2,6 +2,7 @@
 
 #include "desk.h"
 #include "input_source.h"
+#include "release_guard.h"
 
 #include <atomic>
 #include <functional>
@@ -32,6 +33,8 @@ public:
         // this one. Asked often, on the capture thread. Without the second it never may.
         std::function<bool()> may_share;
         std::function<bool()> may_be_controlled;
+        // Told what the other computer holds down here. It must outlive the capture.
+        ReleaseGuard *guard = nullptr;
         // Called on the capture thread, so it must only queue the message.
         std::function<void(const std::variant<gm_input_message, gm_desk_message> &)> send;
         std::function<void(const std::string &)> log;

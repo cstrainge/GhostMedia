@@ -3,6 +3,7 @@
 #endif
 #include "mouse_capture.h"
 
+#include "injector.h"
 #include "input_target.h"
 #include "monitors.h"
 
@@ -27,7 +28,6 @@ constexpr UINT kTimerMs = 50u;
 constexpr UINT kControlledTimerMs = 10u; // For smooth key repeat.
 constexpr LONG kClearPixels = 120;
 constexpr ULONG_PTR kQuietTag = 0x474D5131u;
-constexpr ULONG_PTR kTargetTag = 0x474D5433u; // What the other computer does here.
 constexpr WORD kUnusedKey = 0xE8u; // Windows gives it no meaning.
 constexpr LONG kReturnInset = 80;
 
@@ -123,7 +123,7 @@ const char *describe(InputSource::End reason) {
 struct MouseCapture::Impl {
     struct Connected { bool value; };
 
-    // This PC for the InputTarget. Everything it injects carries kTargetTag.
+    // This PC for the InputTarget. Everything it injects carries kInjectedTag.
     class Host final : public InputTargetHost {
     public:
         explicit Host(const Impl &of) : impl(of) {}
@@ -147,52 +147,30 @@ struct MouseCapture::Impl {
             return {std::chrono::milliseconds(250 * (std::clamp(delay, 0, 3) + 1)), std::chrono::milliseconds(static_cast<int>(1000.0 / rate))};
         }
         void place(int32_t x, int32_t y) override { SetCursorPos(x, y); }
-        void move(int32_t x, int32_t y) override { mouse(MOUSEEVENTF_MOVE, 0, x, y); }
+        void move(int32_t x, int32_t y) override { inject_movement(x, y); }
+        void wheel(int32_t vertical, int32_t horizontal) override { inject_wheel(vertical, horizontal); }
+        // The guard learns of a press before it happens, and of a release after it.
         void button(uint32_t button, bool down) override {
-            switch (button) {
-            case 1u: mouse(down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP); break;
-            case 2u: mouse(down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP); break;
-            case 3u: mouse(down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP); break;
-            case 4u: mouse(down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP, XBUTTON1); break;
-            case 5u: mouse(down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP, XBUTTON2); break;
-            default: break;
+            if (down && impl.config.guard != nullptr) {
+                impl.config.guard->button(button, true);
             }
-        }
-        void wheel(int32_t vertical, int32_t horizontal) override {
-            if (vertical != 0) {
-                mouse(MOUSEEVENTF_WHEEL, vertical);
-            }
-            if (horizontal != 0) {
-                mouse(MOUSEEVENTF_HWHEEL, horizontal);
+            inject_button(button, down);
+            if (!down && impl.config.guard != nullptr) {
+                impl.config.guard->button(button, false);
             }
         }
         bool key(KeyUsage key, bool down) override {
-            const auto press = key_press(key);
-            if (!press) {
-                return false;
+            if (down && impl.config.guard != nullptr) {
+                impl.config.guard->key(key, true);
             }
-            INPUT input{};
-            input.type = INPUT_KEYBOARD;
-            input.ki.wVk = press->virtual_key;
-            input.ki.wScan = press->scan_code;
-            input.ki.dwFlags = (press->virtual_key == 0u ? KEYEVENTF_SCANCODE : 0u) | (press->extended ? KEYEVENTF_EXTENDEDKEY : 0u) |
-                               (down ? 0u : KEYEVENTF_KEYUP);
-            input.ki.dwExtraInfo = kTargetTag;
-            SendInput(1u, &input, sizeof(input));
-            return true;
+            const bool known = inject_key(key, down);
+            if ((!down || !known) && impl.config.guard != nullptr) {
+                impl.config.guard->key(key, false);
+            }
+            return known;
         }
 
     private:
-        static void mouse(DWORD flags, int32_t data = 0, int32_t x = 0, int32_t y = 0) {
-            INPUT input{};
-            input.type = INPUT_MOUSE;
-            input.mi.dx = x;
-            input.mi.dy = y;
-            input.mi.mouseData = static_cast<DWORD>(data);
-            input.mi.dwFlags = flags;
-            input.mi.dwExtraInfo = kTargetTag;
-            SendInput(1u, &input, sizeof(input));
-        }
         const Impl &impl;
     };
     using Work = std::variant<Connected, gm_input_message, gm_desk_message, gm_desk_place, InputSource::End>;
@@ -415,7 +393,7 @@ struct MouseCapture::Impl {
         }
     }
 
-    bool ours(uintptr_t tag) const { return config.only_tag == 0u ? tag != kTargetTag : tag == config.only_tag; }
+    bool ours(uintptr_t tag) const { return config.only_tag == 0u ? tag != kInjectedTag : tag == config.only_tag; }
     bool may_share() const { return !config.may_share || config.may_share(); }
 
     void raw_input(HRAWINPUT handle) {

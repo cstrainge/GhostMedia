@@ -12,6 +12,17 @@ bool MouseSharing::controlled() const {
     return capture_ && capture_->controlled();
 }
 
+bool MouseSharing::may_be_controlled() {
+    if (!allow_control_) {
+        return false;
+    }
+    if (!guard_failed_ && !guard_.start()) {
+        guard_failed_ = true;
+        log_("could not start the helper that releases keys after a crash");
+    }
+    return true;
+}
+
 void MouseSharing::begin(Send send) {
     MouseCapture::Config config;
     config.place = desk_.place();
@@ -19,7 +30,9 @@ void MouseSharing::begin(Send send) {
         desk_.learned(monitors, place);
     };
     config.may_share = [this] { return share_.load(); };
-    config.may_be_controlled = [this] { return allow_control_.load(); };
+    config.may_be_controlled = [this] { return may_be_controlled(); };
+    config.guard = &guard_;
+    (void)may_be_controlled(); // Starts the guard now, so that control never waits for it.
     config.send = std::move(send);
     config.log = log_;
     auto capture = std::make_unique<MouseCapture>(std::move(config));

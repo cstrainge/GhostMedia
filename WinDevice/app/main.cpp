@@ -1,6 +1,7 @@
 // The GhostMedia tray app: streams this PC's audio to the paired server while it runs.
 
 #include "desk_window.h"
+#include "release_guard.h"
 #include "streamer.h"
 
 #ifndef NOMINMAX
@@ -322,6 +323,9 @@ int run(HINSTANCE instance) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    if (const auto guard = ReleaseGuard::run_if_asked()) {
+        return *guard;
+    }
     try {
         return run(instance);
     } catch (const std::exception &error) {
