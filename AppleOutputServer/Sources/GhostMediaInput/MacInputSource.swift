@@ -3,7 +3,6 @@ import Carbon.HIToolbox
 import CoreGraphics
 import GhostMediaCursor
 import GhostMediaProtocolBridge
-import os
 
 /// What the source does to this Mac's pointer, so that tests can stand in for it.
 public struct SourcePointer {
@@ -32,25 +31,6 @@ public struct SourcePointer {
     }
 }
 
-/// How a trackpad's many small steps are passed on. 120 is one notch of a wheel.
-public struct ScrollStyle: Equatable, Sendable {
-    /// How far to scroll, compared with this Mac.
-    public var amount: Double
-    /// Steps are saved up until they make this much.
-    public var step: Double
-    /// Keep going after the fingers are lifted.
-    public var hasMomentum: Bool
-    /// Ignore the smaller of two directions.
-    public var isStraight: Bool
-
-    public init(
-        amount: Double = 1, step: Double = 1, hasMomentum: Bool = true, isStraight: Bool = false
-    ) {
-        (self.amount, self.step) = (amount, step)
-        (self.hasMomentum, self.isStraight) = (hasMomentum, isStraight)
-    }
-}
-
 /// Lets this Mac's mouse and keyboard control the client. It watches only the mouse until the
 /// client accepts control, and takes the keyboard only while it has it. Its own thread never
 /// waits for the network, so the mouse comes back in time whatever the connection does.
@@ -76,10 +56,6 @@ public final class MacInputSource: @unchecked Sendable {
     private var endedAt: Double?
     private var drifts = 0
     private var scrollRemainder = CGVector.zero
-    private let scrollStyles: [ScrollStyle]
-    private var scrollStyle = 0
-    private var scrolled = (events: 0, sent: 0)
-    private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "input")
     private var events: [Event] = []
     private var taps: Taps?
 
@@ -104,15 +80,13 @@ public final class MacInputSource: @unchecked Sendable {
         }
     }
 
-    /// With several styles, each visit with scrolling is followed by one with the next style.
     public init(
-        pointer: SourcePointer, scrollStyles: [ScrollStyle] = [ScrollStyle()],
+        pointer: SourcePointer,
         isScrollingNatural: @escaping () -> Bool = {
             UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
         }
     ) {
         self.pointer = pointer
-        self.scrollStyles = scrollStyles
         isNatural = isScrollingNatural
         core = InputSource(isClient: false) { [outbox] in outbox.add($0) }
     }
@@ -269,25 +243,25 @@ public final class MacInputSource: @unchecked Sendable {
 
     private func scroll(_ event: CGEvent) -> Bool {
         guard core.isControlling else { return false }
-        // The opposite of what `MacInputEvents.scroll` does.
-        let style = scrollStyles[scrollStyle]
-        let scale = (isNatural() ? -1.0 : 1.0) * 120 / MacInputEvents.pointsPerNotch * style.amount
-        scrolled.events += 1
-        if event.getIntegerValueField(.scrollWheelEventScrollPhase) == 1 { scrollRemainder = .zero }
-        if !style.hasMomentum, event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0 {
-            return true
+        let direction = isNatural() ? -1.0 : 1.0
+        guard event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0 else {
+            // A wheel, whose notches scroll as far as the client's own setting says.
+            return core.wheel(
+                vertical: Int32(event.getDoubleValueField(.scrollWheelEventDeltaAxis1) * direction * 120),
+                horizontal: Int32(event.getDoubleValueField(.scrollWheelEventDeltaAxis2) * -direction * 120))
         }
         var dy = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
         var dx = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
-        if style.isStraight { if abs(dy) >= abs(dx) { dx = 0 } else { dy = 0 } }
+        // Fingers drift sideways, which the client's apps would follow.
+        if abs(dy) >= abs(dx) { dx = 0 } else { dy = 0 }
+        // The opposite of what `MacInputEvents.scroll` does.
+        let scale = direction * 120 / MacInputEvents.pointsPerNotch
         scrollRemainder.dy += dy * scale
         scrollRemainder.dx -= dx * scale
-        let y = (scrollRemainder.dy / style.step).rounded(.towardZero) * style.step
-        let x = (scrollRemainder.dx / style.step).rounded(.towardZero) * style.step
-        if x != 0 || y != 0 { scrolled.sent += 1 }
+        let y = scrollRemainder.dy.rounded(.towardZero), x = scrollRemainder.dx.rounded(.towardZero)
         scrollRemainder.dy -= y
         scrollRemainder.dx -= x
-        return core.wheel(vertical: Int32(y), horizontal: Int32(x))
+        return core.wheel(vertical: Int32(y), horizontal: Int32(x), isFine: true)
     }
 
     private func modifier(_ event: CGEvent) -> Bool {
@@ -331,11 +305,6 @@ public final class MacInputSource: @unchecked Sendable {
             case .ended(let reason):
                 parked = nil
                 endedAt = Self.now
-                if scrolled.events > 0 {
-                    Self.log.notice("scroll style \(self.scrollStyle + 1): \(self.scrolled.events) steps seen, \(self.scrolled.sent) sent")
-                    scrolled = (0, 0)
-                    scrollStyle = (scrollStyle + 1) % scrollStyles.count
-                }
                 var home = desk?.inside(leftFrom) ?? leftFrom
                 if case .edge(let left) = reason, let place = desk?.home(from: left) { home = place }
                 pointer.move(home)

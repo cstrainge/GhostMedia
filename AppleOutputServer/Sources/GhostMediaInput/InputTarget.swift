@@ -210,7 +210,7 @@ public final class InputTarget {
         case .button(let button, let isDown, let totals):
             _ = move(to: totals, at: now, mayGoHome: false)
             press(button, isDown: isDown, at: now)
-        case .wheel(let vertical, let horizontal, let totals):
+        case .wheel(let vertical, let horizontal, _, let totals):
             _ = move(to: totals, at: now, mayGoHome: false)
             if let position = control?.position {
                 injector.scroll(vertical: vertical, horizontal: horizontal, at: position)

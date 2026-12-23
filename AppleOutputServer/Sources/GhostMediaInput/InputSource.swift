@@ -193,7 +193,7 @@ public struct InputSource {
 
     /// 120 is one notch, away from the user or rightward. Returns true if local apps must not
     /// see it.
-    public mutating func wheel(vertical: Int32, horizontal: Int32) -> Bool {
+    public mutating func wheel(vertical: Int32, horizontal: Int32, isFine: Bool = false) -> Bool {
         guard state == .controlling else { return false }
         var rest = (vertical, horizontal)
         func take(_ rest: inout Int32) -> Int32 {
@@ -202,7 +202,8 @@ public struct InputSource {
             return part
         }
         while rest != (0, 0) {  // Several messages if it is more than one can carry.
-            tell(.wheel(vertical: take(&rest.0), horizontal: take(&rest.1), totals))
+            tell(.wheel(
+                vertical: take(&rest.0), horizontal: take(&rest.1), isFine: isFine, totals))
         }
         return true
     }

@@ -124,11 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         MacInputEvents.live(),
                         helper: Bundle.main.url(forAuxiliaryExecutable: "GhostMediaInputGuard")),
                     environment: desk,
-                    source: MacInputSource(
-                        pointer: .live(isLocked: { desk.isLocked }),
-                        // Best of the styles compared, on a PC set to 10 lines per notch. The
-                        // amount belongs on the client, which knows its own setting.
-                        scrollStyles: [ScrollStyle(amount: 0.3, step: 30, isStraight: true)]),
+                    source: MacInputSource(pointer: .live(isLocked: { desk.isLocked })),
                     requestAccess: MacInputDesk.requestAccess)
                 let pasteboard = MacPasteboard()
                 let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }

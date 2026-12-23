@@ -13,12 +13,12 @@ private final class Rig {
     final class Pointer { var place = CGPoint(x: 0, y: 400), isHidden = false, moves = 0, stop: InputSource.End? }
     let pointer = Pointer()
     let source: MacInputSource
-    init(natural: Bool = false, styles: [ScrollStyle] = [ScrollStyle()]) throws {
+    init(natural: Bool = false) throws {
         source = MacInputSource(pointer: SourcePointer(
             place: { [pointer] in pointer.place },
             move: { [pointer] in (pointer.place, pointer.moves) = ($0, pointer.moves + 1) },
             setHidden: { [pointer] in pointer.isHidden = $0 }, mayCross: { true },
-            mustStop: { [pointer] in pointer.stop }), scrollStyles: styles, isScrollingNatural: { natural })
+            mustStop: { [pointer] in pointer.stop }), isScrollingNatural: { natural })
         source.connect(tapping: false)
         source.setDesk(try Desk(
             own: mac, other: pc, place: Desk.defaultPlace(own: mac, other: pc, ownIsClient: false)))
@@ -37,6 +37,11 @@ private final class Rig {
         event.type = .flagsChanged
         event.flags = CGEventFlags(rawValue: flags)
         return source.handle(.flagsChanged, event, isTaking: true)
+    }
+    func scroll(_ y: Int32, _ x: Int32, units: CGScrollEventUnit = .pixel) throws {
+        let event = try #require(CGEvent(
+            scrollWheelEvent2Source: nil, units: units, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
+        #expect(source.handle(.scrollWheel, event, isTaking: true))
     }
     func sent() -> [InputEvent] { source.takeMessages().map(\.event) }
     func take() throws {
@@ -95,20 +100,21 @@ private final class Rig {
             with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: 0xA00), timestamp: 0,
             windowNumber: 0, context: nil, subtype: 8, data1: 0xA00, data2: -1)!.cgEvent!
         #expect(rig.source.handle(CGEventType(rawValue: 14)!, volume, isTaking: true))
+        #expect(rig.sent() == [.key(usagePage: 0x0C, usage: 0xE9, isDown: true)])
         // The same as the client would send for one notch, and back.
-        var event: CGEvent?
-        MacInputEvents(isScrollingNatural: { natural }, post: { event = $0 })
-            .scroll(vertical: 120, horizontal: -240, at: .zero)
-        // A new event, because macOS keeps the marker on the old one.
-        let made = try #require(event)
-        let scroll = try #require(CGEvent(
-            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-            wheel1: Int32(made.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)),
-            wheel2: Int32(made.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)), wheel3: 0))
-        #expect(rig.source.handle(.scrollWheel, scroll, isTaking: true))
-        #expect(rig.sent() == [
-            .key(usagePage: 0x0C, usage: 0xE9, isDown: true), .wheel(vertical: 120, horizontal: -240, .init()),
-        ])
+        for (vertical, horizontal) in [(120, 0), (0, -240)] as [(Int32, Int32)] {
+            var event: CGEvent?
+            MacInputEvents(isScrollingNatural: { natural }, post: { event = $0 })
+                .scroll(vertical: vertical, horizontal: horizontal, at: .zero)
+            // A new event, because macOS keeps the marker on the old one.
+            let made = try #require(event)
+            try rig.scroll(
+                Int32(made.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)),
+                Int32(made.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)))
+            #expect(rig.sent() == [
+                .wheel(vertical: vertical, horizontal: horizontal, isFine: true, .init())
+            ])
+        }
     }
 }
 
@@ -147,17 +153,14 @@ private final class Rig {
     #expect(!other.source.yieldToClient())
 }
 
-@Test func smallScrollStepsCanBeSavedUp() throws {
-    let rig = try Rig(styles: [ScrollStyle(amount: 0.5, step: 15, hasMomentum: false, isStraight: true)])
+@Test func aTrackpadScrollsStraightAndAWheelInNotches() throws {
+    let rig = try Rig()
     try rig.take()
-    func scroll(_ y: Int32, _ x: Int32, momentum: Int64 = 0) throws {
-        let event = try #require(CGEvent(
-            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
-        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
-        #expect(rig.source.handle(.scrollWheel, event, isTaking: true))
-    }
-    for _ in 0..<5 { try scroll(5, 2) }  // 6.25 each.
-    #expect(rig.sent() == [.wheel(vertical: 15, horizontal: 0, .init()), .wheel(vertical: 15, horizontal: 0, .init())])
-    try scroll(50, 0, momentum: 2)
-    #expect(rig.sent().isEmpty)
+    for _ in 0..<2 { try rig.scroll(5, 2) }  // 12.5 each.
+    #expect(rig.sent() == [
+        .wheel(vertical: 12, horizontal: 0, isFine: true, .init()),
+        .wheel(vertical: 13, horizontal: 0, isFine: true, .init()),
+    ])
+    try rig.scroll(-2, 0, units: .line)
+    #expect(rig.sent() == [.wheel(vertical: -240, horizontal: 0, .init())])
 }

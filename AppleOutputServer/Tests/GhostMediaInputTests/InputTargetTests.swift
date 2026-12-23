@@ -478,6 +478,7 @@ func everyEdgeMapsWholeAndBack(edge: InputEdge) throws {
     var events: [InputEvent] = [
         .enter(.bottom, monitor: 7, position: 65535), .accept, .refuse(.unavailable), .move(totals),
         .wheel(vertical: -120, horizontal: 12000, totals),
+        .wheel(vertical: 7, horizontal: 0, isFine: true, totals),
         .key(usagePage: 7, usage: 0xE3, isDown: true), .leave(.edge(.top, monitor: 7, position: 9)),
         .leave(.shortcut), .leave(.localInput), .leave(.permission), .leave(.locked),
         .leave(.tooLate), .leave(.ending), .alive(microseconds: .max),

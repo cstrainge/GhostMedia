@@ -48,7 +48,8 @@ public enum InputEvent: Equatable, Sendable {
     case move(InputTotals)
     case button(InputButton, isDown: Bool, InputTotals)
     /// 120 is one notch, away from the user or rightward.
-    case wheel(vertical: Int32, horizontal: Int32, InputTotals)
+    /// 120 is a notch of a wheel, or 3 lines of fine scrolling from a trackpad.
+    case wheel(vertical: Int32, horizontal: Int32, isFine: Bool = false, InputTotals)
     /// A HID usage. Never log it.
     case key(usagePage: UInt32, usage: UInt32, isDown: Bool)
     case leave(InputLeaveReason)
@@ -176,8 +177,9 @@ public struct InputMessageCodec: Sendable {
             raw.state = isDown ? 1 : 0
             raw.code = button.rawValue
             setTotals(totals)
-        case .wheel(let vertical, let horizontal, let totals):
+        case .wheel(let vertical, let horizontal, let isFine, let totals):
             setKind(GM_INPUT_WHEEL)
+            raw.state = UInt32((isFine ? GM_INPUT_SCROLL_FINE : GM_INPUT_SCROLL_NOTCHES).rawValue)
             raw.wheel_vertical = vertical
             raw.wheel_horizontal = horizontal
             setTotals(totals)
@@ -228,7 +230,8 @@ public struct InputMessageCodec: Sendable {
             }
         case UInt32(GM_INPUT_WHEEL.rawValue):
             return .wheel(
-                vertical: raw.wheel_vertical, horizontal: raw.wheel_horizontal, totals)
+                vertical: raw.wheel_vertical, horizontal: raw.wheel_horizontal,
+                isFine: raw.state == UInt32(GM_INPUT_SCROLL_FINE.rawValue), totals)
         case UInt32(GM_INPUT_KEY.rawValue):
             return .key(usagePage: raw.usage_page, usage: raw.code, isDown: raw.state == 1)
         case UInt32(GM_INPUT_LEAVE.rawValue):
