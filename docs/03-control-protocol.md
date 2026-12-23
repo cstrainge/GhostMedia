@@ -118,7 +118,7 @@ profile objects from section 4.2. The latter is empty when `audio_receive` is fa
 `microphone` is true only if the server supports section 4.6 and the request offered it.
 `camera` is the same for section 4.7. When the request offered `input`, and only then,
 `capabilities` also has a boolean `input` for section 4.8. A client from before that
-section would reject it.
+section would reject it. `clipboard` works in the same way, for section 4.9.
 `limits` has exactly integer `max_audio_subscribers`,
 `playout_target_ms_min`, and `playout_target_ms_max`, each in 0..u32.
 `output_state` is the Apple output server's local state: `available`, `unavailable`,
@@ -154,7 +154,8 @@ true when Windows offers to use section 4.6, and a boolean `camera` for section 
 retries without `camera` if a server closes on a hello that has it, and offers it again in
 the next new session, so that updating the server is enough. A request may also have
 `input`, always `true`, to offer section 4.8. Windows treats it in the same way, and leaves
-`input` out before it leaves out `camera`. A server does not expose per-device state, profile
+`input` out before it leaves out `camera`. `clipboard`, always `true`, offers section 4.9
+in the same way and is left out before `input`. A server does not expose per-device state, profile
 details, or an allocated session ID until TLS authentication, trust lookup, role
 check, and this schema validation have all succeeded.
 
