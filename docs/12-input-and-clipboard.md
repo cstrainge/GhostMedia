@@ -298,8 +298,8 @@ Version 1 carries plain text and PNG images. Files and rich text are left for la
 
 ### Behaviour
 
-- A copy is announced with its formats. Text of up to 64 KiB is fetched at once. Anything
-  else is fetched only when it is pasted.
+- A copy is announced with its formats. The other computer asks for text at once, but only
+  if it is at most 64 KiB. Anything else is fetched only when it is pasted.
 - No clipboard work happens on the thread that handles the mouse and keyboard, and a
   crossing never starts or waits for any.
 - Both computers need `share_clipboard`. Without its own, a computer announces nothing,
@@ -310,6 +310,8 @@ Version 1 carries plain text and PNG images. Files and rich text are left for la
 - Anything that the copying app marked as concealed, transient or excluded from clipboard
   monitoring, as password managers do, is announced as an empty `offer`. The other computer
   then no longer offers the previous copy, and learns nothing about the new one.
+- Copied files are announced as an empty `offer` too, even if the clipboard also has their
+  names as text or their icon.
 - A computer never announces what it put on its own clipboard for the other one, so copies
   cannot loop.
 - Received content is marked as local to the computer where the platform allows it, so that
@@ -324,7 +326,7 @@ The clipboard has its own TLS connection (document 03 section 4.9), attached wit
 | --- | --- | --- |
 | 0 | 1 | type |
 | 1 | 1 | format: 0 none, 1 text, 2 PNG |
-| 2 | 1 | flags: 1 = last part, only in `data` |
+| 2 | 1 | flags: 1 = last part, only in `data`; 2 = only if small, only in a `request` for text |
 | 3 | 1 | reason, only in `refuse` |
 | 4 | 4 | change: which copy this is about |
 | 8 | 4 | seen, only in `offer` |
@@ -342,37 +344,40 @@ connection.
 | 5 | `cancel` | the computer that requested | none |
 
 - Each computer numbers its own offers from 1 and adds 1 each time. An offer replaces its
-  earlier ones. `seen` is the highest offer received from the other computer, or 0.
+  earlier ones. `seen` is the highest offer received from the other computer, or 0. It counts
+  every offer, also one that was ignored.
 - If both users copy at almost the same time, the two offers cross. An offer has crossed if
   its `seen` is lower than the receiver's own latest offer. The client then ignores it and
   the server accepts it, so both end up with the client's copy.
 - A computer has at most one request open. A `request` for an old change is answered with
   `refuse`. A new offer doesn't stop a transfer that has started.
 - `data` parts arrive in order, and the last one has the flag. `refuse` can also end a
-  transfer that has started. Its reasons are 1 `changed`, 2 `not_permitted`, 3 `too_big` and
-  4 `unavailable`.
+  transfer that has started. Its reasons are 1 `changed`, 2 `not_permitted`, 3 `too_big`,
+  4 `unavailable` and 5 `not_small`, for text over 64 KiB when only small text was asked for.
 - After `cancel`, parts that were already on their way are ignored until the last part or a
   `refuse`. The computer that offered always sends one of the two, with `changed` if it
   stopped early. Only then may another request be sent.
 
 ### Contents and limits
 
-- Text is valid UTF-8 of up to 1 MiB, with LF line ends and no NUL. Each computer converts
+- Text is valid UTF-8 of up to 1 MiB, with LF line ends and no NUL or CR. Each computer converts
   line ends to and from its own.
 - An image is a PNG of up to 32 MiB, at most 16,384 pixels on a side and 64 million pixels
   in all. The receiver counts the bytes as they arrive, and checks the size in the PNG
   header before it decodes anything.
 - Something too big gets `refuse` with `too_big`, and the app that pastes gets nothing. The
   GhostMedia app on the receiving computer says why.
-- The app that pastes waits for the data, so a fetch ends with `cancel` if nothing arrives
-  for 2 seconds, or after 10 seconds in all.
+- The app that pastes waits for the data, so a fetch ends with `cancel` if the first part
+  takes over 5 seconds, a later one over 2 seconds, or everything over 10 seconds. The first
+  has longer because an image may have to be converted to PNG.
 - When the connection ends, the receiver removes what it promised but hadn't fetched. Text
   that was already fetched stays.
 
 ### To be tested
 
-- macOS may ask before an app reads the clipboard when nobody pasted. Sharing from the Mac
-  can therefore need the user to always allow GhostMedia.
+- macOS may ask before an app reads the clipboard when nobody pasted. The Mac therefore
+  announces copies only while it always allows GhostMedia, and otherwise explains how to
+  set that. Whether the choice survives an update is to be tested.
 - Whether common apps on both computers accept an image that is supplied only when pasted.
 - How long a screenshot of a whole 4K screen takes over Wi-Fi.
 

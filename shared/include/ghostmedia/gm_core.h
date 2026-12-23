@@ -62,6 +62,19 @@
 #define GM_INPUT_MAX_WHEEL 12000
 #define GM_MAX_MONITORS 16u
 #define GM_MAX_DESK_EXITS 64u
+
+/* The clipboard connection (docs/12 section 8). */
+#define GM_CLIPBOARD_TOKEN_BYTES 32u
+#define GM_CLIPBOARD_ATTACH_BYTES 56u
+#define GM_CLIPBOARD_HEADER_BYTES 16u
+#define GM_CLIPBOARD_FORMATS 2u
+#define GM_CLIPBOARD_MAX_PART_BYTES 65536u
+#define GM_CLIPBOARD_SMALL_TEXT_BYTES 65536u
+#define GM_CLIPBOARD_MAX_TEXT_BYTES 1048576u
+#define GM_CLIPBOARD_MAX_PNG_BYTES 33554432u
+#define GM_CLIPBOARD_PNG_START_BYTES 24u
+#define GM_CLIPBOARD_MAX_SIDE 16384u
+#define GM_CLIPBOARD_MAX_PIXELS 64000000u
 #define GM_MONITOR_MAX_POSITION 1048576
 #define GM_AUDIO_OPUS_MAX_PAYLOAD_BYTES 1128u
 #define GM_FEEDBACK_PAYLOAD_BYTES 32u
@@ -685,6 +698,54 @@ GM_API const char *gm_tls_exporter_label(void);
 GM_API gm_status gm_identity_encode_peer_id(gm_bytes spki_digest, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_trust_record_authorizes(const gm_trust_record *record, uint32_t permission, uint8_t *out_authorized);
 GM_API gm_status gm_tls_peer_policy_validate(const gm_tls_peer_policy_observation *observation);
+/* The first message on a clipboard connection, sent by the client. */
+typedef struct gm_clipboard_attach {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t stream_id;
+    uint8_t session_id[GM_SESSION_ID_BYTES];
+    uint8_t token[GM_CLIPBOARD_TOKEN_BYTES]; /* A secret. Never log it. */
+} gm_clipboard_attach;
+
+typedef enum gm_clipboard_type {
+    GM_CLIPBOARD_OFFER = 1,   /* seen; the payload has one byte per format */
+    GM_CLIPBOARD_REQUEST = 2, /* flags: GM_CLIPBOARD_ONLY_IF_SMALL, for text */
+    GM_CLIPBOARD_DATA = 3,    /* flags: GM_CLIPBOARD_LAST; the payload is part of the contents */
+    GM_CLIPBOARD_REFUSE = 4,  /* reason */
+    GM_CLIPBOARD_CANCEL = 5
+} gm_clipboard_type;
+
+typedef enum gm_clipboard_flag {
+    GM_CLIPBOARD_LAST = 1,         /* The last part of the contents. */
+    GM_CLIPBOARD_ONLY_IF_SMALL = 2 /* Up to GM_CLIPBOARD_SMALL_TEXT_BYTES. */
+} gm_clipboard_flag;
+
+typedef enum gm_clipboard_format {
+    GM_CLIPBOARD_TEXT = 1,
+    GM_CLIPBOARD_PNG = 2
+} gm_clipboard_format;
+
+typedef enum gm_clipboard_refusal {
+    GM_CLIPBOARD_REFUSED_CHANGED = 1,
+    GM_CLIPBOARD_REFUSED_PERMISSION = 2,
+    GM_CLIPBOARD_REFUSED_TOO_BIG = 3,
+    GM_CLIPBOARD_REFUSED_UNAVAILABLE = 4,
+    GM_CLIPBOARD_REFUSED_NOT_SMALL = 5
+} gm_clipboard_refusal;
+
+/* Starts every message. Fields that a type does not use are 0. */
+typedef struct gm_clipboard_header {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t type;   /* gm_clipboard_type */
+    uint32_t format; /* gm_clipboard_format, but 0 in an offer */
+    uint32_t flags;  /* gm_clipboard_flag */
+    uint32_t reason; /* gm_clipboard_refusal */
+    uint32_t change; /* The offer that this is about. */
+    uint32_t seen;   /* The highest offer received from the other computer, used or not, or 0. */
+    uint32_t length; /* Of the payload, which follows. */
+} gm_clipboard_header;
+
 /* The first message on an input connection, sent by the client. */
 typedef struct gm_input_attach {
     size_t struct_size;
@@ -838,6 +899,19 @@ GM_API gm_status gm_video_encode_frame_header(const gm_video_frame_header *heade
 /* Check this before allocating the frame. keyframe_required is 1 for the first frame of a
  * connection and after decoding failed, and 0 otherwise. */
 GM_API gm_status gm_video_decode_frame_header(gm_bytes input, uint8_t keyframe_required, gm_video_frame_header *out_header);
+/* Each writes or reads exactly GM_CLIPBOARD_ATTACH_BYTES or GM_CLIPBOARD_HEADER_BYTES.
+ * Decoding rejects unknown values, unused fields that are not 0, and lengths over the limit,
+ * so check the header before allocating the payload. */
+GM_API gm_status gm_clipboard_encode_attach(const gm_clipboard_attach *attach, gm_mut_bytes output);
+GM_API gm_status gm_clipboard_decode_attach(gm_bytes input, gm_clipboard_attach *out_attach);
+GM_API gm_status gm_clipboard_encode_header(const gm_clipboard_header *header, gm_mut_bytes output);
+GM_API gm_status gm_clipboard_decode_header(gm_bytes input, gm_clipboard_header *out_header);
+/* Reads an offer's payload into a set of 1 << gm_clipboard_format. */
+GM_API gm_status gm_clipboard_decode_formats(gm_bytes payload, uint32_t *out_formats);
+/* Whether whole contents keep to the limits. Text is UTF-8 without NUL or CR. */
+GM_API gm_status gm_clipboard_validate_text(gm_bytes text);
+/* Reads the size of an image from its header. Check it before decoding the image. */
+GM_API gm_status gm_clipboard_png_size(gm_bytes png, uint32_t *out_width, uint32_t *out_height);
 /* Each writes or reads exactly GM_INPUT_ATTACH_BYTES or GM_INPUT_MESSAGE_BYTES. Decoding
  * rejects any message with an unknown value or an unused field that is not 0. */
 GM_API gm_status gm_input_encode_attach(const gm_input_attach *attach, gm_mut_bytes output);
