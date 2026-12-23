@@ -99,6 +99,26 @@ public struct ControlStatus: Equatable, Sendable {
     }
 }
 
+public struct ClipboardStatus: Equatable, Sendable {
+    /// The owner approved it for the paired client.
+    public let isAllowed: Bool
+    /// macOS lets this app read the clipboard without asking each time.
+    public let mayRead: Bool
+    /// Why the last paste brought nothing.
+    public let problem: String?
+
+    public init(isAllowed: Bool, mayRead: Bool, problem: String? = nil) {
+        self.isAllowed = isAllowed
+        self.mayRead = mayRead
+        self.problem = problem
+    }
+
+    public var statusText: String {
+        if !isAllowed { return "Clipboard off" }
+        return problem ?? (mayRead ? "Clipboard shared" : "Only what the client copies is shared")
+    }
+}
+
 public struct OutputServerSnapshot: Equatable, Sendable {
     public let state: OutputServerState
     public let isPaused: Bool
@@ -109,6 +129,8 @@ public struct OutputServerSnapshot: Equatable, Sendable {
     public let camera: CameraStatus?
     /// Nil if this service cannot be controlled.
     public let control: ControlStatus?
+    /// Nil if this service cannot share the clipboard.
+    public let clipboard: ClipboardStatus?
     public let capturedAt: ContinuousClock.Instant
 
     public init(
@@ -118,6 +140,7 @@ public struct OutputServerSnapshot: Equatable, Sendable {
         microphone: MicrophoneStatus? = nil,
         camera: CameraStatus? = nil,
         control: ControlStatus? = nil,
+        clipboard: ClipboardStatus? = nil,
         capturedAt: ContinuousClock.Instant = .now
     ) {
         self.state = state
@@ -126,6 +149,7 @@ public struct OutputServerSnapshot: Equatable, Sendable {
         self.microphone = microphone
         self.camera = camera
         self.control = control
+        self.clipboard = clipboard
         self.capturedAt = capturedAt
     }
 

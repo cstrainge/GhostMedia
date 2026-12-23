@@ -53,7 +53,10 @@ func controlIsAChoiceOfItsOwn() async throws {
     #expect(try !clients.isAllowed(.provideMicrophone))
     try clients.setAllowed(.provideCamera, false)
     #expect(try clients.isAllowed(.controlInput))
+    #expect(try !clients.isAllowed(.shareClipboard))
+    try await pairing.setClipboardAllowed(true)
+    #expect(try clients.isAllowed(.shareClipboard) && clients.isAllowed(.controlInput))
     // Pairing again starts from nothing.
     try await pairing.approve(peerID: client.peerID, label: "PC")
-    #expect(try !clients.isAllowed(.controlInput))
+    #expect(try !clients.isAllowed(.controlInput) && !clients.isAllowed(.shareClipboard))
 }

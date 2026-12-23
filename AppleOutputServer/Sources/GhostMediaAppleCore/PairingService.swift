@@ -29,6 +29,9 @@ public protocol PairingService: Sendable {
     /// Remembers whether the paired client may control this Mac. Allowing it may show the
     /// macOS message about Accessibility; refusing takes effect at once.
     func setControlAllowed(_ isAllowed: Bool) async throws
+    /// The same for the clipboard, in both directions. Allowing it may make macOS ask whether
+    /// this app may read it.
+    func setClipboardAllowed(_ isAllowed: Bool) async throws
 }
 
 public enum PairingInputError: Error, Equatable, Sendable {

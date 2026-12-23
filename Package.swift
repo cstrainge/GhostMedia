@@ -94,10 +94,15 @@ let package = Package(
             path: "AppleOutputServer/Sources/GhostMediaInput"
         ),
         .target(
+            name: "GhostMediaClipboard",
+            dependencies: ["GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Sources/GhostMediaClipboard"
+        ),
+        .target(
             name: "GhostMediaReceiver",
             dependencies: [
                 "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
-                "GhostMediaInput", "GhostMediaProtocolBridge", "GhostMediaRuntime",
+                "GhostMediaClipboard", "GhostMediaInput", "GhostMediaProtocolBridge", "GhostMediaRuntime",
                 "GhostMediaVideo",
             ],
             path: "AppleOutputServer/Sources/GhostMediaReceiver"
@@ -135,7 +140,8 @@ let package = Package(
         .executableTarget(
             name: "GhostMediaMac",
             dependencies: [
-                "GhostMediaAppleCore", "GhostMediaAppleUI", "GhostMediaInput", "GhostMediaReceiver",
+                "GhostMediaAppleCore", "GhostMediaAppleUI", "GhostMediaClipboard",
+                "GhostMediaInput", "GhostMediaReceiver",
                 "GhostMediaVideo",
             ],
             path: "AppleOutputServer/Sources/GhostMediaMac"
@@ -179,9 +185,15 @@ let package = Package(
             path: "AppleOutputServer/Tests/GhostMediaInputTests"
         ),
         .testTarget(
+            name: "GhostMediaClipboardTests",
+            dependencies: ["GhostMediaClipboard", "GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Tests/GhostMediaClipboardTests"
+        ),
+        .testTarget(
             name: "GhostMediaReceiverTests",
             dependencies: [
                 "GhostMediaAppleCore", "GhostMediaAppleSecurity", "GhostMediaAudio",
+                "GhostMediaClipboard",
                 "GhostMediaInput", "GhostMediaProtocolBridge", "GhostMediaReceiver",
                 "GhostMediaRuntime", "GhostMediaVideo",
             ],

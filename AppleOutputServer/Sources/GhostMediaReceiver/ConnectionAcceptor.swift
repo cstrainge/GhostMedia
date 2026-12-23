@@ -69,6 +69,7 @@ final class ConnectionAcceptor: @unchecked Sendable {
     /// first byte is zero.
     static let videoMagic = Data("GMV1".utf8)
     static let inputMagic = Data("GMI2".utf8)
+    static let clipboardMagic = Data("GMC1".utf8)
     /// Unauthenticated peers can hold no more than this many threads.
     private static let maximumHandshakes = 4
 
@@ -78,6 +79,7 @@ final class ConnectionAcceptor: @unchecked Sendable {
     private let timeoutMilliseconds: UInt32
     private let onVideo: @Sendable (SecureConnection) -> Void
     private let onInput: @Sendable (SecureConnection) -> Void
+    private let onClipboard: @Sendable (SecureConnection) -> Void
     private let condition = NSCondition()
 
     // Guarded by condition.
@@ -86,12 +88,13 @@ final class ConnectionAcceptor: @unchecked Sendable {
     private var handshakes = 0
     private var waiting: SecureConnection?
 
-    /// `onVideo` and `onInput` run on a private thread and may block it. By default such a
+    /// `onVideo`, `onInput` and `onClipboard` run on a private thread and may block it. By default such a
     /// connection is closed.
     init(
         listener: TCPSocket, identity: AppleOutputIdentity, clientSPKIDigest: Data,
         timeoutMilliseconds: UInt32, onVideo: @escaping @Sendable (SecureConnection) -> Void = { _ in },
-        onInput: @escaping @Sendable (SecureConnection) -> Void = { _ in }
+        onInput: @escaping @Sendable (SecureConnection) -> Void = { _ in },
+        onClipboard: @escaping @Sendable (SecureConnection) -> Void = { _ in }
     ) {
         self.listener = listener
         self.identity = identity
@@ -99,6 +102,7 @@ final class ConnectionAcceptor: @unchecked Sendable {
         self.timeoutMilliseconds = timeoutMilliseconds
         self.onVideo = onVideo
         self.onInput = onInput
+        self.onClipboard = onClipboard
     }
 
     /// Waits for a client that wants a control session. Returns nil at the deadline or once
@@ -176,6 +180,7 @@ final class ConnectionAcceptor: @unchecked Sendable {
         let handler: (@Sendable (SecureConnection) -> Void)? =
             if start.starts(with: Self.videoMagic) { onVideo }
             else if start.starts(with: Self.inputMagic) { onInput }
+            else if start.starts(with: Self.clipboardMagic) { onClipboard }
             else { nil }
         condition.withLock {
             handshakes -= 1

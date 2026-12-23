@@ -58,7 +58,9 @@ public struct PairedClientStore: Sendable {
     public func setAllowed(_ permission: TrustPermissions, _ isAllowed: Bool) throws {
         guard let client = try current() else { throw PairedClientError.notPaired }
         var permissions = Self.permissions
-        for other in [TrustPermissions.provideMicrophone, .provideCamera, .controlInput]
+        for other in [
+            TrustPermissions.provideMicrophone, .provideCamera, .controlInput, .shareClipboard,
+        ]
         where try other == permission ? isAllowed : self.isAllowed(other) {
             permissions.insert(other)
         }

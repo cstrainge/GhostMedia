@@ -122,6 +122,10 @@ public struct OutputServerMenu: View {
             Text(control.statusText)
             Button("Arrange Monitors…") { arrange() }
         }
+        if let clipboard = model.snapshot.clipboard, clipboard.isAllowed {
+            Divider()
+            Text(clipboard.statusText)
+        }
         Divider()
         Button("Show Details") { showDetails() }
         Button("Quit") { quit() }

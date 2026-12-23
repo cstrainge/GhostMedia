@@ -61,6 +61,7 @@ struct ClientView: View {
                     if let microphone = model.snapshot.microphone { microphoneControls(microphone) }
                     if let camera = model.snapshot.camera { cameraControls(camera) }
                     if let control = model.snapshot.control { controlControls(control) }
+                    if let clipboard = model.snapshot.clipboard { clipboardControls(clipboard) }
                 } else {
                     entry
                 }
@@ -142,6 +143,27 @@ struct ClientView: View {
                     Spacer()
                     Button("Arrange Monitors…") { arrange() }
                 }
+            }
+        }
+    }
+
+    private func clipboardControls(_ clipboard: ClipboardStatus) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Share the clipboard with this client", isOn: Binding(
+                get: { clipboard.isAllowed },
+                set: { isAllowed in Task { await model.setClipboardAllowed(isAllowed) } }
+            ))
+            Text("Text and images you copy on one computer can be pasted on the other. Files, and "
+                + "passwords that an app marks as secret, are not shared.")
+                .font(.callout).foregroundStyle(.secondary)
+            if clipboard.isAllowed {
+                if !clipboard.mayRead {
+                    Text("To share what you copy on this Mac, set GhostMedia to Allow in System "
+                        + "Settings, under Privacy & Security, Paste from Other Apps.")
+                        .font(.callout)
+                }
+                Label(clipboard.statusText, systemImage: "doc.on.clipboard")
+                    .foregroundStyle(.secondary)
             }
         }
     }
