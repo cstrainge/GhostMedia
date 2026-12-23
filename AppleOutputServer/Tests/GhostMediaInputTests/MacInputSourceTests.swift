@@ -13,12 +13,12 @@ private final class Rig {
     final class Pointer { var place = CGPoint(x: 0, y: 400), isHidden = false, moves = 0, stop: InputSource.End? }
     let pointer = Pointer()
     let source: MacInputSource
-    init(natural: Bool = false) throws {
+    init(natural: Bool = false, styles: [ScrollStyle] = [ScrollStyle()]) throws {
         source = MacInputSource(pointer: SourcePointer(
             place: { [pointer] in pointer.place },
             move: { [pointer] in (pointer.place, pointer.moves) = ($0, pointer.moves + 1) },
             setHidden: { [pointer] in pointer.isHidden = $0 }, mayCross: { true },
-            mustStop: { [pointer] in pointer.stop }), isScrollingNatural: { natural })
+            mustStop: { [pointer] in pointer.stop }), scrollStyles: styles, isScrollingNatural: { natural })
         source.connect(tapping: false)
         source.setDesk(try Desk(
             own: mac, other: pc, place: Desk.defaultPlace(own: mac, other: pc, ownIsClient: false)))
@@ -145,4 +145,19 @@ private final class Rig {
     let other = try Rig()
     try other.take()
     #expect(!other.source.yieldToClient())
+}
+
+@Test func smallScrollStepsCanBeSavedUp() throws {
+    let rig = try Rig(styles: [ScrollStyle(step: 30, hasMomentum: false, isStraight: true)])
+    try rig.take()
+    func scroll(_ y: Int32, _ x: Int32, momentum: Int64 = 0) throws {
+        let event = try #require(CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        #expect(rig.source.handle(.scrollWheel, event, isTaking: true))
+    }
+    for _ in 0..<5 { try scroll(5, 2) }  // 12.5 each.
+    #expect(rig.sent() == [.wheel(vertical: 30, horizontal: 0, .init()), .wheel(vertical: 30, horizontal: 0, .init())])
+    try scroll(50, 0, momentum: 2)
+    #expect(rig.sent().isEmpty)
 }
