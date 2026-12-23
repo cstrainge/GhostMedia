@@ -164,3 +164,33 @@ private final class Rig {
     try rig.scroll(-2, 0, units: .line)
     #expect(rig.sent() == [.wheel(vertical: -240, horizontal: 0, .init())])
 }
+
+@Test func aLockedMacOrAPasswordFieldEndsControl() throws {
+    for reason in [InputSource.End.locked, .stopped] {
+        let rig = try Rig()
+        try rig.take()
+        rig.source.tick()
+        #expect(rig.pointer.isHidden)
+        rig.pointer.stop = reason
+        rig.source.tick()
+        #expect(!rig.pointer.isHidden)
+        #expect(rig.source.takeEvents() == [.ended(reason, drifts: 0)])
+        guard case .leave = rig.sent().last else { Issue.record("the client was not told"); return }
+        // Apps here get everything again.
+        #expect(!rig.key(0, isDown: true, taking: false))
+    }
+}
+
+@Test func aSilentClientLosesControlWithoutTheNetworksHelp() throws {
+    let rig = try Rig()
+    try rig.take()
+    let start = ProcessInfo.processInfo.systemUptime
+    // Only the mouse's own timer runs. Nothing is sent or received meanwhile.
+    while rig.pointer.isHidden, ProcessInfo.processInfo.systemUptime - start < 3 {
+        rig.source.tick()
+        usleep(20_000)
+    }
+    let waited = ProcessInfo.processInfo.systemUptime - start
+    #expect(!rig.pointer.isHidden && waited > 0.8 && waited < 1.3)
+    #expect(!rig.source.isActive)
+}

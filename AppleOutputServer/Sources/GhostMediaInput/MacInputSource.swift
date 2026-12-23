@@ -170,7 +170,7 @@ public final class MacInputSource: @unchecked Sendable {
 
     // MARK: - The tap's thread
 
-    fileprivate func tick() {
+    func tick() {
         lock.withLock {
             let now = Self.now
             if core.isControlling, let reason = pointer.mustStop() { core.release(reason, at: now) }
