@@ -37,4 +37,11 @@ if(GM_BUILD_TESTS)
     if(MSVC)
         target_compile_options(GhostMediaWinMouseTests PRIVATE /W4 /permissive-)
     endif()
+
+    # Moves the real pointer and presses F14, so it is run by hand too.
+    add_executable(GhostMediaWinInjectionTests tests/input_injection_tests.cpp)
+    target_link_libraries(GhostMediaWinInjectionTests PRIVATE GhostMediaWinInput user32)
+    if(MSVC)
+        target_compile_options(GhostMediaWinInjectionTests PRIVATE /W4 /permissive-)
+    endif()
 endif()

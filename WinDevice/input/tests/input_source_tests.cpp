@@ -426,7 +426,18 @@ void test_key_map() {
         // Print Screen has a second code while Alt is down.
         check(key.usage == 0x46u || std::find(seen.begin(), seen.end(), key) == seen.end(), "no two keys share a usage");
         seen.push_back(key);
+        // And back: pressing it here must be that same key.
+        const auto press = key_press(key);
+        check(press && (key.usage == 0x46u || key.usage == 0x48u || key.usage == 0x53u ||
+                        (press->virtual_key == 0u && press->scan_code == (scan & 0xFFu) && press->extended == (scan >= 0x100u)) ||
+                        key_usage(press->virtual_key, press->scan_code, press->extended) == key),
+              "every key can be pressed here");
     }
+    for (const uint32_t media : {0xE2u, 0xE9u, 0xEAu, 0xB5u, 0xB6u, 0xB7u, 0xCDu}) {
+        const auto press = key_press({0x0Cu, media});
+        check(press && key_usage(press->virtual_key, 0u, true) == KeyUsage{0x0Cu, media}, "media keys, back");
+    }
+    check(!key_press({7u, 0xFFu}) && !key_press({7u, 0u}) && !key_press({0x0Cu, 1u}) && !key_press({0u, 'A'}), "no such key");
     check(seen.size() > 110u, "a full keyboard");
 }
 

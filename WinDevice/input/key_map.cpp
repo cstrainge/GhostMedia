@@ -91,4 +91,33 @@ KeyUsage key_usage(uint32_t virtual_key, uint32_t scan_code, bool extended) {
     return usage != 0u ? KeyUsage{kKeyboard, usage} : KeyUsage{};
 }
 
+std::optional<KeyPress> key_press(KeyUsage key) {
+    if (key.page == kMedia) {
+        for (uint16_t virtual_key = VK_VOLUME_MUTE; virtual_key <= VK_MEDIA_PLAY_PAUSE; ++virtual_key) {
+            if (key_usage(virtual_key, 0u, true) == key) {
+                return KeyPress{virtual_key, 0u, true};
+            }
+        }
+        return std::nullopt;
+    }
+    if (key.page != kKeyboard || key.usage == 0u) {
+        return std::nullopt;
+    }
+    switch (key.usage) { // Their scan codes alone mean something else.
+    case 0x46: return KeyPress{VK_SNAPSHOT, 0x37u, true};
+    case 0x48: return KeyPress{VK_PAUSE, 0x45u, false};
+    case 0x53: return KeyPress{VK_NUMLOCK, 0x45u, true};
+    default: break;
+    }
+    for (uint16_t scan = 1u; scan < kPlain.size(); ++scan) {
+        if (kPlain[scan] == key.usage) {
+            return KeyPress{0u, scan, false};
+        }
+        if (extended_usage(scan) == key.usage) {
+            return KeyPress{0u, scan, true};
+        }
+    }
+    return std::nullopt;
+}
+
 }

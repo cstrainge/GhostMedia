@@ -7,12 +7,19 @@ bool MouseSharing::away() const {
     return capture_ && capture_->controlling();
 }
 
+bool MouseSharing::controlled() const {
+    const std::lock_guard lock(mutex_);
+    return capture_ && capture_->controlled();
+}
+
 void MouseSharing::begin(Send send) {
     MouseCapture::Config config;
     config.place = desk_.place();
     config.desk_changed = [this](const std::vector<gm_monitor> &monitors, const std::optional<gm_desk_place> &place) {
         desk_.learned(monitors, place);
     };
+    config.may_share = [this] { return share_.load(); };
+    config.may_be_controlled = [this] { return allow_control_.load(); };
     config.send = std::move(send);
     config.log = log_;
     auto capture = std::make_unique<MouseCapture>(std::move(config));

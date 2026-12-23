@@ -40,12 +40,13 @@ public:
         bool microphone_in_use = false;
         bool camera_in_use = false;
         bool mouse_away = false; // On the other computer.
+        bool controlled = false; // By the other computer.
     };
 
     // save_address is called, on another thread, when the Mac was reached at a new address.
     using SaveAddress = std::function<void(const std::string &host, uint16_t port)>;
-    Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool share_clipboard, DeskKeeper &desk,
-             LogFile &log);
+    Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool allow_control,
+             bool share_clipboard, DeskKeeper &desk, LogFile &log);
     ~Streamer();
     Streamer(const Streamer &) = delete;
     Streamer &operator=(const Streamer &) = delete;
@@ -54,6 +55,7 @@ public:
 
     // Takes effect within a moment, without interrupting the sound.
     void share_mouse(bool shared) { share_mouse_ = shared; }
+    void allow_control(bool allowed) { allow_control_ = allowed; }
     void share_clipboard(bool shared) { share_clipboard_ = shared; }
 
     // Asks it to stop, and returns whether it did so in time.
@@ -73,6 +75,7 @@ private:
     mutable std::mutex mutex_; // Guards status_.
     Status status_;
     std::atomic<bool> share_mouse_;
+    std::atomic<bool> allow_control_;
     std::atomic<bool> share_clipboard_;
     std::atomic<bool> quit_{false};
     std::atomic<bool> finished_{false};

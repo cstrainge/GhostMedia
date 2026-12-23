@@ -95,10 +95,10 @@ void LogFile::write(const std::string &message) {
     file_ << time << message << std::endl;
 }
 
-Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool share_clipboard, DeskKeeper &desk,
-                   LogFile &log)
+Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool allow_control,
+                   bool share_clipboard, DeskKeeper &desk, LogFile &log)
     : host_(std::move(host)), port_(port), save_address_(std::move(save_address)), desk_(desk), log_(log),
-      share_mouse_(share_mouse), share_clipboard_(share_clipboard), thread_([this] { run(); }) {}
+      share_mouse_(share_mouse), allow_control_(allow_control), share_clipboard_(share_clipboard), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
     quit_ = true;
@@ -161,7 +161,7 @@ void Streamer::stream_while_paired() {
     }
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::connecting, server->label, false, false, false};
+        status_ = {State::connecting, server->label, false, false, false, false};
     }
 
     desk_.open(encode_peer_id(server->digest), server->label);
@@ -180,7 +180,7 @@ void Streamer::stream_while_paired() {
     LoopbackSource source(log);
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     config.microphone = &microphone;
-    MouseSharing mouse(share_mouse_, desk_, log);
+    MouseSharing mouse(share_mouse_, allow_control_, desk_, log);
     config.input = &mouse;
     std::unique_ptr<WindowsClipboard> clipboard;
     try {
@@ -239,6 +239,7 @@ void Streamer::stream_while_paired() {
                 status_.microphone_in_use = status_.state == State::streaming && microphone.recording() != 0u;
                 status_.camera_in_use = status_.state == State::streaming && config.camera != nullptr && camera->in_use() != 0u;
                 status_.mouse_away = mouse.away();
+                status_.controlled = mouse.controlled();
             }
             last = now;
             if (second % 60 == 0 && !quit_) {
