@@ -14,6 +14,7 @@ public struct DeskLink: Sendable {
 
     private let isClient: Bool
     private var hasSentPlace = false
+    private var sentExits: [DeskEdgePart]?
     private var pendingMonitors: [DeskMonitor] = []
     private var pendingExits: [DeskEdgePart] = []
 
@@ -41,7 +42,7 @@ public struct DeskLink: Sendable {
 
     /// Call when the connection ends.
     public mutating func end() {
-        hasSentPlace = false
+        (hasSentPlace, sentExits) = (false, nil)
         (pendingMonitors, pendingExits, exits) = ([], [], [])
     }
 
@@ -50,7 +51,7 @@ public struct DeskLink: Sendable {
         // Nothing useful can be said while every monitor is off.
         guard monitors != own, (try? Desk.validate(monitors)) != nil else { return [] }
         own = monitors
-        return list(own)
+        return list(own) + newExits()
     }
 
     /// Throws if the peer broke the rules. Then close the connection.
@@ -61,9 +62,9 @@ public struct DeskLink: Sendable {
             guard number == count else { return [] }
             try Desk.validate(pendingMonitors)
             other = pendingMonitors
-            guard !hasSentPlace else { return [] }
+            guard !hasSentPlace else { return newExits() }
             hasSentPlace = true
-            return [.place(saved)]
+            return [.place(saved)] + newExits()
         case .exit(nil, _, _):
             (exits, pendingExits) = ([], [])
         case .exit(let part?, let number, let count):
@@ -77,6 +78,7 @@ public struct DeskLink: Sendable {
             let mine = saved?.revision ?? 0
             if theirs.revision > mine || (theirs.revision == mine && mine > 0 && !isClient) {
                 saved = theirs
+                return newExits()
             }
         }
         return []
@@ -90,7 +92,19 @@ public struct DeskLink: Sendable {
         else { return [] }
         saved = place
         // Before the lists are complete the peer gets it with the first place.
-        return hasSentPlace ? [.place(place)] : []
+        return hasSentPlace ? [.place(place)] + newExits() : []
+    }
+
+    /// The peer's edges that lead here. Without them it knows no way back while it is controlled.
+    private mutating func newExits() -> [DeskEvent] {
+        guard hasSentPlace, let exits = try? desk?.exits(back: true), exits != sentExits else {
+            return []
+        }
+        sentExits = exits
+        guard !exits.isEmpty else { return [.exit(nil, number: 0, count: 0)] }
+        return exits.enumerated().map {
+            .exit($0.element, number: $0.offset + 1, count: exits.count)
+        }
     }
 
     private func list(_ monitors: [DeskMonitor]) -> [DeskEvent] {

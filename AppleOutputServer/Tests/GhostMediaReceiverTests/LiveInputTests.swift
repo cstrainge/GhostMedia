@@ -303,6 +303,7 @@ func theDeskIsExchangedSavedAndArranged() throws {
     #expect(try wire.nextDesk() == .monitor(rig.recorder.monitors[0], number: 1, count: 1))
     try wire.send(.monitor(pcMonitor, number: 1, count: 1))
     #expect(try wire.nextDesk() == .place(nil))
+    #expect(try wire.nextDesk() == .exit(DeskEdgePart(monitor: 5, edge: .right), number: 1, count: 1))
     #expect(eventually { rig.input.desk?.place.edge == .left })
     #expect(eventually { saved.withLock { $0.last } == SavedDesk(monitors: [pcMonitor]) })
 
@@ -310,6 +311,8 @@ func theDeskIsExchangedSavedAndArranged() throws {
     rig.input.moveClient(x: 0, y: -5000)
     guard case .place(let place?) = try wire.nextDesk() else { throw InputStreamError.malformed }
     #expect(place.edge == .top && place.revision == 1)
+    guard case .exit(let way?, _, _) = try wire.nextDesk() else { throw InputStreamError.malformed }
+    #expect(way.monitor == 5 && way.edge == .bottom)
     #expect(saved.withLock { $0.last?.place } == place)
 
     // Only the exit that the client names leads home.
@@ -381,6 +384,8 @@ func bothDirectionsShareOneConnection() throws {
     let ask = try wire.nextMessage()
     #expect(ask.control == 2)
     guard case .enter(.right, 9, _) = ask.event else { Issue.record("not an enter"); return }
+    // Before that, the client was told the way back.
+    #expect(wire.desk.contains(.exit(DeskEdgePart(monitor: 9, edge: .right), number: 1, count: 1)))
     try wire.send(2, .accept)
     #expect(eventually { isHidden.withLock { $0 } })
 

@@ -48,6 +48,9 @@ private struct Pair {
         #expect(client.other == mac && server.other == pc)
         let ours = try #require(client.desk), theirs = try #require(server.desk)
         #expect(try ours.place.flipped() == theirs.place)
+        // Each was told the ways out of its own monitors, so control can always go home.
+        #expect(try !client.exits.isEmpty && client.exits == ours.exits())
+        #expect(try !server.exits.isEmpty && server.exits == theirs.exits())
     }
 }
 

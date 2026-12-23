@@ -191,17 +191,9 @@ public struct Desk: Equatable, Sendable {
         return DeskCrossings(raw: Array(crossings.prefix(count)))
     }
 
-    /// The parts of this computer's edges that lead to the other.
-    public func exits() throws -> [DeskEdgePart] {
-        var place = place.raw
-        var count = 0
-        var crossings = [gm_desk_crossing](
-            repeating: gm_desk_crossing(), count: Int(GM_MAX_DESK_EXITS))
-        guard gm_desk_crossings(
-            own.map(\.raw), own.count, other.map(\.raw), other.count, &place, &crossings,
-            crossings.count, &count) == GM_OK
-        else { throw InputStreamError.malformed }
-        return crossings.prefix(count).compactMap {
+    /// The parts of this computer's edges that lead to the other, or back.
+    public func exits(back: Bool = false) throws -> [DeskEdgePart] {
+        try crossings(back: back).raw.compactMap {
             DeskEdgePart(monitor: $0.monitor, edge: $0.edge, first: $0.first, last: $0.last)
         }
     }
