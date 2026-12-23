@@ -42,7 +42,7 @@ public struct ArrangementView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 drawing(picture)
                 Text(isClientHere
-                    ? "Use this Mac's own mouse here, or arrange them on the client instead."
+                    ? "You can also arrange them on the client."
                     : "\(clientName) isn't connected. It gets your changes when it is back.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {

@@ -133,8 +133,7 @@ struct ClientView: View {
                 set: { isAllowed in Task { await model.setControlAllowed(isAllowed) } }
             ))
             Text("Anyone using the client can then do almost anything on this Mac. Use this Mac's "
-                + "own mouse or keyboard to take control back. This window ignores the client's "
-                + "clicks.")
+                + "own mouse or keyboard to take control back.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if control.isAllowed {

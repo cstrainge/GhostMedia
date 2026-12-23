@@ -27,8 +27,9 @@ store them. One never implies the other, nor any existing permission. The target
 `control_input` before every injected event. Withdrawing it releases everything held and
 ends control at once. The clipboard needs `share_clipboard` on both computers.
 
-GhostMedia's own controls for pairing and permissions ignore injected input on both
-platforms. Otherwise a controlling peer could grant itself the microphone or camera.
+GhostMedia's own windows accept the peer's input like any other app. A controlling peer can
+therefore change pairing and permissions there. It has close to full access anyway, so
+blocking one app would protect little and get in its user's way.
 
 Control of a computer is close to full access to it. The local user can always see that
 it is being controlled, and can end it.
