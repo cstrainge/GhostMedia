@@ -46,7 +46,7 @@ default. macOS also asks for each one the first time.
 Letting the PC's mouse and keyboard control the Mac is in development. It has its own switch, also off by
 default, and macOS needs GhostMedia to be allowed under Accessibility. Using the Mac's own
 mouse or keyboard takes control back, and GhostMedia's window ignores the PC's clicks
-and keys. The PC's Control key works as Command, and its Windows key as Control.
+and keys. Keys are not remapped: the Windows key is Command, and Alt is Option.
 
 Identity and trust are stored in the login keychain. That keeps them encrypted and out of
 iCloud, but a backup or Mac migration can copy them. The data-protection keychain that

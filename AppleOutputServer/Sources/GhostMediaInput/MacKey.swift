@@ -20,16 +20,6 @@ public enum MacKey: Equatable, Sendable {
             case .rightControl: [.maskControl, CGEventFlags(rawValue: 0x2000)]
             }
         }
-
-        fileprivate var swapped: Modifier {
-            switch self {
-            case .leftControl: .leftCommand
-            case .leftCommand: .leftControl
-            case .rightControl: .rightCommand
-            case .rightCommand: .rightControl
-            default: self
-            }
-        }
     }
 
     case ordinary(CGKeyCode)
@@ -39,13 +29,13 @@ public enum MacKey: Equatable, Sendable {
     case media(Int)
 
     /// Nil for a key that this Mac has no use for.
-    init?(usagePage: UInt32, usage: UInt32, swapsCommandAndControl: Bool) {
+    init?(usagePage: UInt32, usage: UInt32) {
         switch usagePage {
         case 0x07:
             if usage == 0x39 {
                 self = .capsLock
             } else if let modifier = Self.modifiers[usage] {
-                self = .modifier(swapsCommandAndControl ? modifier.swapped : modifier)
+                self = .modifier(modifier)
             } else if let media = Self.keyboardMedia[usage] {
                 self = .media(media)
             } else if let code = Self.codes[usage] {
