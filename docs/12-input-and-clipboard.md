@@ -92,7 +92,8 @@ offset size field
 0      1    kind: 1 enter, 2 accept, 3 refuse, 4 move, 5 button, 6 wheel, 7 key,
             8 leave, 9 alive, 10 alive reply; section 5 has 11 to 13
 1      1    state: button or key 1 down, 0 up; the edge for enter (1 left, 2 right,
-            3 top, 4 bottom, of the target's monitor); the reason for refuse and leave
+            3 top, 4 bottom, of the target's monitor); the reason for refuse and leave;
+            wheel 0 notches, 1 fine scrolling
 2      2    code: position for enter and for leaving by an edge; button 1 left, 2 right,
             3 middle, 4 back, 5 forward; HID usage for a key
 4      4    control: nonzero, the period of control
@@ -103,7 +104,7 @@ offset size field
             for enter; 1 byte, the edge of the target's monitor, for leaving by one
 24     8    alive and its reply: the sender's time in microseconds, copied by the reply;
             wheel: signed vertical (away from the user) then horizontal (rightward),
-            4 bytes each, 120 to a notch; leaving by an edge: 4 bytes, the monitor ID
+            4 bytes each, 120 to a notch, or to 3 lines for fine scrolling; leaving by an edge: 4 bytes, the monitor ID
 ```
 
 A field that a kind does not use is 0. A receiver closes the connection on an unknown
@@ -124,6 +125,20 @@ Rules for a period of control:
 Refusals: 1 no permission, 2 locked, 3 busy, 4 unavailable. Reasons for leaving: 1 edge,
 2 shortcut (not used), 3 local input, 4 permission withdrawn, 5 locked, 6 `accept` came too late,
 7 the app is ending.
+
+### Scrolling
+
+A wheel sends notches, and the target's own setting decides how far one scrolls. A trackpad
+sends fine scrolling: 120 always means 3 lines, or 3 characters sideways, so that the page
+follows the fingers whatever the target's setting is.
+
+- The source sends the full amount in small steps, including any momentum, and leaves out the
+  smaller direction. Momentum ends with a new touch, a click or the end of control.
+- A Windows target scales fine scrolling by 3 / its lines per notch, and by 3 / its characters
+  sideways. It injects multiples of 30 and carries the rest. It drops the rest when the
+  direction turns or control ends. A setting of 0 or of one page leaves the amount unscaled.
+- Receivers from before fine scrolling close the connection on it, so a source may send it
+  only once its peer has been updated. No published version is affected.
 
 ### Both directions on one connection
 

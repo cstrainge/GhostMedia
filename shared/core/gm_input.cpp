@@ -79,6 +79,7 @@ bool valid_message(const gm_input_message &m) {
         totals = true;
         break;
     case GM_INPUT_WHEEL:
+        state = m.state <= GM_INPUT_SCROLL_FINE;
         totals = true;
         wheel = !wheel && within(static_cast<uint32_t>(m.wheel_vertical) + GM_INPUT_MAX_WHEEL, 0u, 2u * GM_INPUT_MAX_WHEEL) &&
                 within(static_cast<uint32_t>(m.wheel_horizontal) + GM_INPUT_MAX_WHEEL, 0u, 2u * GM_INPUT_MAX_WHEEL);

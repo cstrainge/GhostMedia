@@ -54,6 +54,8 @@ public:
 
     // True while the mouse belongs to the other computer, so local apps must not see it.
     bool controlling() const { return state_ == State::controlling; }
+    // Controlling, or waiting for the answer.
+    bool busy() const { return state_ != State::local; }
 
     // Mouse counts from the device, not pointer movement.
     void moved(int32_t x, int32_t y, const Pointer &pointer, Time now);

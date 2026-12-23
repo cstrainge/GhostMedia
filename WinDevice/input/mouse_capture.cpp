@@ -3,6 +3,8 @@
 #endif
 #include "mouse_capture.h"
 
+#include "injector.h"
+#include "input_target.h"
 #include "monitors.h"
 
 #include <windows.h>
@@ -23,6 +25,7 @@ constexpr wchar_t kWindowClass[] = L"GhostMedia mouse capture";
 constexpr UINT kWork = WM_APP + 1u;
 constexpr UINT_PTR kTimer = 1u;
 constexpr UINT kTimerMs = 50u;
+constexpr UINT kControlledTimerMs = 10u; // For smooth key repeat.
 constexpr LONG kClearPixels = 120;
 constexpr ULONG_PTR kQuietTag = 0x474D5131u;
 constexpr WORD kUnusedKey = 0xE8u; // Windows gives it no meaning.
@@ -34,6 +37,17 @@ bool vertical(uint32_t edge) { return edge == GM_INPUT_EDGE_LEFT || edge == GM_I
 
 uint32_t position_along(LONG at, uint32_t length) {
     return length < 2u ? 0u : static_cast<uint32_t>(MulDiv(at, 65'535, static_cast<int>(length - 1u)));
+}
+
+// Games hide the pointer or confine it to their window.
+bool pointer_held(const CURSORINFO &cursor) {
+    RECT clip{};
+    const RECT whole{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                     GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                     GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+    const bool confined = GetClipCursor(&clip) && (clip.left > whole.left || clip.top > whole.top ||
+                                                   clip.right < whole.right || clip.bottom < whole.bottom);
+    return (cursor.flags & CURSOR_SHOWING) == 0u || confined;
 }
 
 // x and y are the movement, which decides between two edges in a corner.
@@ -75,15 +89,19 @@ InputSource::Pointer windows_pointer(const Desk &desk, LONG x, LONG y) {
         }
         break;
     }
-    // Games hide the pointer or confine it to their window.
-    RECT clip{};
-    const RECT whole{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
-                     GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                     GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
-    const bool confined = GetClipCursor(&clip) && (clip.left > whole.left || clip.top > whole.top ||
-                                                   clip.right < whole.right || clip.bottom < whole.bottom);
-    pointer.may_cross = (cursor.flags & CURSOR_SHOWING) != 0u && !confined;
+    pointer.may_cross = !pointer_held(cursor);
     return pointer;
+}
+
+const char *describe_target(uint32_t reason) {
+    switch (reason) {
+    case 0u: return "it went quiet";
+    case GM_INPUT_LEAVE_EDGE: return "it crossed the edge";
+    case GM_INPUT_LEAVE_LOCAL_INPUT: return "this PC's own mouse or keyboard was used";
+    case GM_INPUT_LEAVE_PERMISSION: return "this PC no longer allows it";
+    case GM_INPUT_LEAVE_LOCKED: return "a computer was locked or asked for permission";
+    default: return "sharing stopped";
+    }
 }
 
 const char *describe(InputSource::End reason) {
@@ -104,9 +122,71 @@ const char *describe(InputSource::End reason) {
 
 struct MouseCapture::Impl {
     struct Connected { bool value; };
+
+    // This PC for the InputTarget. Everything it injects carries kInjectedTag.
+    class Host final : public InputTargetHost {
+    public:
+        explicit Host(const Impl &of) : impl(of) {}
+        bool allowed() const override { return impl.config.may_be_controlled && impl.config.may_be_controlled(); }
+        bool busy() const override { return impl.source.busy(); }
+        std::optional<Pointer> pointer() const override {
+            CURSORINFO cursor{};
+            cursor.cbSize = sizeof(cursor);
+            if (impl.is_locked || !GetCursorInfo(&cursor)) {
+                return std::nullopt;
+            }
+            return Pointer{cursor.ptScreenPos.x, cursor.ptScreenPos.y, pointer_held(cursor)};
+        }
+        const std::vector<gm_monitor> &monitors() const override { return impl.desk.own(); }
+        KeyRepeat key_repeat() const override {
+            int delay = 1;     // 0 to 3 are 250 to 1000 ms.
+            DWORD speed = 31u; // 0 to 31 are about 2.5 to 30 times a second.
+            SystemParametersInfoW(SPI_GETKEYBOARDDELAY, 0u, &delay, 0u);
+            SystemParametersInfoW(SPI_GETKEYBOARDSPEED, 0u, &speed, 0u);
+            const double rate = 2.5 + 27.5 * static_cast<double>(std::min(speed, DWORD{31u})) / 31.0;
+            return {std::chrono::milliseconds(250 * (std::clamp(delay, 0, 3) + 1)), std::chrono::milliseconds(static_cast<int>(1000.0 / rate))};
+        }
+        WheelSetting wheel_setting() const override {
+            WheelSetting setting;
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0u, &setting.lines, 0u);
+            SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0u, &setting.characters, 0u);
+            return setting;
+        }
+        void place(int32_t x, int32_t y) override { SetCursorPos(x, y); }
+        void move(int32_t x, int32_t y) override { inject_movement(x, y); }
+        void wheel(int32_t vertical, int32_t horizontal) override { inject_wheel(vertical, horizontal); }
+        // The guard learns of a press before it happens, and of a release after it.
+        void button(uint32_t button, bool down) override {
+            if (down && impl.config.guard != nullptr) {
+                impl.config.guard->button(button, true);
+            }
+            inject_button(button, down);
+            if (!down && impl.config.guard != nullptr) {
+                impl.config.guard->button(button, false);
+            }
+        }
+        bool key(KeyUsage key, bool down) override {
+            if (down && impl.config.guard != nullptr) {
+                impl.config.guard->key(key, true);
+            }
+            const bool known = inject_key(key, down);
+            if ((!down || !known) && impl.config.guard != nullptr) {
+                impl.config.guard->key(key, false);
+            }
+            return known;
+        }
+
+    private:
+        const Impl &impl;
+    };
     using Work = std::variant<Connected, gm_input_message, gm_desk_message, gm_desk_place, InputSource::End>;
 
-    Impl(MouseCapture &capture, Config settings) : owner(capture), config(std::move(settings)) {
+    Impl(MouseCapture &capture, Config settings)
+        : owner(capture), config(std::move(settings)), host(*this), target(!config.is_client, host, [this](const gm_input_message &message) {
+              if (is_connected) {
+                  config.send(message);
+              }
+          }) {
         std::promise<void> ready;
         auto started = ready.get_future();
         thread = std::thread([this, &ready] { run(ready); });
@@ -181,7 +261,10 @@ struct MouseCapture::Impl {
     }
 
     void stop() {
-        guarded([this] { source.release(InputSource::End::stopped, now()); });
+        guarded([this] {
+            target.end(GM_INPUT_LEAVE_ENDING);
+            source.release(InputSource::End::stopped, now());
+        });
         stop_keyboard();
         if (desktop_hook != nullptr) {
             UnhookWinEvent(desktop_hook);
@@ -217,10 +300,14 @@ struct MouseCapture::Impl {
             quiet[1].ki.dwFlags = KEYEVENTF_KEYUP;
             SendInput(2u, quiet, sizeof(INPUT));
         }
+        hook_keyboard();
+    }
+
+    void hook_keyboard() {
         if (keyboard_hook == nullptr) {
             keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, key_event, GetModuleHandleW(nullptr), 0u);
             if (keyboard_hook == nullptr) {
-                say("the keyboard stays here: Windows did not allow it to be shared");
+                say("Windows did not allow the keyboard to be watched");
             }
         }
     }
@@ -240,6 +327,7 @@ struct MouseCapture::Impl {
             say(std::string("mouse sharing stopped: ") + error.what());
             is_connected = false;
             owner.failed_ = true;
+            target.restart(); // Releases everything, and sends nothing.
             try {
                 source.release(InputSource::End::stopped, now());
             } catch (const std::exception &) {
@@ -250,6 +338,18 @@ struct MouseCapture::Impl {
         if (controls != owner.controlling_.exchange(controls) && controls) {
             say("the mouse is on the other computer");
             start_keyboard();
+        }
+        const bool controlled = target.controlled();
+        const auto target_ended = target.take_ended();
+        if (controlled != owner.controlled_.exchange(controlled)) {
+            SetTimer(window, kTimer, controlled ? kControlledTimerMs : kTimerMs, nullptr);
+            if (controlled) {
+                say("the other computer controls this PC");
+                held_before.reset();
+                hook_keyboard(); // Someone who types here takes control back.
+            } else {
+                say(std::string("the other computer no longer controls this PC: ") + describe_target(target_ended.value_or(0u)));
+            }
         }
         if (const auto refusal = source.take_refusal()) {
             const char *const reasons[]{"it has not given permission", "it is locked", "it is busy", "it cannot do it now"};
@@ -299,7 +399,8 @@ struct MouseCapture::Impl {
         }
     }
 
-    bool ours(uintptr_t tag) const { return config.only_tag == 0u || tag == config.only_tag; }
+    bool ours(uintptr_t tag) const { return config.only_tag == 0u ? tag != kInjectedTag : tag == config.only_tag; }
+    bool may_share() const { return !config.may_share || config.may_share(); }
 
     void raw_input(HRAWINPUT handle) {
         RAWINPUT input{};
@@ -311,6 +412,15 @@ struct MouseCapture::Impl {
         const RAWMOUSE &mouse = input.data.mouse;
         // Tablets and remote desktops report positions, which have no counts to add up.
         if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) != 0u || (mouse.lLastX == 0 && mouse.lLastY == 0) || !is_connected) {
+            return;
+        }
+        if (target.controlled()) {
+            if (input.header.hDevice != nullptr || config.only_tag != 0u) { // Not from another program.
+                guarded([&] { target.local_movement(mouse.lLastX, mouse.lLastY, now()); });
+            }
+            return;
+        }
+        if (!may_share()) {
             return;
         }
         guarded([&] {
@@ -337,6 +447,9 @@ struct MouseCapture::Impl {
         }
         if (kind == WM_MOUSEMOVE) {
             return source.controlling();
+        }
+        if (target.controlled() && ((event.flags & LLMHF_INJECTED) == 0u || config.only_tag != 0u)) {
+            guarded([&] { target.local_press(); });
         }
         take_queued_movement();
         bool hide = false;
@@ -365,6 +478,12 @@ struct MouseCapture::Impl {
             return false;
         }
         const bool down = (event.flags & LLKHF_UP) == 0u;
+        if (target.controlled()) {
+            if (down && ((event.flags & LLKHF_INJECTED) == 0u || config.only_tag != 0u)) {
+                guarded([&] { target.local_press(); });
+            }
+            return false;
+        }
         if (held_before[event.vkCode]) {
             held_before[event.vkCode] = down;
             return down && source.controlling();
@@ -398,23 +517,33 @@ struct MouseCapture::Impl {
                     if (!connection->value) {
                         is_connected = false;
                         source.release(InputSource::End::stopped, now());
+                        target.restart();
                         desk.disconnect();
                     } else {
                         // Control and sequence numbers start again with each connection.
                         source.release(InputSource::End::stopped, now());
                         source.restart();
+                        target.restart();
                         owner.failed_ = false;
                         is_connected = true;
                         desk.connect();
                     }
                 } else if (const auto *message = std::get_if<gm_input_message>(&item)) {
                     if (is_connected) {
-                        source.received(*message, now());
+                        if (target.takes(*message)) {
+                            target.received(*message, now());
+                        } else {
+                            source.received(*message, now());
+                        }
                     }
                 } else if (const auto *change = std::get_if<gm_desk_message>(&item)) {
                     if (is_connected) {
-                        desk.received(*change);
-                        show_desk();
+                        if (change->kind == GM_INPUT_EXIT) {
+                            target.received_exit(*change);
+                        } else {
+                            desk.received(*change);
+                            show_desk();
+                        }
                     }
                 } else if (const auto *place = std::get_if<gm_desk_place>(&item)) {
                     desk.arrange(*place);
@@ -444,6 +573,7 @@ struct MouseCapture::Impl {
     static void CALLBACK desktop_switched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
         if (current != nullptr) {
             current->guarded([] {
+                current->target.end(GM_INPUT_LEAVE_LOCKED);
                 current->source.release(InputSource::End::locked, now());
                 current->source.forget_keys(); // Their release may have gone to the other desktop.
             });
@@ -456,14 +586,26 @@ struct MouseCapture::Impl {
             case WM_INPUT: current->raw_input(reinterpret_cast<HRAWINPUT>(second)); break;
             case kWork: current->do_work(); return 0;
             case WM_TIMER:
-                current->guarded([] { current->source.tick(now()); });
-                if (!current->source.controlling() && !current->source.holds_keys()) {
+                current->guarded([] {
+                    if (current->source.busy() && !current->may_share()) {
+                        current->source.release(InputSource::End::stopped, now());
+                    }
+                    current->source.tick(now());
+                    current->target.tick(now());
+                });
+                if (!current->target.controlled() && !current->source.controlling() && !current->source.holds_keys()) {
                     current->stop_keyboard();
                 }
                 return 0;
             case WM_WTSSESSION_CHANGE:
                 if (first == WTS_SESSION_LOCK || first == WTS_CONSOLE_DISCONNECT || first == WTS_REMOTE_DISCONNECT) {
-                    current->guarded([] { current->source.release(InputSource::End::locked, now()); });
+                    current->is_locked = true;
+                    current->guarded([] {
+                        current->target.end(GM_INPUT_LEAVE_LOCKED);
+                        current->source.release(InputSource::End::locked, now());
+                    });
+                } else if (first == WTS_SESSION_UNLOCK || first == WTS_CONSOLE_CONNECT || first == WTS_REMOTE_CONNECT) {
+                    current->is_locked = false;
                 }
                 return 0;
             case WM_DISPLAYCHANGE:
@@ -494,7 +636,10 @@ struct MouseCapture::Impl {
                            }
                        },
                        config.tuning};
+    Host host;
+    InputTarget target;
     bool is_connected = false;
+    bool is_locked = false;
     HWND window = nullptr;
     HHOOK hook = nullptr;
     HHOOK keyboard_hook = nullptr; // Only during control, and until the keys pressed then are up.

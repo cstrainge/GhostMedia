@@ -768,7 +768,7 @@ typedef enum gm_input_kind {
     GM_INPUT_REFUSE = 3,     /* state: gm_input_refusal */
     GM_INPUT_MOVE = 4,       /* total_x, total_y */
     GM_INPUT_BUTTON = 5,     /* state: 1 down, 0 up; code: 1 left, 2 right, 3 middle, 4 back, 5 forward; totals */
-    GM_INPUT_WHEEL = 6,      /* wheel_vertical, wheel_horizontal; totals */
+    GM_INPUT_WHEEL = 6,      /* state: gm_input_scroll; wheel_vertical, wheel_horizontal; totals */
     GM_INPUT_KEY = 7,        /* state: 1 down, 0 up; code: usage; usage_page */
     GM_INPUT_LEAVE = 8,      /* state: gm_input_leave_reason; for an edge also monitor, edge and code: position */
     GM_INPUT_ALIVE = 9,      /* time_us: the sender's monotonic clock */
@@ -802,6 +802,12 @@ typedef enum gm_input_leave_reason {
     GM_INPUT_LEAVE_ENDING = 7
 } gm_input_leave_reason;
 
+/* The state of a wheel message. */
+typedef enum gm_input_scroll {
+    GM_INPUT_SCROLL_NOTCHES = 0, /* A wheel: 120 is one notch, as far as the target's user has set. */
+    GM_INPUT_SCROLL_FINE = 1     /* A trackpad: 120 is 3 lines, whatever the target's setting. */
+} gm_input_scroll;
+
 /* Every field that a kind does not use is 0. Never log a key message. */
 typedef struct gm_input_message {
     size_t struct_size;
@@ -814,8 +820,8 @@ typedef struct gm_input_message {
     uint32_t usage_page; /* 0x07 keyboard or 0x0C media keys, only for a key. */
     int32_t total_x; /* Mouse counts since accept, rightward. */
     int32_t total_y; /* Mouse counts since accept, downward. */
-    int32_t wheel_vertical; /* 120 is one notch, away from the user. */
-    int32_t wheel_horizontal; /* 120 is one notch, rightward. */
+    int32_t wheel_vertical; /* Away from the user; gm_input_scroll says how far. */
+    int32_t wheel_horizontal; /* Rightward. */
     uint64_t time_us;
     uint32_t monitor; /* The target's, for enter and for leaving through an edge. */
     uint32_t edge; /* gm_input_edge, only for leaving through one. */

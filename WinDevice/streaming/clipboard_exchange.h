@@ -54,6 +54,8 @@ public:
     // Starts to fetch. wait() then blocks until it is done, but never much longer than docs/12 allows.
     std::shared_ptr<ClipboardPaste> paste(uint32_t change, uint32_t format, Clock::time_point now);
     void wait(const std::shared_ptr<ClipboardPaste> &paste);
+    // Whether this copy of the other computer is still the one in use.
+    bool offers(uint32_t change) const;
     // Small text that was fetched in advance.
     std::optional<std::vector<uint8_t>> fetched_text(uint32_t change) const;
 

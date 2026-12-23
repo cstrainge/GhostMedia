@@ -2,6 +2,7 @@
 
 #include "desk.h"
 #include "input_source.h"
+#include "release_guard.h"
 
 #include <atomic>
 #include <functional>
@@ -15,8 +16,9 @@
 
 namespace ghostmedia::win {
 
-// Watches this computer's mouse and drives an InputSource with it. It listens to the keyboard
-// only while the mouse is on the other computer. Everything happens on
+// Watches this computer's mouse and drives an InputSource with it, and lets an InputTarget
+// move the mouse and type here. It listens to the keyboard only while either computer controls
+// the other. Everything happens on
 // one thread that never waits for the network, so the mouse always comes home in time.
 class MouseCapture {
 public:
@@ -27,6 +29,12 @@ public:
         // thread whenever they may have changed.
         std::function<void(const std::vector<gm_monitor> &, const std::optional<gm_desk_place> &)> desk_changed;
         InputSourceTuning tuning{};
+        // Whether this computer's mouse may cross, and whether the other computer may control
+        // this one. Asked often, on the capture thread. Without the second it never may.
+        std::function<bool()> may_share;
+        std::function<bool()> may_be_controlled;
+        // Told what the other computer holds down here. It must outlive the capture.
+        ReleaseGuard *guard = nullptr;
         // Called on the capture thread, so it must only queue the message.
         std::function<void(const std::variant<gm_input_message, gm_desk_message> &)> send;
         std::function<void(const std::string &)> log;
@@ -48,6 +56,7 @@ public:
     void arrange(const gm_desk_place &place); // The user moved the other computer.
     void release(InputSource::End reason);
     bool controlling() const { return controlling_; }
+    bool controlled() const { return controlled_; }
     // True after the other computer broke the protocol. Close the connection.
     bool failed() const { return failed_; }
 
@@ -55,6 +64,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     std::atomic<bool> controlling_{false};
+    std::atomic<bool> controlled_{false};
     std::atomic<bool> failed_{false};
 };
 
