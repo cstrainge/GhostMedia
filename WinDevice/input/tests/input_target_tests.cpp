@@ -29,6 +29,7 @@ public:
     std::optional<Pointer> pointer() const override { return locked ? std::nullopt : std::optional(Pointer{x, y, held}); }
     const std::vector<gm_monitor> &monitors() const override { return screens; }
     KeyRepeat key_repeat() const override { return {500ms, 50ms}; }
+    WheelSetting wheel_setting() const override { return wheel_set; }
     void place(int32_t to_x, int32_t to_y) override {
         x = to_x;
         y = to_y;
@@ -47,7 +48,12 @@ public:
         y = std::clamp(to_y, screen.y, screen.y + static_cast<int32_t>(screen.height) - 1);
     }
     void button(uint32_t button, bool down) override { down ? (void)buttons.insert(button) : (void)buttons.erase(button); }
-    void wheel(int32_t vertical, int32_t) override { scrolled += vertical; }
+    void wheel(int32_t vertical, int32_t horizontal) override {
+        scrolled += vertical;
+        sideways += horizontal;
+        even = even && vertical % 30 == 0 && horizontal % 30 == 0;
+        ++wheels;
+    }
     bool key(KeyUsage key, bool down) override {
         if (key.usage == 0xFFu) {
             return false;
@@ -60,7 +66,10 @@ public:
     std::vector<gm_monitor> screens{{7u, 1u, 0, 0, 1000u, 800u, 1000u, 800u}, {8u, 0u, 1000, 0, 500u, 600u, 500u, 600u}};
     bool permitted = true, controls = false, locked = false, held = false;
     int32_t x = 500, y = 400, moved_x = 0, moved_y = 0, scrolled = 0;
-    int places = 0, presses = 0;
+    int places = 0, presses = 0, wheels = 0;
+    int32_t sideways = 0;
+    bool even = true; // Only multiples of 30.
+    WheelSetting wheel_set;
     std::set<uint32_t> buttons, keys;
 };
 
@@ -283,6 +292,47 @@ void test_keys() {
     check(f.screen.keys.size() == 1u, "an unknown key and a stray release do nothing");
 }
 
+void test_fine_scrolling() {
+    const auto scroll = [](Fixture &f, int32_t vertical, int32_t horizontal = 0) {
+        f.give(GM_INPUT_WHEEL, [&](gm_input_message &message) {
+            message.state = GM_INPUT_SCROLL_FINE;
+            message.wheel_vertical = vertical;
+            message.wheel_horizontal = horizontal;
+        });
+    };
+    const auto after = [&](uint32_t lines, int32_t step, int count) {
+        Fixture f;
+        f.screen.wheel_set = {lines, lines};
+        f.enter();
+        for (int index = 0; index < count; ++index) {
+            scroll(f, step);
+            scroll(f, 0, -step);
+        }
+        check(f.screen.even && f.screen.sideways == -f.screen.scrolled, "fine scrolling comes in steps of 30, the same both ways");
+        return f.screen.scrolled;
+    };
+    check(after(3u, 7, 120) == 840, "at 3 lines nothing changes");
+    check(after(10u, 10, 400) == 1'200, "at 10 lines it is 0.3 of the amount");
+    check(after(10u, -1, 4'000) == -1'200, "however small the steps are");
+    check(after(1u, 10, 12) == 360, "at 1 line it is 3 times the amount");
+    check(after(0u, 10, 12) == 120 && after(0xFFFFFFFFu, 10, 12) == 120, "no lines or a page leave it alone");
+
+    Fixture f;
+    f.screen.wheel_set = {10u, 3u};
+    f.enter();
+    scroll(f, 90);
+    check(f.screen.wheels == 0, "too little waits");
+    scroll(f, -90);
+    scroll(f, -10);
+    check(f.screen.scrolled == -30, "turning round starts at once");
+    scroll(f, -90);
+    f.enter();
+    scroll(f, -10);
+    check(f.screen.scrolled == -30, "the rest ends with control");
+    f.give(GM_INPUT_WHEEL, [](gm_input_message &message) { message.wheel_vertical = 120; });
+    check(f.screen.scrolled == 90, "a real wheel follows the user's setting");
+}
+
 void test_broken_rules() {
     const auto throws = [](const std::string &what, const std::function<void(Fixture &)> &act) {
         Fixture f;
@@ -349,6 +399,7 @@ int main() {
     test_going_home();
     test_everything_is_released();
     test_keys();
+    test_fine_scrolling();
     test_broken_rules();
     test_random();
     std::cout << (failures == 0 ? "all input target tests passed\n" : "input target tests failed\n");

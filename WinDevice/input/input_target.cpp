@@ -35,6 +35,21 @@ bool same(const gm_desk_exit &a, const gm_desk_exit &b) {
     return a.edge == b.edge && a.monitor == b.monitor && a.first == b.first && a.last == b.last;
 }
 
+// Turns fine scrolling, 120 to 3 units, into this computer's notches of `units`, in steps
+// that apps handle well. `rest` is what was too little.
+int32_t scaled(int32_t amount, uint32_t units, int64_t &rest) {
+    constexpr int64_t kStep = 30;
+    constexpr uint32_t kMostUnits = 100u; // Windows offers no more; beyond it is a page.
+    const int64_t per_notch = units == 0u || units > kMostUnits ? 3 : units;
+    if ((amount > 0 && rest < 0) || (amount < 0 && rest > 0)) {
+        rest = 0;
+    }
+    rest += static_cast<int64_t>(amount) * 3;
+    const int64_t steps = rest / (kStep * per_notch);
+    rest -= steps * kStep * per_notch;
+    return static_cast<int32_t>(steps * kStep);
+}
+
 bool repeats(KeyUsage key) {
     return key.page == 0x07u ? key.usage < 0xE0u || key.usage > 0xE7u : key.usage == 0xE9u || key.usage == 0xEAu;
 }
@@ -88,7 +103,7 @@ void InputTarget::received(const gm_input_message &message, Time now) {
         break;
     case GM_INPUT_WHEEL:
         move(message, false, now);
-        host_.wheel(message.wheel_vertical, message.wheel_horizontal);
+        wheel(message);
         break;
     case GM_INPUT_KEY: key({message.usage_page, message.code}, message.state != 0u, now); break;
     case GM_INPUT_LEAVE: release(message.state); break;
@@ -258,6 +273,18 @@ void InputTarget::move(const gm_input_message &message, bool may_go_home, Time n
         leave.monitor = exit.monitor;
         leave.code = position;
     });
+}
+
+void InputTarget::wheel(const gm_input_message &message) {
+    int32_t vertical = message.wheel_vertical, horizontal = message.wheel_horizontal;
+    if (message.state == GM_INPUT_SCROLL_FINE) {
+        const auto setting = host_.wheel_setting();
+        vertical = scaled(vertical, setting.lines, control_->scrolled_vertical);
+        horizontal = scaled(horizontal, setting.characters, control_->scrolled_horizontal);
+    }
+    if (vertical != 0 || horizontal != 0) {
+        host_.wheel(vertical, horizontal);
+    }
 }
 
 void InputTarget::button(uint32_t button, bool down) {

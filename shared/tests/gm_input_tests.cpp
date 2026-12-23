@@ -88,6 +88,11 @@ void test_messages() {
     m.wheel_vertical = -GM_INPUT_MAX_WHEEL;
     m.wheel_horizontal = GM_INPUT_MAX_WHEEL;
     round_trip(m, "wheel");
+    m.state = GM_INPUT_SCROLL_FINE;
+    round_trip(m, "fine scrolling");
+    m.state = GM_INPUT_SCROLL_FINE + 1u;
+    rejected(m, "an unknown kind of scrolling");
+    m.state = GM_INPUT_SCROLL_NOTCHES;
     m.wheel_vertical = -GM_INPUT_MAX_WHEEL - 1;
     rejected(m, "too much wheel");
     m.wheel_vertical = INT32_MIN;

@@ -146,6 +146,12 @@ struct MouseCapture::Impl {
             const double rate = 2.5 + 27.5 * static_cast<double>(std::min(speed, DWORD{31u})) / 31.0;
             return {std::chrono::milliseconds(250 * (std::clamp(delay, 0, 3) + 1)), std::chrono::milliseconds(static_cast<int>(1000.0 / rate))};
         }
+        WheelSetting wheel_setting() const override {
+            WheelSetting setting;
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0u, &setting.lines, 0u);
+            SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0u, &setting.characters, 0u);
+            return setting;
+        }
         void place(int32_t x, int32_t y) override { SetCursorPos(x, y); }
         void move(int32_t x, int32_t y) override { inject_movement(x, y); }
         void wheel(int32_t vertical, int32_t horizontal) override { inject_wheel(vertical, horizontal); }

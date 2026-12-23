@@ -42,6 +42,10 @@ public:
         std::chrono::milliseconds delay{500};
         std::chrono::milliseconds interval{33};
     };
+    struct WheelSetting {
+        uint32_t lines = 3u; // For one notch. 0 is none, and a huge number is a page.
+        uint32_t characters = 3u;
+    };
 
     virtual ~InputTargetHost() = default;
     // The owner's permission for this peer.
@@ -52,6 +56,7 @@ public:
     virtual std::optional<Pointer> pointer() const = 0;
     virtual const std::vector<gm_monitor> &monitors() const = 0;
     virtual KeyRepeat key_repeat() const = 0;
+    virtual WheelSetting wheel_setting() const = 0;
 
     // Only for arriving. Everything else is movement, as from a mouse.
     virtual void place(int32_t x, int32_t y) = 0;
@@ -123,6 +128,8 @@ private:
         std::optional<gm_desk_exit> pushed;
         Pushes push;
         Pushes local;
+        int64_t scrolled_vertical = 0; // Fine scrolling that is too little to inject yet.
+        int64_t scrolled_horizontal = 0;
     };
 
     void enter(const gm_input_message &message, Time now);
@@ -130,6 +137,7 @@ private:
     void button(uint32_t button, bool down);
     void key(KeyUsage key, bool down, Time now);
     void repeat_key(Time now);
+    void wheel(const gm_input_message &message);
     void release(uint32_t reason);
     void send(uint32_t control, gm_input_kind kind, const std::function<void(gm_input_message &)> &fill = {});
     // How far a point is from that edge, or none if it is not beside the exit.
