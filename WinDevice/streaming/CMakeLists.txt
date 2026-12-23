@@ -2,6 +2,7 @@ add_library(GhostMediaWinStreaming STATIC
     attached_link.cpp
     camera_connection.cpp
     capture_queue.cpp
+    clipboard_exchange.cpp
     input_connection.cpp
     loopback_source.cpp
     media_channel.cpp
@@ -58,6 +59,16 @@ if(GM_BUILD_TESTS)
         target_compile_options(GhostMediaWinMicrophoneTests PRIVATE /W4 /permissive-)
     endif()
     add_test(NAME win_microphone_playout COMMAND GhostMediaWinMicrophoneTests)
+
+    add_executable(GhostMediaWinClipboardExchangeTests tests/clipboard_exchange_tests.cpp)
+    target_link_libraries(GhostMediaWinClipboardExchangeTests PRIVATE GhostMediaWinStreaming)
+    if(MSVC)
+        target_compile_options(GhostMediaWinClipboardExchangeTests PRIVATE /W4 /permissive-)
+    endif()
+    add_test(NAME win_clipboard_exchange COMMAND GhostMediaWinClipboardExchangeTests)
+    foreach(seed 1 2 3 4)
+        add_test(NAME win_clipboard_random_${seed} COMMAND GhostMediaWinClipboardExchangeTests ${seed})
+    endforeach()
 
     # Separate CTest entries so the timed scenarios run in parallel.
     foreach(scenario steady stall path_loss server_id rekey rekey_failure reconnect first_server moved_server microphone microphone_permission microphone_revoked microphone_regranted microphone_rekey microphone_path_loss camera camera_permission camera_failure camera_old_server input input_failure input_old_server)
