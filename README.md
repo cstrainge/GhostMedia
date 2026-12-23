@@ -45,6 +45,9 @@ about test mode, Microsoft Defender and macOS first.
 2. On the Mac, open the `.dmg` and drag GhostMedia onto Applications.
 3. On the PC, choose **Pair with a server** in the menu of the GhostMedia icon by the clock.
    Enter each computer's ID on the other, compare every character, and approve on both.
+4. To share the mouse, keyboard or clipboard, turn it on in the PC's tray menu and for the PC in
+   the Mac's window. All of it starts off. macOS also asks you to allow GhostMedia under
+   Accessibility.
 
 ## Security
 
