@@ -3,12 +3,15 @@
 #endif
 #include "mouse_capture.h"
 
+#include "monitors.h"
+
 #include <windows.h>
 
 #include <wtsapi32.h>
 
 #include <algorithm>
 #include <bitset>
+#include <cstdlib>
 #include <future>
 #include <stdexcept>
 #include <variant>
@@ -27,34 +30,14 @@ constexpr LONG kReturnInset = 80;
 
 InputSource::Time now() { return std::chrono::steady_clock::now(); }
 
-// The monitor that reaches furthest toward the edge, so that nothing lies beyond it.
-RECT outermost(gm_input_edge edge) {
-    struct Search {
-        gm_input_edge edge;
-        RECT best{};
-        bool found = false;
-    } search{edge};
-    EnumDisplayMonitors(
-        nullptr, nullptr,
-        [](HMONITOR, HDC, LPRECT rect, LPARAM context) -> BOOL {
-            auto &state = *reinterpret_cast<Search *>(context);
-            const bool further = !state.found || (state.edge == GM_INPUT_EDGE_LEFT     ? rect->left < state.best.left
-                                                  : state.edge == GM_INPUT_EDGE_RIGHT  ? rect->right > state.best.right
-                                                  : state.edge == GM_INPUT_EDGE_TOP    ? rect->top < state.best.top
-                                                                                       : rect->bottom > state.best.bottom);
-            if (further) {
-                state.best = *rect;
-                state.found = true;
-            }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&search));
-    return search.best;
+bool vertical(uint32_t edge) { return edge == GM_INPUT_EDGE_LEFT || edge == GM_INPUT_EDGE_RIGHT; }
+
+uint32_t position_along(LONG at, uint32_t length) {
+    return length < 2u ? 0u : static_cast<uint32_t>(MulDiv(at, 65'535, static_cast<int>(length - 1u)));
 }
 
-bool vertical(gm_input_edge edge) { return edge == GM_INPUT_EDGE_LEFT || edge == GM_INPUT_EDGE_RIGHT; }
-
-InputSource::Pointer windows_pointer(gm_input_edge edge) {
+// x and y are the movement, which decides between two edges in a corner.
+InputSource::Pointer windows_pointer(const Desk &desk, LONG x, LONG y) {
     InputSource::Pointer pointer;
     CURSORINFO cursor{};
     cursor.cbSize = sizeof(cursor);
@@ -62,21 +45,36 @@ InputSource::Pointer windows_pointer(gm_input_edge edge) {
         pointer.may_cross = false;
         return pointer;
     }
-    const RECT screen = outermost(edge);
-    const POINT at = cursor.ptScreenPos;
-    if (!PtInRect(&screen, at)) {
-        pointer.clear = true;
-        return pointer;
+    pointer.clear = true;
+    for (const gm_monitor &screen : desk.own()) {
+        const LONG left = cursor.ptScreenPos.x - screen.x;
+        const LONG top = cursor.ptScreenPos.y - screen.y;
+        const LONG right = static_cast<LONG>(screen.width) - 1 - left;
+        const LONG bottom = static_cast<LONG>(screen.height) - 1 - top;
+        if (left < 0 || top < 0 || right < 0 || bottom < 0) {
+            continue;
+        }
+        const struct { gm_input_edge edge; LONG distance; } sides[]{
+            {GM_INPUT_EDGE_LEFT, left}, {GM_INPUT_EDGE_RIGHT, right}, {GM_INPUT_EDGE_TOP, top}, {GM_INPUT_EDGE_BOTTOM, bottom}};
+        for (const auto &side : sides) {
+            if (side.distance >= kClearPixels) {
+                continue;
+            }
+            const uint32_t position = vertical(side.edge) ? position_along(top, screen.height) : position_along(left, screen.width);
+            const auto to = desk.beyond(screen.id, side.edge, position);
+            if (!to) {
+                continue;
+            }
+            pointer.clear = false;
+            const bool along_movement = vertical(side.edge) == (std::abs(x) >= std::abs(y));
+            if (side.distance == 0 && (!pointer.at_edge || along_movement)) {
+                pointer.at_edge = true;
+                pointer.edge = side.edge;
+                pointer.to = *to;
+            }
+        }
+        break;
     }
-    const LONG distance = edge == GM_INPUT_EDGE_LEFT    ? at.x - screen.left
-                          : edge == GM_INPUT_EDGE_RIGHT ? screen.right - 1 - at.x
-                          : edge == GM_INPUT_EDGE_TOP   ? at.y - screen.top
-                                                        : screen.bottom - 1 - at.y;
-    pointer.at_edge = distance <= 0;
-    pointer.clear = distance >= kClearPixels;
-    const LONG length = std::max(1L, vertical(edge) ? screen.bottom - screen.top - 1 : screen.right - screen.left - 1);
-    const LONG along = vertical(edge) ? at.y - screen.top : at.x - screen.left;
-    pointer.position = static_cast<uint16_t>(MulDiv(along, 65'535, length));
     // Games hide the pointer or confine it to their window.
     RECT clip{};
     const RECT whole{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
@@ -106,7 +104,7 @@ const char *describe(InputSource::End reason) {
 
 struct MouseCapture::Impl {
     struct Connected { bool value; };
-    using Work = std::variant<Connected, gm_input_message, InputSource::End>;
+    using Work = std::variant<Connected, gm_input_message, gm_desk_message, InputSource::End>;
 
     Impl(MouseCapture &capture, Config settings) : owner(capture), config(std::move(settings)) {
         std::promise<void> ready;
@@ -161,10 +159,12 @@ struct MouseCapture::Impl {
         type.hInstance = module;
         type.lpszClassName = kWindowClass;
         RegisterClassW(&type); // Fails harmlessly the second time.
-        window = CreateWindowW(kWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, module, nullptr);
+        // Never shown, but not a message-only window: those are not told about monitors.
+        window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWindowClass, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, module, nullptr);
         if (window == nullptr) {
             throw std::runtime_error("cannot create the mouse capture window");
         }
+        desk.set_own(read_monitors());
         const RAWINPUTDEVICE mouse{1u, 2u, RIDEV_INPUTSINK, window};
         if (!RegisterRawInputDevices(&mouse, 1u, sizeof(mouse))) {
             throw std::runtime_error("cannot read the mouse's movement");
@@ -258,25 +258,33 @@ struct MouseCapture::Impl {
         if (const auto ended = source.take_ended()) {
             say(std::string("the mouse is back: ") + describe(ended->reason));
             if (ended->reason == InputSource::End::edge && config.only_tag == 0u) {
-                place(ended->position);
+                place(ended->from);
             }
         }
     }
 
-    // Puts the pointer well inside the screen, at the height where it left the other one.
-    void place(uint16_t position) const {
-        const RECT screen = outermost(config.edge);
-        const LONG width = screen.right - screen.left, height = screen.bottom - screen.top;
-        const LONG inset = std::min(kReturnInset, (vertical(config.edge) ? width : height) / 2);
-        LONG x = screen.left + MulDiv(position, width - 1, 65'535);
-        LONG y = screen.top + MulDiv(position, height - 1, 65'535);
-        switch (config.edge) {
-        case GM_INPUT_EDGE_LEFT: x = screen.left + inset; break;
-        case GM_INPUT_EDGE_RIGHT: x = screen.right - 1 - inset; break;
-        case GM_INPUT_EDGE_TOP: y = screen.top + inset; break;
-        case GM_INPUT_EDGE_BOTTOM: y = screen.bottom - 1 - inset; break;
+    // Puts the pointer well inside the monitor beside which it left the other computer.
+    void place(const gm_desk_arrival &from) const {
+        const auto to = desk.home(from.monitor, from.edge, from.position);
+        if (!to) {
+            return; // It stays where it left.
         }
-        SetCursorPos(x, y);
+        for (const gm_monitor &screen : desk.own()) {
+            if (screen.id != to->monitor) {
+                continue;
+            }
+            const auto width = static_cast<LONG>(screen.width), height = static_cast<LONG>(screen.height);
+            const LONG inset = std::min(kReturnInset, (vertical(to->edge) ? width : height) / 2);
+            LONG x = MulDiv(static_cast<int>(to->position), width - 1, 65'535);
+            LONG y = MulDiv(static_cast<int>(to->position), height - 1, 65'535);
+            switch (to->edge) {
+            case GM_INPUT_EDGE_LEFT: x = inset; break;
+            case GM_INPUT_EDGE_RIGHT: x = width - 1 - inset; break;
+            case GM_INPUT_EDGE_TOP: y = inset; break;
+            default: y = height - 1 - inset; break;
+            }
+            SetCursorPos(screen.x + x, screen.y + y);
+        }
     }
 
     void say(const std::string &text) const {
@@ -302,7 +310,7 @@ struct MouseCapture::Impl {
         guarded([&] {
             const auto where = source.controlling() ? InputSource::Pointer{}
                                : config.pointer     ? config.pointer()
-                                                    : windows_pointer(config.edge);
+                                                    : windows_pointer(desk, mouse.lLastX, mouse.lLastY);
             source.moved(mouse.lLastX, mouse.lLastY, where, now());
         });
     }
@@ -384,16 +392,22 @@ struct MouseCapture::Impl {
                     if (!connection->value) {
                         is_connected = false;
                         source.release(InputSource::End::stopped, now());
+                        desk.disconnect();
                     } else {
                         // Control and sequence numbers start again with each connection.
                         source.release(InputSource::End::stopped, now());
                         source.restart();
                         owner.failed_ = false;
                         is_connected = true;
+                        desk.connect();
                     }
                 } else if (const auto *message = std::get_if<gm_input_message>(&item)) {
                     if (is_connected) {
                         source.received(*message, now());
+                    }
+                } else if (const auto *change = std::get_if<gm_desk_message>(&item)) {
+                    if (is_connected) {
+                        desk.received(*change);
                     }
                 } else {
                     source.release(std::get<InputSource::End>(item), now());
@@ -442,6 +456,9 @@ struct MouseCapture::Impl {
                     current->guarded([] { current->source.release(InputSource::End::locked, now()); });
                 }
                 return 0;
+            case WM_DISPLAYCHANGE:
+                current->guarded([] { current->desk.set_own(read_monitors()); });
+                return 0;
             case WM_CLOSE: PostQuitMessage(0); return 0;
             default: break;
             }
@@ -453,7 +470,18 @@ struct MouseCapture::Impl {
 
     MouseCapture &owner;
     const Config config;
-    InputSource source{config.edge, config.is_client,
+    Desk desk{config.is_client, config.place,
+              [this](const gm_desk_message &message) {
+                  if (is_connected) {
+                      config.send(message);
+                  }
+              },
+              [this](const gm_desk_place &place) {
+                  if (config.placed) {
+                      config.placed(place);
+                  }
+              }};
+    InputSource source{config.is_client,
                        [this](const gm_input_message &message) {
                            if (is_connected) {
                                config.send(message);
@@ -476,7 +504,9 @@ thread_local MouseCapture::Impl *MouseCapture::Impl::current = nullptr;
 MouseCapture::MouseCapture(Config config) : impl_(std::make_unique<Impl>(*this, std::move(config))) {}
 MouseCapture::~MouseCapture() = default;
 void MouseCapture::connected(bool connected) { impl_->post(Impl::Connected{connected}); }
-void MouseCapture::received(const gm_input_message &message) { impl_->post(message); }
+void MouseCapture::received(const std::variant<gm_input_message, gm_desk_message> &item) {
+    std::visit([this](const auto &message) { impl_->post(message); }, item);
+}
 void MouseCapture::release(InputSource::End reason) { impl_->post(reason); }
 
 }

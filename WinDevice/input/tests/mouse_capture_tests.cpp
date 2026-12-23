@@ -76,11 +76,18 @@ struct Peer {
 
 int main() {
     Peer peer;
+    std::atomic<int> monitors{0};
     MouseCapture::Config config;
     config.only_tag = kTag;
-    config.send = [&](const gm_input_message &message) { peer.send(message); };
+    config.send = [&](const std::variant<gm_input_message, gm_desk_message> &item) {
+        if (const auto *message = std::get_if<gm_input_message>(&item)) {
+            peer.send(*message);
+        } else {
+            ++monitors;
+        }
+    };
     config.log = [](const std::string &text) { std::printf("  %s\n", text.c_str()); };
-    config.pointer = [] { return InputSource::Pointer{true, false, true, 777u}; };
+    config.pointer = [] { return InputSource::Pointer{true, false, true, GM_INPUT_EDGE_RIGHT, {101u, GM_INPUT_EDGE_LEFT, 777u}}; };
     MouseCapture capture(config);
 
     const auto push = [] {
@@ -105,6 +112,7 @@ int main() {
     capture.connected(true);
     push();
     check(eventually([&] { return peer.count(GM_INPUT_ENTER) == 1u; }) && peer.last(GM_INPUT_ENTER).code == 777u, "a push asks");
+    check(monitors >= 1, "this computer's monitors were sent");
     reply(GM_INPUT_ACCEPT);
     check(eventually([&] { return capture.controlling(); }), "accept takes the mouse");
     if (!capture.controlling()) {

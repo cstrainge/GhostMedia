@@ -627,6 +627,20 @@ private:
                 continue;
             }
             collected = 0u;
+            if (wire[0] == GM_INPUT_PLACE) { // Returned as the other side sees it.
+                gm_desk_message desk{};
+                desk.struct_size = sizeof(desk);
+                require(gm_desk_decode_message(gm_bytes{wire.data(), wire.size()}, &desk), "desk decode");
+                if (desk.sequence != ++expected) {
+                    input_wrong = true;
+                }
+                const gm_desk_place received = desk.place;
+                require(gm_desk_flip_place(&received, &desk.place), "desk flip");
+                desk.sequence = ++sent;
+                require(gm_desk_encode_message(&desk, gm_mut_bytes{wire.data(), wire.size()}), "desk encode");
+                require(gm_runtime_tls_send_all(tls, gm_bytes{wire.data(), wire.size()}), "desk send");
+                continue;
+            }
             gm_input_message message{};
             message.struct_size = sizeof(message);
             require(gm_input_decode_message(gm_bytes{wire.data(), wire.size()}, &message), "input decode");
@@ -1540,7 +1554,12 @@ public:
         send_ = std::move(send);
         ++begins;
     }
-    void received(const gm_input_message &message) override {
+    void received(const InputItem &item) override {
+        if (const auto *desk = std::get_if<gm_desk_message>(&item)) {
+            places += desk->kind == GM_INPUT_PLACE && desk->place.offset == -5 ? 1u : 0u;
+            return;
+        }
+        const auto &message = std::get<gm_input_message>(item);
         if (message.kind == GM_INPUT_ACCEPT) {
             ++accepted;
         } else if (message.kind == GM_INPUT_ALIVE_REPLY) {
@@ -1569,6 +1588,9 @@ public:
         if (kind == GM_INPUT_BUTTON || kind == GM_INPUT_ENTER) {
             message.state = 1u;
         }
+        if (kind == GM_INPUT_ENTER) {
+            message.monitor = 1u;
+        }
         if (kind == GM_INPUT_ALIVE) {
             message.time_us = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch() /
                                                     std::chrono::microseconds(1));
@@ -1579,6 +1601,19 @@ public:
         }
     }
 
+    void send_place() {
+        gm_desk_message message{};
+        message.struct_size = sizeof(message);
+        message.abi_version = GM_ABI_VERSION;
+        message.kind = GM_INPUT_PLACE;
+        message.place = gm_desk_place{1u, GM_INPUT_EDGE_RIGHT, 1u, 101u, 5};
+        const std::lock_guard lock(mutex_);
+        if (send_) {
+            send_(message);
+        }
+    }
+
+    std::atomic<uint32_t> places{0u};
     std::atomic<bool> on{true};
     std::atomic<bool> broken{false};
     std::atomic<uint32_t> begins{0u};
@@ -1636,6 +1671,8 @@ void test_input() {
         check(eventually([&] { return input.connected() && server.input_attached == 1u; }), "sharing connects");
         input.send(GM_INPUT_ENTER);
         check(eventually([&] { return input.accepted == 1u; }), "accept arrives");
+        input.send_place();
+        check(eventually([&] { return input.places == 1u; }), "the desk goes both ways, in the same order as the rest");
         for (uint32_t button = 1u; button <= 5u; ++button) {
             for (int32_t step = 1; step <= 200; ++step) {
                 input.send(GM_INPUT_MOVE, static_cast<int32_t>(button - 1u) * 1'000 + step * 5);

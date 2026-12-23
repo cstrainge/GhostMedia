@@ -23,25 +23,27 @@ void check(bool condition, const std::string &what) {
     }
 }
 
-constexpr InputSource::Pointer kEdge{true, false, true, 30'000u};
-constexpr InputSource::Pointer kClear{false, true, true, 0u};
+constexpr InputSource::Pointer kEdge{true, false, true, GM_INPUT_EDGE_RIGHT, {101u, GM_INPUT_EDGE_LEFT, 30'000u}};
+constexpr InputSource::Pointer kClear{false, true, true};
 
 struct Bench {
     explicit Bench(gm_input_edge edge = GM_INPUT_EDGE_RIGHT, bool client = true)
-        : source(edge, client, [this](const gm_input_message &message) {
+        : source(client, [this](const gm_input_message &message) {
               std::array<uint8_t, GM_INPUT_MESSAGE_BYTES> bytes{};
               gm_input_message numbered = message;
               numbered.sequence = 1u;
               check(gm_input_encode_message(&numbered, gm_mut_bytes{bytes.data(), bytes.size()}) == GM_OK,
                     "every message can be encoded");
               sent.push_back(message);
-          }) {}
+          }) {
+        at.edge = edge;
+    }
 
     void wait(int ms) { now += milliseconds(ms); }
     void push(int times = 8, int x = 10, int y = 0) {
         for (int index = 0; index < times; ++index) {
             wait(8);
-            source.moved(x, y, kEdge, now);
+            source.moved(x, y, at, now);
         }
     }
     void reply(gm_input_kind kind, uint32_t state = 0u, uint32_t code = 0u, uint32_t control = 0u) {
@@ -50,6 +52,10 @@ struct Bench {
         message.control = control != 0u ? control : sent.back().control;
         message.state = state;
         message.code = code;
+        if (kind == GM_INPUT_LEAVE && state == GM_INPUT_LEAVE_EDGE) {
+            message.monitor = 101u;
+            message.edge = GM_INPUT_EDGE_LEFT;
+        }
         source.received(message, now);
     }
     void take() {
@@ -71,6 +77,7 @@ struct Bench {
         return end && end->reason == reason && !source.controlling();
     }
 
+    InputSource::Pointer at = kEdge;
     std::vector<gm_input_message> sent;
     InputSource::Time now = InputSource::Time{} + std::chrono::hours(1);
     InputSource source;
@@ -86,7 +93,7 @@ void test_push() {
     bench.wait(5);
     bench.source.moved(1, 0, kEdge, bench.now);
     check(bench.sent.size() == 1u && bench.sent[0].kind == GM_INPUT_ENTER && bench.sent[0].control == 1u &&
-              bench.sent[0].state == GM_INPUT_EDGE_RIGHT && bench.sent[0].code == 30'000u, "40 are");
+              bench.sent[0].monitor == 101u && bench.sent[0].state == GM_INPUT_EDGE_LEFT && bench.sent[0].code == 30'000u, "40 are");
     check(!bench.source.controlling(), "the mouse stays here until the answer");
 
     Bench slow;
@@ -115,7 +122,7 @@ void test_push() {
     Bench game;
     for (int index = 0; index < 50; ++index) {
         game.wait(8);
-        game.source.moved(50, 0, InputSource::Pointer{true, false, false, 0u}, game.now);
+        game.source.moved(50, 0, InputSource::Pointer{true, false, false}, game.now);
     }
     check(game.sent.empty(), "no crossing while an app holds the pointer");
 }
@@ -126,11 +133,16 @@ void test_edges() {
                              Case{GM_INPUT_EDGE_TOP, 0, -10}, Case{GM_INPUT_EDGE_BOTTOM, 0, 10}}) {
         Bench outward(item.edge);
         outward.push(8, item.x, item.y);
-        check(outward.sent.size() == 1u && outward.sent[0].state == static_cast<uint32_t>(item.edge), "each edge can be crossed");
+        check(outward.sent.size() == 1u && outward.sent[0].kind == GM_INPUT_ENTER, "each edge can be crossed");
         Bench inward(item.edge);
         inward.push(8, -item.x, -item.y);
         check(inward.sent.empty(), "but only outward");
     }
+    Bench corner;
+    corner.push(4, 9, 9);
+    corner.at.edge = GM_INPUT_EDGE_BOTTOM;
+    corner.push(3, 9, 9);
+    check(corner.sent.empty(), "pushes against two edges do not add up");
     Bench server(GM_INPUT_EDGE_LEFT, false);
     server.push(8, -10, 0);
     check(server.sent.size() == 1u && server.sent[0].control == 2u, "the server's control numbers are even");
@@ -172,7 +184,7 @@ void test_return() {
     bench.take();
     bench.reply(GM_INPUT_LEAVE, GM_INPUT_LEAVE_EDGE, 12'345u);
     const auto end = bench.source.take_ended();
-    check(end && end->reason == InputSource::End::edge && end->position == 12'345u && !bench.source.controlling(),
+    check(end && end->reason == InputSource::End::edge && end->from.monitor == 101u && end->from.edge == GM_INPUT_EDGE_LEFT && end->from.position == 12'345u && !bench.source.controlling(),
           "the edge brings it home at the matching place");
     check(!bench.source.take_ended(), "which is told once");
     bench.sent.clear();
@@ -227,7 +239,7 @@ void test_getting_home() {
 
     Bench failing;
     bool broken = false;
-    InputSource source(GM_INPUT_EDGE_RIGHT, true, [&](const gm_input_message &) {
+    InputSource source(true, [&](const gm_input_message &) {
         if (broken) {
             throw std::runtime_error("send failed");
         }

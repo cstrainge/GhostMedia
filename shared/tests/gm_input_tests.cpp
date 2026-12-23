@@ -43,7 +43,8 @@ void round_trip(const gm_input_message &m, const char *what) {
     check(encode(m, wire) == GM_OK && decode(wire, back) == GM_OK, what);
     check(back.kind == m.kind && back.control == m.control && back.sequence == m.sequence && back.state == m.state &&
               back.code == m.code && back.usage_page == m.usage_page && back.total_x == m.total_x && back.total_y == m.total_y &&
-              back.wheel_vertical == m.wheel_vertical && back.wheel_horizontal == m.wheel_horizontal && back.time_us == m.time_us,
+              back.wheel_vertical == m.wheel_vertical && back.wheel_horizontal == m.wheel_horizontal && back.time_us == m.time_us && back.monitor == m.monitor &&
+              back.edge == m.edge,
           what);
 }
 
@@ -56,7 +57,11 @@ void test_messages() {
     auto m = make(GM_INPUT_ENTER);
     m.state = GM_INPUT_EDGE_RIGHT;
     m.code = 65535u;
+    rejected(m, "entering no monitor");
+    m.monitor = 0x01020304u;
     round_trip(m, "enter");
+    Wire entering{};
+    check(encode(m, entering) == GM_OK && entering[20] == 1u && entering[23] == 4u, "the monitor is at offset 20");
     m.state = 5u;
     rejected(m, "an unknown edge");
     round_trip(make(GM_INPUT_ACCEPT), "accept");
@@ -104,7 +109,16 @@ void test_messages() {
     m = make(GM_INPUT_LEAVE);
     m.state = GM_INPUT_LEAVE_EDGE;
     m.code = 300u;
+    m.monitor = 0x01020304u;
+    rejected(m, "leaving through no edge");
+    m.edge = GM_INPUT_EDGE_TOP;
     round_trip(m, "leave through an edge");
+    Wire leaving{};
+    check(encode(m, leaving) == GM_OK && leaving[20] == 3u && leaving[21] == 0u && leaving[24] == 1u && leaving[27] == 4u,
+          "the edge is at offset 20 and the monitor at 24");
+    m.monitor = 0u;
+    rejected(m, "leaving no monitor");
+    m.monitor = m.edge = 0u;
     m.state = GM_INPUT_LEAVE_SHORTCUT;
     rejected(m, "a position without an edge");
     m.code = 0u;
@@ -305,7 +319,7 @@ void test_attach() {
     std::memset(attach.token, 0xB2, sizeof(attach.token));
     std::array<uint8_t, GM_INPUT_ATTACH_BYTES> wire{};
     check(gm_input_encode_attach(&attach, gm_mut_bytes{wire.data(), wire.size()}) == GM_OK, "attach encodes");
-    check(std::memcmp(wire.data(), "GMI1", 4u) == 0, "attach has its own magic");
+    check(std::memcmp(wire.data(), "GMI2", 4u) == 0, "attach has its own magic");
     gm_input_attach back{};
     back.struct_size = sizeof(back);
     check(gm_input_decode_attach(gm_bytes{wire.data(), wire.size()}, &back) == GM_OK && back.stream_id == 4u &&

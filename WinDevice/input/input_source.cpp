@@ -34,8 +34,8 @@ InputSource::End reason_of(uint32_t reason) {
 
 }
 
-InputSource::InputSource(gm_input_edge edge, bool is_client, Send send, InputSourceTuning tuning)
-    : edge_(edge), send_(std::move(send)), tuning_(tuning), first_control_(is_client ? 1u : 2u), next_control_(first_control_) {}
+InputSource::InputSource(bool is_client, Send send, InputSourceTuning tuning)
+    : send_(std::move(send)), tuning_(tuning), first_control_(is_client ? 1u : 2u), next_control_(first_control_) {}
 
 void InputSource::restart() {
     next_control_ = first_control_;
@@ -56,7 +56,11 @@ void InputSource::moved(int32_t x, int32_t y, const Pointer &pointer, Time now) 
     if (pointer.clear || (arrived_ && now - *arrived_ >= tuning_.clear_delay)) {
         may_cross_ = true;
     }
-    const int64_t counts = outward(edge_, x, y);
+    const int64_t counts = outward(pointer.edge, x, y);
+    if (pointer.edge != pushed_edge_) {
+        pushed_edge_ = pointer.edge;
+        pushes_.clear();
+    }
     // A push needs movement that starts at the edge. The movement that got the pointer
     // there is reported with the pointer already on it, so the first one never counts.
     const bool was_at_edge = !pushes_.empty();
@@ -79,7 +83,7 @@ void InputSource::moved(int32_t x, int32_t y, const Pointer &pointer, Time now) 
         pushed += push.counts;
     }
     if (pushed >= tuning_.push_counts) {
-        ask(pointer.position, now);
+        ask(pointer.to, now);
     }
 }
 
@@ -204,7 +208,7 @@ void InputSource::received(const gm_input_message &message, Time now) {
     }
     last_received_ = now;
     if (message.kind == GM_INPUT_LEAVE) {
-        finish(reason_of(message.state), static_cast<uint16_t>(message.code), now);
+        finish(reason_of(message.state), now, gm_desk_arrival{message.monitor, message.edge, message.code});
     } else if (message.kind == GM_INPUT_ALIVE) {
         send(GM_INPUT_ALIVE_REPLY, 0u, 0u, message.time_us);
     } else if (message.time_us <= microseconds_of(now)) {
@@ -219,7 +223,7 @@ void InputSource::tick(Time now) {
         arrived(now);
     } else if (state_ == State::controlling) {
         if (now - last_received_ >= tuning_.timeout) {
-            finish(End::silence, 0u, now);
+            finish(End::silence, now);
         } else if (now - last_alive_ >= tuning_.alive_interval) {
             last_alive_ = now;
             send(GM_INPUT_ALIVE, 0u, 0u, microseconds_of(now));
@@ -237,26 +241,30 @@ void InputSource::release(End reason, Time now) {
     if (state_ != State::controlling) {
         return;
     }
-    finish(reason, 0u, now); // First, so that a failure to send cannot keep the mouse.
+    finish(reason, now); // First, so that a failure to send cannot keep the mouse.
     send(GM_INPUT_LEAVE, reason == End::locked ? GM_INPUT_LEAVE_LOCKED : GM_INPUT_LEAVE_ENDING);
 }
 
 std::optional<InputSource::Ended> InputSource::take_ended() { return std::exchange(ended_, std::nullopt); }
 std::optional<gm_input_refusal> InputSource::take_refusal() { return std::exchange(refusal_, std::nullopt); }
 
-void InputSource::ask(uint16_t position, Time now) {
+void InputSource::ask(const gm_desk_arrival &to, Time now) {
     pushes_.clear();
     control_ = next_control_;
     next_control_ += 2u;
     answer_due_ = false;
     asked_ = now;
     state_ = State::asking;
-    send(GM_INPUT_ENTER, edge_, position);
+    gm_input_message enter = message(GM_INPUT_ENTER);
+    enter.monitor = to.monitor;
+    enter.state = to.edge;
+    enter.code = to.position;
+    send_(enter);
 }
 
-void InputSource::finish(End reason, uint16_t position, Time now) {
+void InputSource::finish(End reason, Time now, const gm_desk_arrival &from) {
     state_ = State::local;
-    ended_ = Ended{reason, position};
+    ended_ = Ended{reason, from};
     arrived(now);
 }
 

@@ -1,9 +1,12 @@
 #pragma once
 
+#include "desk.h"
 #include "input_source.h"
 
 #include <atomic>
 #include <functional>
+#include <optional>
+#include <variant>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -18,11 +21,12 @@ namespace ghostmedia::win {
 class MouseCapture {
 public:
     struct Config {
-        gm_input_edge edge = GM_INPUT_EDGE_RIGHT;
         bool is_client = true;
+        std::optional<gm_desk_place> place; // How the computers stand, if a user has arranged them.
+        std::function<void(const gm_desk_place &)> placed; // It changed. Called on the capture thread.
         InputSourceTuning tuning{};
         // Called on the capture thread, so it must only queue the message.
-        InputSource::Send send;
+        std::function<void(const std::variant<gm_input_message, gm_desk_message> &)> send;
         std::function<void(const std::string &)> log;
         // For tests: handle only injected events that carry this, and leave the real mouse alone.
         uintptr_t only_tag = 0u;
@@ -38,7 +42,7 @@ public:
 
     // From any thread. Without a connection the mouse stays here.
     void connected(bool connected);
-    void received(const gm_input_message &message);
+    void received(const std::variant<gm_input_message, gm_desk_message> &item);
     void release(InputSource::End reason);
     bool controlling() const { return controlling_; }
     // True after the other computer broke the protocol. Close the connection.
