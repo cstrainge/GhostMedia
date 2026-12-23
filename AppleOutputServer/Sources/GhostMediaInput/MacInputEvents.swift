@@ -10,7 +10,7 @@ public final class MacInputEvents: InputInjector {
     public static let marker: Int64 = 0x474D_494E
 
     /// Points for one notch of the wheel (tune).
-    private static let pointsPerNotch = 48.0
+    static let pointsPerNotch = 48.0
 
     private let source: CGEventSource?
     private let isScrollingNatural: () -> Bool

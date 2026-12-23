@@ -62,6 +62,11 @@ public enum MacKey: Equatable, Sendable {
         return usages
     }()
 
+    /// The same for an `NX_KEYTYPE` value, on the consumer page.
+    static func usage(ofMedia type: Int) -> UInt32? {
+        consumerMedia.first { $0.value == type }?.key
+    }
+
     /// Whether holding it down repeats it.
     var isRepeating: Bool {
         switch self {

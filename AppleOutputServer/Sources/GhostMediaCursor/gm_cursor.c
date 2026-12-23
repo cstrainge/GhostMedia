@@ -3,6 +3,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/hidsystem/IOHIDLib.h>
 #include <IOKit/hidsystem/IOHIDShared.h>
+#include <dlfcn.h>
 #include <pthread.h>
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -29,4 +30,14 @@ bool gm_pointer_move_relative(int32_t dx, int32_t dy) {
     IOGPoint nowhere = {0, 0};
     return IOHIDPostEvent(event_system, NX_MOUSEMOVED, nowhere, &data, kNXEventDataVersion, 0,
                           kIOHIDSetRelativeCursorPosition) == KERN_SUCCESS;
+}
+
+bool gm_pointer_allow_hiding_in_background(void) {
+    /* Looked up, so that the app still starts if a later macOS drops them. */
+    int (*connection)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "_CGSDefaultConnection");
+    int (*set_property)(int, int, CFStringRef, CFTypeRef) =
+        (int (*)(int, int, CFStringRef, CFTypeRef))dlsym(RTLD_DEFAULT, "CGSSetConnectionProperty");
+    if (connection == NULL || set_property == NULL) { return false; }
+    int own = connection();
+    return set_property(own, own, CFSTR("SetsCursorInBackground"), kCFBooleanTrue) == 0;
 }

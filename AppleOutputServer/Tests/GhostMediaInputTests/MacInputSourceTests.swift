@@ -1,0 +1,148 @@
+import AppKit
+import CoreGraphics
+import GhostMediaProtocolBridge
+import Testing
+
+@testable import GhostMediaInput
+
+private let mac = [DeskMonitor(id: 1, isMain: true, x: 0, y: 0, width: 1000, height: 800, pixelWidth: 2000, pixelHeight: 1600)]
+private let pc = [DeskMonitor(id: 9, isMain: true, x: 0, y: 0, width: 2000, height: 1600, pixelWidth: 2000, pixelHeight: 1600)]
+
+/// Made-up events and a made-up pointer. Nothing here touches the real ones.
+private final class Rig {
+    final class Pointer { var place = CGPoint(x: 0, y: 400), isHidden = false, moves = 0, stop: InputSource.End? }
+    let pointer = Pointer()
+    let source: MacInputSource
+    init(natural: Bool = false) throws {
+        source = MacInputSource(pointer: SourcePointer(
+            place: { [pointer] in pointer.place },
+            move: { [pointer] in (pointer.place, pointer.moves) = ($0, pointer.moves + 1) },
+            setHidden: { [pointer] in pointer.isHidden = $0 }, mayCross: { true },
+            mustStop: { [pointer] in pointer.stop }), isScrollingNatural: { natural })
+        source.connect(tapping: false)
+        source.setDesk(try Desk(
+            own: mac, other: pc, place: Desk.defaultPlace(own: mac, other: pc, ownIsClient: false)))
+    }
+    /// Returns whether apps on this Mac are kept from seeing it.
+    @discardableResult func move(_ dx: Int64, at place: CGPoint, taking: Bool = false) -> Bool {
+        let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: place, mouseButton: .left)!
+        event.setIntegerValueField(.mouseEventDeltaX, value: dx)
+        return source.handle(.mouseMoved, event, isTaking: taking)
+    }
+    func key(_ code: CGKeyCode, isDown: Bool, taking: Bool = true) -> Bool {
+        source.handle(isDown ? .keyDown : .keyUp, CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)!, isTaking: taking)
+    }
+    func modifier(_ code: CGKeyCode, flags: UInt64) -> Bool {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+        event.type = .flagsChanged
+        event.flags = CGEventFlags(rawValue: flags)
+        return source.handle(.flagsChanged, event, isTaking: true)
+    }
+    func sent() -> [InputEvent] { source.takeMessages().map(\.event) }
+    func take() throws {
+        for _ in 0..<6 { move(-10, at: CGPoint(x: 0, y: 400)) }
+        guard case .enter(.right, 9, _)? = sent().first else { Issue.record("never asked"); return }
+        try source.receive(InputMessage(control: 2, event: .accept))
+        #expect(source.takeEvents() == [.began])
+    }
+}
+
+@Test func theMacsMouseGoesToTheClientAndComesHome() throws {
+    let rig = try Rig()
+    #expect(!rig.move(-10, at: CGPoint(x: 300, y: 400)))
+    try rig.take()
+    #expect(rig.pointer.isHidden && rig.pointer.place == CGPoint(x: 500, y: 400))
+    #expect(rig.move(-7, at: rig.pointer.place, taking: true))
+    #expect(rig.move(-3, at: rig.pointer.place, taking: true))
+    #expect(rig.sent() == [.move(.init(x: -10))])  // Merged.
+    // The tap that only watches may report the same movement.
+    #expect(!rig.move(-3, at: rig.pointer.place))
+    #expect(rig.sent().isEmpty)
+    // It wandered off, although it is hidden.
+    let moves = rig.pointer.moves
+    rig.pointer.place = CGPoint(x: 700, y: 400)
+    #expect(rig.move(-1, at: rig.pointer.place, taking: true))
+    #expect(rig.pointer.moves == moves + 1 && rig.pointer.place == CGPoint(x: 500, y: 400))
+    try rig.source.receive(InputMessage(control: 2, event: .leave(.edge(.right, monitor: 9, position: 32768))))
+    #expect(!rig.pointer.isHidden)
+    #expect(rig.pointer.place.x == 40 && rig.pointer.place.y > 0)
+    guard case .ended(.edge, 1)? = rig.source.takeEvents().first else { Issue.record("not home"); return }
+}
+
+@Test func theMacsKeysArriveAsPhysicalKeys() throws {
+    let rig = try Rig()
+    #expect(!rig.key(0, isDown: true, taking: false))
+    try rig.take()
+    #expect(rig.key(0, isDown: true) && rig.key(0, isDown: true) && rig.key(0, isDown: false))
+    #expect(rig.modifier(0x37, flags: 0x10_0008))  // Left Command.
+    #expect(rig.modifier(0x36, flags: 0x10_0018))  // Right Command too.
+    #expect(rig.modifier(0x37, flags: 0x10_0010))
+    #expect(rig.modifier(0x36, flags: 0))
+    #expect(rig.modifier(0x39, flags: 0x1_0000))
+    #expect(rig.modifier(0x3F, flags: 0x80_0000))  // Fn.
+    func key(_ usage: UInt32, _ isDown: Bool) -> InputEvent { .key(usagePage: 7, usage: usage, isDown: isDown) }
+    #expect(rig.sent() == [
+        key(4, true), key(4, false), key(0xE3, true), key(0xE7, true), key(0xE3, false), key(0xE7, false),
+        key(0x39, true), key(0x39, false),
+    ])
+}
+
+@Test func volumeKeysAndScrollingGoToTheClient() throws {
+    for natural in [false, true] {
+        let rig = try Rig(natural: natural)
+        try rig.take()
+        let volume = NSEvent.otherEvent(
+            with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: 0xA00), timestamp: 0,
+            windowNumber: 0, context: nil, subtype: 8, data1: 0xA00, data2: -1)!.cgEvent!
+        #expect(rig.source.handle(CGEventType(rawValue: 14)!, volume, isTaking: true))
+        // The same as the client would send for one notch, and back.
+        var event: CGEvent?
+        MacInputEvents(isScrollingNatural: { natural }, post: { event = $0 })
+            .scroll(vertical: 120, horizontal: -240, at: .zero)
+        // A new event, because macOS keeps the marker on the old one.
+        let made = try #require(event)
+        let scroll = try #require(CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+            wheel1: Int32(made.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)),
+            wheel2: Int32(made.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)), wheel3: 0))
+        #expect(rig.source.handle(.scrollWheel, scroll, isTaking: true))
+        #expect(rig.sent() == [
+            .key(usagePage: 0x0C, usage: 0xE9, isDown: true), .wheel(vertical: 120, horizontal: -240, .init()),
+        ])
+    }
+}
+
+@Test func whatTheClientInjectsIsNeverSentBack() throws {
+    let rig = try Rig()
+    rig.source.setControlled(true)
+    for _ in 0..<20 { rig.move(-10, at: CGPoint(x: 0, y: 400)) }
+    #expect(rig.sent().isEmpty)
+    rig.source.setControlled(false)
+    let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 0, y: 400), mouseButton: .left)!
+    event.setIntegerValueField(.mouseEventDeltaX, value: -10)
+    event.setIntegerValueField(.eventSourceUserData, value: MacInputEvents.marker)
+    for _ in 0..<20 { _ = rig.source.handle(.mouseMoved, event, isTaking: false) }
+    #expect(rig.sent().isEmpty)
+}
+
+@Test func losingTheConnectionGivesEverythingBack() throws {
+    let rig = try Rig()
+    try rig.take()
+    #expect(rig.key(0, isDown: true))
+    _ = rig.sent()
+    #expect(rig.source.disconnect().map(\.event) == [.leave(.ending)])
+    #expect(!rig.pointer.isHidden)
+    #expect(!rig.key(0, isDown: false, taking: false))
+    #expect(!rig.move(-10, at: CGPoint(x: 0, y: 400)))
+}
+
+@Test func theClientsRequestWinsOverOurs() throws {
+    let rig = try Rig()
+    for _ in 0..<6 { rig.move(-10, at: CGPoint(x: 0, y: 400)) }
+    #expect(rig.source.yieldToClient())
+    try rig.source.receive(InputMessage(control: 2, event: .refuse(.busy)))  // Its late answer.
+    #expect(!rig.source.isActive)
+    let other = try Rig()
+    try other.take()
+    #expect(!other.source.yieldToClient())
+}

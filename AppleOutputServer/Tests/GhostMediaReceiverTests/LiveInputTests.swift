@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import GhostMediaAppleSecurity
-import GhostMediaInput
+@testable import GhostMediaInput
 import GhostMediaProtocolBridge
 import Testing
 import os
@@ -77,7 +77,8 @@ private final class Wire {
         try tls.send(codec.encode(InputMessage(control: control, event: event)))
     }
     /// The next event other than `alive`.
-    func next() throws -> InputEvent {
+    func next() throws -> InputEvent { try nextMessage().event }
+    func nextMessage() throws -> InputMessage {
         while true {
             let data = Data(try tls.read(InputMessageCodec.messageBytes))
             if InputMessageCodec.isDeskMessage(data) {
@@ -86,7 +87,7 @@ private final class Wire {
             }
             let message = try codec.decode(data)
             if case .alive = message.event { continue }
-            return message.event
+            return message
         }
     }
     func isClosed() -> Bool {
@@ -108,10 +109,14 @@ private final class Rig {
     private let sessionID: [UInt8]
     private var id = 2
 
-    init(permitted: Bool = true, offers: Bool = true, supports: Bool = true) throws {
+    init(
+        permitted: Bool = true, offers: Bool = true, supports: Bool = true,
+        source: MacInputSource? = nil
+    ) throws {
         identity = try AppleOutputIdentity.ephemeral()
         windows = try ClientIdentity()
-        input = LiveInput(injector: recorder, environment: recorder)
+        input = LiveInput(injector: recorder, environment: recorder, source: source)
+        input.isTapping = false
         input.setPermitted(permitted)
         let server = try ReceiverServer(
             configuration: ReceiverConfiguration(
@@ -346,4 +351,52 @@ func aDeskListOutOfOrderClosesTheConnection() throws {
     let wire = try rig.attach(token: rig.start())
     try wire.send(.monitor(pcMonitor, number: 2, count: 2))
     #expect(wire.isClosed())
+}
+
+@Test
+func bothDirectionsShareOneConnection() throws {
+    let isHidden = OSAllocatedUnfairLock(initialState: false)
+    let source = MacInputSource(pointer: SourcePointer(
+        place: { .zero }, move: { _ in }, setHidden: { new in isHidden.withLock { $0 = new } },
+        mayCross: { true }, mustStop: { nil }))
+    let rig = try Rig(source: source)
+    _ = try rig.open()
+    let wire = try rig.attach(token: rig.start())
+    try wire.send(.monitor(
+        DeskMonitor(
+            id: 9, isMain: true, x: 0, y: 0, width: 2000, height: 1600, pixelWidth: 2000,
+            pixelHeight: 1600), number: 1, count: 1))
+    #expect(eventually { rig.input.isClientHere })
+    func push() {
+        for _ in 0..<6 {
+            let event = CGEvent(
+                mouseEventSource: nil, mouseType: .mouseMoved,
+                mouseCursorPosition: CGPoint(x: 0, y: 400), mouseButton: .left)!
+            event.setIntegerValueField(.mouseEventDeltaX, value: -10)
+            _ = source.handle(.mouseMoved, event, isTaking: false)
+        }
+    }
+    // The connection's thread gets the desk a moment after it is known here.
+    #expect(eventually { push(); return source.isActive })
+    let ask = try wire.nextMessage()
+    #expect(ask.control == 2)
+    guard case .enter(.right, 9, _) = ask.event else { Issue.record("not an enter"); return }
+    try wire.send(2, .accept)
+    #expect(eventually { isHidden.withLock { $0 } })
+
+    // The client cannot take control meanwhile.
+    try wire.send(1, .enter(.left, monitor: 1, position: 0))
+    #expect(try wire.nextMessage() == InputMessage(control: 1, event: .refuse(.busy)))
+
+    // Afterwards it can, and then this Mac's movement stays here.
+    try wire.send(2, .leave(.localInput))
+    #expect(eventually { !isHidden.withLock { $0 } })
+    try wire.send(3, .enter(.left, monitor: 1, position: 0))
+    #expect(try wire.nextMessage() == InputMessage(control: 3, event: .accept))
+    #expect(eventually { rig.input.status.isControlling })
+    Thread.sleep(forTimeInterval: 0.05)
+    push()
+    #expect(!source.isActive)
+    try wire.send(3, .move(InputTotals(x: 7)))
+    #expect(eventually { rig.recorder.actions.contains(.move(7, 0)) })
 }

@@ -32,6 +32,7 @@ public final class LiveInput: @unchecked Sendable {
 
     private let injector: any InputInjector
     private let environment: any InputTargetEnvironment
+    private let source: MacInputSource?
     private let hasAccess: @Sendable () -> Bool
     /// Held while a connection may inject, so that a new one waits for the old to release.
     private let injecting = NSLock()
@@ -48,15 +49,21 @@ public final class LiveInput: @unchecked Sendable {
     private var unsent: [DeskEvent] = []  // In order, for the connection's thread to send.
     private var saveDesk: @Sendable (SavedDesk) -> Void = { _ in }
 
+    /// Off in tests, which must not watch the real mouse. Set it before a connection.
+    var isTapping = true
+
+    /// `source` lets this Mac's own mouse and keyboard control the client, if the client allows it.
     /// `requestAccess` asks macOS for what the injector needs, and says whether it is there.
     public init(
         injector: any InputInjector, environment: any InputTargetEnvironment,
+        source: MacInputSource? = nil,
         requestAccess: @escaping @Sendable () -> Bool = { true }
     ) {
         hasAccess = requestAccess
         link = DeskLink(own: environment.monitors, saved: nil, isClient: false)
         self.injector = injector
         self.environment = environment
+        self.source = source
     }
 
     public var status: ControlStatus {
@@ -171,6 +178,8 @@ public final class LiveInput: @unchecked Sendable {
             unsent = link.begin()
             isLinked = true
         }
+        source?.connect(tapping: isTapping)
+        source?.setDesk(desk)
         func sendDesk() throws {
             let events = lock.withLock { () -> [DeskEvent] in
                 defer { unsent = [] }
@@ -195,7 +204,7 @@ public final class LiveInput: @unchecked Sendable {
         }
         defer {
             // Release first: telling the client may fail or take time.
-            let goodbye = target.end(.ending)
+            let goodbye = target.end(.ending) + (source?.disconnect() ?? [])
             if setControlling(false) { Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest) }
             try? send(goodbye)
             lock.withLock {
@@ -211,9 +220,19 @@ public final class LiveInput: @unchecked Sendable {
                         let event = try codec.decodeDesk(bytes)
                         try changeDesk { try $0.receive(event) }
                         target.exits = lock.withLock { link.exits }
+                        source?.setDesk(desk)
                         continue
                     }
                     let message = try codec.decode(bytes)
+                    // The client's numbers are odd, and ours are even.
+                    if message.control % 2 == 0, let source {
+                        try source.receive(message)
+                        continue
+                    }
+                    if case .enter = message.event, let source, !source.yieldToClient() {
+                        try send([InputMessage(control: message.control, event: .refuse(.busy))])
+                        continue
+                    }
                     let began = Self.now
                     if case .enter = message.event { slowest = 0 }
                     let replies = try target.receive(message, at: began)
@@ -225,11 +244,20 @@ public final class LiveInput: @unchecked Sendable {
                     monitorsReadAt = Self.now
                     let monitors = environment.monitors
                     changeDesk { $0.monitorsChanged(to: monitors) }
+                    source?.setDesk(desk)  // The user may have moved the client too.
                 }
                 if setControlling(target.isControlled), !target.isControlled {
                     Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest)
                 }
-                try connection.receive(waitingUpTo: Self.pollMilliseconds)
+                if let source {
+                    source.setControlled(target.isControlled)
+                    for message in source.takeMessages() {
+                        try connection.tls.sendAll(codec.encode(message))
+                    }
+                    for event in source.takeEvents() { Self.log(event) }
+                }
+                try connection.receive(
+                    waitingUpTo: source?.isActive ?? false ? 1 : Self.pollMilliseconds)
             }
         } catch {
             // Lost or wrong; the client starts the stream again.
@@ -238,6 +266,18 @@ public final class LiveInput: @unchecked Sendable {
 
     private static var now: Double {
         Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+    }
+
+    private static func log(_ event: MacInputSource.Event) {
+        switch event {
+        case .began: log.notice("this Mac controls the client")
+        case .ended(let reason, let drifts):
+            let why = if case .edge = reason { "edge" } else { String(describing: reason) }
+            log.notice("this Mac's mouse is back: \(why, privacy: .public); pointer put back \(drifts) times")
+        case .refused(let reason):
+            log.notice("the client refused: \(String(describing: reason), privacy: .public)")
+        case .noAnswer: log.notice("the client did not answer in time")
+        }
     }
 
     private static func logEnd(_ trips: InputRoundTrips, wasPointerHeld: Bool, slowest: Double) {

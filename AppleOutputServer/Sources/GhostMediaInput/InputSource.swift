@@ -107,8 +107,11 @@ public struct InputSource {
 
     /// True while the mouse belongs to the other computer, so local apps must not see it.
     public var isControlling: Bool { state == .controlling }
-    /// Keys whose release local apps must not see either.
-    public var holdsKeys: Bool { !takenKeys.isEmpty }
+    public var isAsking: Bool { state == .asking }
+    /// Something is down whose release local apps must not see either.
+    public var isHolding: Bool { !takenKeys.isEmpty || !takenButtons.isEmpty }
+    /// When its release will not be reported.
+    public mutating func forgetHeld() { (takenKeys, takenButtons) = ([], []) }
 
     /// For a new connection, whose control numbers start again. Release the mouse first.
     public mutating func restart() {
@@ -287,6 +290,9 @@ public struct InputSource {
             tell(.leave(reason == .locked ? .locked : .ending))
         }
     }
+
+    /// The other computer asked first, or at the same time. Its late answer is ignored.
+    public mutating func yield(at now: Double) { if state == .asking { giveUpAsking(at: now) } }
 
     private static func end(_ reason: InputLeaveReason) -> End {
         switch reason {
