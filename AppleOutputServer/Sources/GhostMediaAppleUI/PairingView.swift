@@ -81,9 +81,9 @@ struct ClientView: View {
                 get: { microphone.isAllowed },
                 set: { isAllowed in Task { await model.setMicrophoneAllowed(isAllowed) } }
             ))
-            Text("Your Mac listens only while an app on the client is recording. You choose this "
-                + "once, and can turn it off at any time.")
+            Text("Your Mac listens only while an app on the client is recording.")
                 .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if microphone.isAllowed {
                 HStack {
                     Label(
@@ -104,9 +104,9 @@ struct ClientView: View {
                 get: { camera.isAllowed },
                 set: { isAllowed in Task { await model.setCameraAllowed(isAllowed) } }
             ))
-            Text("Your Mac's camera is on only while an app on the client is using it. You choose "
-                + "this once, and can turn it off at any time.")
+            Text("The camera is on only while an app on the client is using it.")
                 .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if camera.isAllowed {
                 HStack {
                     Label(camera.statusText, systemImage: "video.fill")
@@ -136,6 +136,7 @@ struct ClientView: View {
                 + "own mouse or keyboard to take control back. This window ignores the client's "
                 + "clicks.")
                 .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if control.isAllowed {
                 HStack {
                     Label(control.statusText, systemImage: "cursorarrow")
@@ -156,14 +157,17 @@ struct ClientView: View {
             Text("Text and images you copy on one computer can be pasted on the other. Files, and "
                 + "passwords that an app marks as secret, are not shared.")
                 .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if clipboard.isAllowed {
                 if !clipboard.mayRead {
                     Text("To share what you copy on this Mac, set GhostMedia to Allow in System "
                         + "Settings, under Privacy & Security, Paste from Other Apps.")
                         .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Label(clipboard.statusText, systemImage: "doc.on.clipboard")
-                    .foregroundStyle(.secondary)
+                if let problem = clipboard.problem {
+                    Label(problem, systemImage: "doc.on.clipboard").foregroundStyle(.secondary)
+                }
             }
         }
     }
