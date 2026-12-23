@@ -72,8 +72,9 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
   key press, and its state is not synchronised in version 1.
 - The source sends each press and release once, and never a repeat. A key that was already
   down when control began belongs to the source until it is released.
-- Keys are sent unchanged. A macOS target swaps Command and Control for a Windows source.
-  It is to become a setting.
+- Keys keep their meaning, by the owner's choice, and there is no setting: Control is Control,
+  the Windows key is Command, and Alt is Option. The source's own system must see none of
+  them during control, so the Windows key opens no Start menu there.
 - The source sends movement without its own acceleration. Section 6 says how the target
   applies it.
 - An event with an old control number is discarded.

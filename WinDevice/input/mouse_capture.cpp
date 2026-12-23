@@ -21,6 +21,8 @@ constexpr UINT kWork = WM_APP + 1u;
 constexpr UINT_PTR kTimer = 1u;
 constexpr UINT kTimerMs = 50u;
 constexpr LONG kClearPixels = 120;
+constexpr ULONG_PTR kQuietTag = 0x474D5131u;
+constexpr WORD kUnusedKey = 0xE8u; // Windows gives it no meaning.
 constexpr LONG kReturnInset = 80;
 
 InputSource::Time now() { return std::chrono::steady_clock::now(); }
@@ -203,6 +205,18 @@ struct MouseCapture::Impl {
             const bool either_side = key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU;
             held_before[static_cast<size_t>(key)] = !either_side && (GetAsyncKeyState(key) & 0x8000) != 0;
         }
+        // Released with nothing pressed in between, the Windows key opens the Start menu and
+        // Alt a window's menu. The apps here will not see what is pressed in between.
+        if (held_before[VK_LWIN] || held_before[VK_RWIN] || held_before[VK_LMENU] || held_before[VK_RMENU]) {
+            INPUT quiet[2]{};
+            for (INPUT &input : quiet) {
+                input.type = INPUT_KEYBOARD;
+                input.ki.wVk = kUnusedKey;
+                input.ki.dwExtraInfo = kQuietTag;
+            }
+            quiet[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(2u, quiet, sizeof(INPUT));
+        }
         if (keyboard_hook == nullptr) {
             keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, key_event, GetModuleHandleW(nullptr), 0u);
             if (keyboard_hook == nullptr) {
@@ -333,7 +347,7 @@ struct MouseCapture::Impl {
     }
 
     bool intercept(const KBDLLHOOKSTRUCT &event) {
-        if (!ours(event.dwExtraInfo) || event.vkCode > 0xFFu) {
+        if (event.dwExtraInfo == kQuietTag || !ours(event.dwExtraInfo) || event.vkCode > 0xFFu) {
             return false;
         }
         const bool down = (event.flags & LLKHF_UP) == 0u;

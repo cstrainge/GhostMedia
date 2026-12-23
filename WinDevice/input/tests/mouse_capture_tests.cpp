@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <string>
 
 using namespace ghostmedia::win;
 
@@ -193,6 +194,51 @@ int main() {
     check(eventually([&] { return seen_here(VK_F14); }), "after its release it works here again");
     press(VK_F14, 0x65, false);
     check(peer.count(GM_INPUT_KEY) == 1u, "and nothing more was sent");
+
+    // The Windows key must reach the other computer without opening the Start menu here.
+    const auto front = [] {
+        wchar_t name[128]{};
+        GetClassNameW(GetForegroundWindow(), name, 128);
+        return std::wstring(name);
+    };
+    const std::wstring window = front();
+    const auto cross = [&](size_t visit) {
+        Sleep(600);
+        push();
+        check(eventually([&] { return peer.count(GM_INPUT_ENTER) == visit; }), "a push for the Windows key");
+    };
+    const auto windows_key = [&](bool down) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wVk = VK_LWIN;
+        input.ki.wScan = 0x5B;
+        input.ki.dwFlags = KEYEVENTF_EXTENDEDKEY | (down ? 0u : KEYEVENTF_KEYUP);
+        input.ki.dwExtraInfo = kTag;
+        SendInput(1u, &input, sizeof(input));
+    };
+    cross(4u);
+    reply(GM_INPUT_ACCEPT);
+    check(eventually([&] { return capture.controlling(); }), "control for the Windows key");
+    if (capture.controlling()) {
+        windows_key(true);
+        check(eventually([&] { return peer.last(GM_INPUT_KEY).code == 0xE3u && peer.last(GM_INPUT_KEY).state == 1u; }) &&
+                  !seen_here(VK_LWIN), "the Windows key goes there only");
+        windows_key(false);
+        check(eventually([&] { return peer.last(GM_INPUT_KEY).code == 0xE3u && peer.last(GM_INPUT_KEY).state == 0u; }), "and comes up");
+        Sleep(500);
+        check(front() == window, "no Start menu");
+        capture.release(InputSource::End::stopped);
+        check(eventually([&] { return !capture.controlling(); }), "home again");
+    }
+    cross(5u);
+    windows_key(true); // Held while crossing, so its release belongs here.
+    reply(GM_INPUT_ACCEPT);
+    check(eventually([&] { return capture.controlling(); }), "control with the Windows key down");
+    windows_key(false);
+    check(eventually([&] { return !seen_here(VK_LWIN); }), "it comes up here");
+    Sleep(500);
+    check(front() == window, "still no Start menu");
+    capture.release(InputSource::End::stopped);
     SetCursorPos(home.x, home.y);
     std::puts(failures == 0 ? "all mouse capture tests passed" : "mouse capture tests FAILED");
     return failures == 0 ? 0 : 1;
