@@ -218,7 +218,8 @@ typedef enum gm_trust_permission {
     GM_TRUST_PERMISSION_RECEIVE_SYSTEM_AUDIO = 4u,
     GM_TRUST_PERMISSION_PROVIDE_MICROPHONE = 8u,
     GM_TRUST_PERMISSION_PROVIDE_CAMERA = 16u,
-    GM_TRUST_PERMISSION_CONTROL_INPUT = 32u /* The peer may move the pointer and type here. */
+    GM_TRUST_PERMISSION_CONTROL_INPUT = 32u, /* The peer may move the pointer and type here. */
+    GM_TRUST_PERMISSION_SHARE_CLIPBOARD = 64u /* This computer may exchange its clipboard with the peer. */
 } gm_trust_permission;
 
 typedef struct gm_bytes {
@@ -329,8 +330,9 @@ typedef struct gm_control_message_info {
     gm_video_profile video_profile; /* Set in a camera stream.open request or its result. */
     char attach_token[GM_VIDEO_TOKEN_HEX_BYTES + 1u]; /* A secret from a camera or input start result. Never log it. */
     uint8_t input; /* Offered in a hello request, or supported in its result. */
-    uint8_t input_stream; /* An open or start request that concerns the input stream. */
-    uint8_t reserved_input[2];
+    uint8_t input_stream; /* An open for the input stream, or a start for it or the clipboard's: only the ID tells. */
+    uint8_t clipboard; /* Offered in a hello request, or supported in its result. */
+    uint8_t clipboard_stream; /* An open for the clipboard stream. */
 } gm_control_message_info;
 
 typedef struct gm_media_header {
@@ -385,11 +387,12 @@ typedef struct gm_control_session_config {
     uint8_t camera_supported;
     uint8_t reserved_camera[3];
     uint8_t input_supported;
-    uint8_t reserved_input[3];
+    uint8_t clipboard_supported;
+    uint8_t reserved_input[2];
 } gm_control_session_config;
 
-/* The input stream, which carries control in both directions on its own TLS connection.
- * Each computer checks its own permission when the other one asks for control, so none is
+/* The input or the clipboard stream. Each runs in both directions on its own TLS connection.
+ * Each computer checks its own permission when the other one asks for something, so none is
  * needed to open it. Zero stream_id means closed. */
 typedef struct gm_control_input {
     uint32_t stream_id;
@@ -464,6 +467,7 @@ typedef struct gm_control_session {
     gm_control_microphone microphone;
     gm_control_camera camera;
     gm_control_input input;
+    gm_control_input clipboard;
 } gm_control_session;
 
 typedef struct gm_control_action {
@@ -501,7 +505,10 @@ typedef struct gm_control_action {
     uint8_t input_offered; /* Return an input capability in a hello result only if this is 1. */
     uint8_t input; /* That capability. */
     uint8_t input_stream; /* This concerns the input stream. */
-    uint8_t reserved_input;
+    uint8_t clipboard_offered; /* These three are the same for the clipboard. */
+    uint8_t clipboard;
+    uint8_t clipboard_stream;
+    uint8_t reserved_clipboard[2];
 } gm_control_action;
 
 typedef struct gm_control_metrics {

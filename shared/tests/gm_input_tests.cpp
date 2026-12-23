@@ -197,6 +197,7 @@ public:
         config.output_available = 1u;
         config.camera_supported = 1u;
         config.input_supported = supported ? 1u : 0u;
+        config.clipboard_supported = config.input_supported;
         std::memcpy(config.server_id, "01234567-89ab-cdef-0123-456789abcdef", 37u);
         std::memcpy(config.boot_id, "11111111-2222-3333-4444-555555555555", 37u);
         std::memcpy(config.session_id, "00112233445566778899aabbccddeeff", 33u);
@@ -232,6 +233,7 @@ private:
 };
 
 const std::string kOpenInput = "\"stream.open\",\"kind\":\"input\"";
+const std::string kOpenClipboard = "\"stream.open\",\"kind\":\"clipboard\"";
 const std::string kOpenCamera = "\"stream.open\",\"kind\":\"video\",\"direction\":\"apple_to_win\",\"profile\":"
                                 "{\"codec\":\"h264\",\"width\":1280,\"height\":720,\"frames_per_second\":30}";
 const std::string kBoth = ",\"direction\":\"both\"";
@@ -244,7 +246,11 @@ void test_control_messages() {
     check(parse(hello + ",\"microphone\":true,\"camera\":true,\"input\":true}", info) == GM_OK && info.input == 1u &&
               info.camera == 1u && info.microphone == 1u, "a hello can offer everything");
     check(parse(hello + ",\"input\":false}", info) == GM_BAD_MESSAGE, "input is left out, not false");
-    check(parse(hello + ",\"clipboard\":true}", info) == GM_BAD_MESSAGE, "an unknown offer is rejected");
+    check(parse(hello + ",\"clipboard\":true}", info) == GM_OK && info.clipboard == 1u && info.input == 0u, "the clipboard can be offered alone");
+    check(parse(hello + ",\"clipboard\":false}", info) == GM_BAD_MESSAGE, "it is left out too, not false");
+    check(parse(hello + ",\"printer\":true}", info) == GM_BAD_MESSAGE, "an unknown offer is rejected");
+    check(parse(request + kOpenClipboard + "}", info) == GM_OK && info.clipboard_stream == 1u && info.input_stream == 0u, "a clipboard open");
+    check(parse(request + kOpenClipboard + ",\"direction\":\"both\"}", info) == GM_BAD_MESSAGE, "it has no other fields either");
     check(parse(request + kOpenInput + "}", info) == GM_OK && info.input_stream == 1u, "an open");
     check(parse(request + kOpenInput + ",\"direction\":\"both\"}", info) == GM_BAD_MESSAGE, "an open has no other fields");
     check(parse(request + "\"stream.start\",\"stream_id\":2,\"direction\":\"both\"}", info) == GM_OK && info.input_stream == 1u &&
@@ -262,6 +268,38 @@ void test_control_messages() {
     check(parse(result + ",\"input\":true" + rest, info) == GM_OK && info.input == 1u, "a result can support input");
     check(parse(result + ",\"input\":false" + rest, info) == GM_OK && info.input == 0u, "or say that it does not");
     check(parse(result + ",\"input\":1" + rest, info) == GM_BAD_MESSAGE, "it is a boolean");
+    check(parse(result + ",\"input\":true,\"clipboard\":true" + rest, info) == GM_OK && info.clipboard == 1u && info.input == 1u, "a result can support both");
+    check(parse(result + ",\"clipboard\":false" + rest, info) == GM_OK && info.clipboard == 0u, "or not the clipboard");
+    check(parse(result + ",\"clipboard\":1" + rest, info) == GM_BAD_MESSAGE, "that is a boolean too");
+}
+
+void test_clipboard_session() {
+    Session older(true, ",\"input\":true");
+    check(older.action.clipboard_offered == 0u && older.send(kOpenClipboard) == GM_STATE_CONFLICT && older.open(),
+          "a client that did not offer the clipboard cannot open it");
+    Session unsupported(false, ",\"clipboard\":true");
+    check(unsupported.value.clipboard.offered == 1u && unsupported.send(kOpenClipboard) == GM_STATE_CONFLICT, "it takes both sides");
+
+    Session session(true, ",\"input\":true,\"clipboard\":true");
+    check(session.send(kOpenInput) == GM_OK && session.action.stream_id == 1u && session.action.clipboard_stream == 0u, "input opens");
+    check(session.send(kOpenClipboard) == GM_OK && session.action.stream_id == 2u && session.action.clipboard_stream == 1u &&
+              session.action.input_stream == 0u && std::strcmp(session.action.state, "open") == 0, "the clipboard opens beside it");
+    check(session.send(kOpenClipboard) == GM_OK && session.action.stream_id == 2u, "there is never a second one");
+    check(session.on_stream("stream.start", 2u, kBoth) == GM_OK && session.action.clipboard_stream == 1u && session.action.input_stream == 0u &&
+              session.value.clipboard.started == 1u && session.value.input.started == 0u, "it starts alone");
+    check(session.on_stream("stream.start", 1u, kBoth) == GM_OK && session.action.input_stream == 1u && session.action.clipboard_stream == 0u &&
+              session.value.input.started == 1u, "and so does input");
+    check(session.on_stream("stream.start", 2u, ",\"direction\":\"apple_to_win\"") == GM_STATE_CONFLICT &&
+              session.on_stream("stream.rekey", 2u, ",\"key_epoch\":2") == GM_STATE_CONFLICT &&
+              session.on_stream("camera.keyframe", 2u) == GM_STATE_CONFLICT && session.open(), "nothing else fits it");
+    check(session.on_stream("stream.close", 1u) == GM_OK && session.value.clipboard.started == 1u, "closing input leaves it running");
+    check(session.on_stream("stream.stop", 2u) == GM_OK && session.action.clipboard_stream == 1u && session.value.clipboard.started == 0u, "it stops");
+    check(session.on_stream("stream.close", 2u) == GM_OK && session.on_stream("stream.close", 2u) == GM_OK &&
+              session.action.clipboard_stream == 1u && session.open(), "a repeated close is harmless");
+    check(session.on_stream("stream.close", 1u) == GM_OK && session.action.input_stream == 1u, "also of the other one");
+    check(session.on_stream("stream.start", 2u, kBoth) == GM_STATE_CONFLICT, "a closed stream cannot start");
+    check(session.send(kOpenClipboard) == GM_OK && session.action.stream_id == 3u, "it reopens with a new ID");
+    check(session.send("\"session.close\"") == GM_OK && session.value.clipboard.stream_id == 0u, "a session close ends it");
 }
 
 void test_session() {
@@ -308,6 +346,13 @@ void test_permission() {
     record.permissions = GM_TRUST_PERMISSION_CONNECT | GM_TRUST_PERMISSION_PROVIDE_CAMERA;
     check(gm_trust_record_authorizes(&record, GM_TRUST_PERMISSION_CONTROL_INPUT, &authorized) != GM_OK || authorized == 0u,
           "the camera's permission does not allow control");
+    for (const uint32_t granted : {GM_TRUST_PERMISSION_CONTROL_INPUT, GM_TRUST_PERMISSION_SHARE_CLIPBOARD}) {
+        record.permissions = granted;
+        for (const uint32_t asked : {GM_TRUST_PERMISSION_CONTROL_INPUT, GM_TRUST_PERMISSION_SHARE_CLIPBOARD}) {
+            check(gm_trust_record_authorizes(&record, asked, &authorized) == GM_OK && authorized == (asked == granted ? 1u : 0u),
+                  "control and the clipboard are allowed separately");
+        }
+    }
 }
 
 void test_attach() {
@@ -340,6 +385,7 @@ int main() {
     test_attach();
     test_control_messages();
     test_session();
+    test_clipboard_session();
     test_permission();
     if (failures == 0) {
         std::puts("all input message tests passed");

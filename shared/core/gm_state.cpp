@@ -446,31 +446,28 @@ gm_status ingest_camera(gm_control_session *session, gm_control_action *action,
     }
 }
 
-void stop_input(gm_control_session *session) {
-    if (session->input.started != 0u) {
-        session->input.started = 0u;
+// Input and the clipboard follow the same rules, so these serve both.
+void stop_two_way(gm_control_session *session, gm_control_input *stream) {
+    if (stream->started != 0u) {
+        stream->started = 0u;
         ++session->streams_stopped;
     }
 }
 
-void close_input(gm_control_session *session) {
-    gm_control_input &input = session->input;
-    if (input.stream_id == 0u) {
+void close_two_way(gm_control_session *session, gm_control_input *stream) {
+    if (stream->stream_id == 0u) {
         return;
     }
-    input.last_closed_stream_id = input.stream_id;
-    input.stream_id = 0u;
-    input.started = 0u;
+    stream->last_closed_stream_id = stream->stream_id;
+    stream->stream_id = 0u;
+    stream->started = 0u;
     ++session->streams_closed;
 }
 
-bool is_input_request(const gm_control_session &session, const gm_control_message_info &message) {
-    if (message.input_stream != 0u) {
-        return true;
-    }
+bool names_two_way(const gm_control_input &stream, const gm_control_message_info &message) {
     switch (message.kind) {
     case GM_CONTROL_REQUEST_STREAM_CLOSE:
-        if (message.stream_id == session.input.last_closed_stream_id) {
+        if (message.stream_id == stream.last_closed_stream_id) {
             return true;
         }
         break;
@@ -482,51 +479,60 @@ bool is_input_request(const gm_control_session &session, const gm_control_messag
     default:
         return false;
     }
-    return session.input.stream_id != 0u && message.stream_id == session.input.stream_id;
+    return stream.stream_id != 0u && message.stream_id == stream.stream_id;
 }
 
-gm_status commit_input(gm_control_session *session, gm_control_action *action, uint32_t kind,
-                       const gm_control_message_info &message, uint32_t stream_id, const char *state) {
+// The stream that the request concerns, if it is one of the two.
+gm_control_input *find_two_way(gm_control_session *session, const gm_control_message_info &message) {
+    if (message.clipboard_stream != 0u || names_two_way(session->clipboard, message)) {
+        return &session->clipboard;
+    }
+    // A start in both directions for any other stream is refused there.
+    return message.input_stream != 0u || names_two_way(session->input, message) ? &session->input : nullptr;
+}
+
+gm_status commit_two_way(gm_control_session *session, const gm_control_input *stream, gm_control_action *action, uint32_t kind,
+                         const gm_control_message_info &message, uint32_t stream_id, const char *state) {
     (void)commit_camera(session, action, kind, message, gm_video_profile{}, state);
     action->stream_id = stream_id;
     action->direction = GM_MEDIA_DIRECTION_UNKNOWN;
-    action->input_stream = 1u;
+    (stream == &session->input ? action->input_stream : action->clipboard_stream) = 1u;
     return GM_OK;
 }
 
-gm_status ingest_input(gm_control_session *session, gm_control_action *action, const gm_control_message_info &message) {
-    gm_control_input &input = session->input;
+gm_status ingest_two_way(gm_control_session *session, gm_control_input *stream, gm_control_action *action,
+                         const gm_control_message_info &message) {
     if (message.kind == GM_CONTROL_REQUEST_STREAM_OPEN) {
-        if (session->state < GM_CONTROL_SESSION_STATE_BOUND || input.supported == 0u || input.offered == 0u) {
+        if (session->state < GM_CONTROL_SESSION_STATE_BOUND || stream->supported == 0u || stream->offered == 0u) {
             return reject_conflict(session, action, message.id);
         }
-        if (input.stream_id == 0u) {
-            input.stream_id = allocate_stream_id(session);
-            if (input.stream_id == 0u) {
+        if (stream->stream_id == 0u) {
+            stream->stream_id = allocate_stream_id(session);
+            if (stream->stream_id == 0u) {
                 return reject_conflict(session, action, message.id);
             }
         }
-        return commit_input(session, action, GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT, message, input.stream_id, "open");
+        return commit_two_way(session, stream, action, GM_CONTROL_ACTION_SEND_STREAM_OPEN_RESULT, message, stream->stream_id, "open");
     }
     const uint32_t id = message.stream_id;
     if (message.kind == GM_CONTROL_REQUEST_STREAM_CLOSE) { // Also a repeated one.
-        close_input(session);
-        return commit_input(session, action, GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT, message, id, "closed");
+        close_two_way(session, stream);
+        return commit_two_way(session, stream, action, GM_CONTROL_ACTION_SEND_STREAM_CLOSE_RESULT, message, id, "closed");
     }
-    if (input.stream_id == 0u || id != input.stream_id) {
+    if (stream->stream_id == 0u || id != stream->stream_id) {
         return reject_conflict(session, action, message.id);
     }
     if (message.kind == GM_CONTROL_REQUEST_STREAM_START && message.input_stream != 0u) {
-        if (input.started == 0u) {
-            input.started = 1u;
+        if (stream->started == 0u) {
+            stream->started = 1u;
             ++session->streams_started;
         }
         // The host adds a fresh attach token, also when the stream was already started.
-        return commit_input(session, action, GM_CONTROL_ACTION_SEND_STREAM_START_RESULT, message, id, "started");
+        return commit_two_way(session, stream, action, GM_CONTROL_ACTION_SEND_STREAM_START_RESULT, message, id, "started");
     }
     if (message.kind == GM_CONTROL_REQUEST_STREAM_STOP) {
-        stop_input(session);
-        return commit_input(session, action, GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT, message, id, "stopped");
+        stop_two_way(session, stream);
+        return commit_two_way(session, stream, action, GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT, message, id, "stopped");
     }
     return reject_conflict(session, action, message.id);
 }
@@ -554,6 +560,7 @@ gm_status gm_control_session_init(const gm_control_session_config *config, gm_co
         config->playout_target_ms_min > config->playout_target_ms_max || config->playout_target_ms_min < 15u ||
         config->playout_target_ms_max > 120u || config->output_available > 1u ||
         config->microphone_supported > 1u || config->camera_supported > 1u || config->input_supported > 1u ||
+        config->clipboard_supported > 1u ||
         !is_lower_uuid_text(config->server_id) || !is_lower_uuid_text(config->boot_id) ||
         !is_lower_session_id_text(config->session_id)) {
         return GM_BAD_ARGUMENT;
@@ -572,6 +579,7 @@ gm_status gm_control_session_init(const gm_control_session_config *config, gm_co
     session->microphone.supported = config->microphone_supported;
     session->camera.supported = config->camera_supported;
     session->input.supported = config->input_supported;
+    session->clipboard.supported = config->clipboard_supported;
     session->profile.struct_size = sizeof(gm_audio_profile);
     session->profile.abi_version = GM_ABI_VERSION;
     copy_c_string(session->server_id, sizeof(session->server_id), config->server_id);
@@ -610,8 +618,8 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
         return reject_conflict(session, out_action, message.id);
     }
 
-    if (is_input_request(*session, message)) {
-        return ingest_input(session, out_action, message);
+    if (gm_control_input *const stream = find_two_way(session, message)) {
+        return ingest_two_way(session, stream, out_action, message);
     }
     if (is_camera_request(*session, message)) {
         return ingest_camera(session, out_action, message);
@@ -636,6 +644,9 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
         session->input.offered = message.input;
         out_action->input_offered = message.input; // An older client rejects a capability it does not know.
         out_action->input = session->input.supported != 0u && message.input != 0u ? 1u : 0u;
+        session->clipboard.offered = message.clipboard;
+        out_action->clipboard_offered = message.clipboard;
+        out_action->clipboard = session->clipboard.supported != 0u && message.clipboard != 0u ? 1u : 0u;
         return GM_OK;
 
     case GM_CONTROL_REQUEST_TRANSPORT_BIND:
@@ -790,7 +801,8 @@ gm_status gm_control_session_ingest(gm_control_session *session, gm_bytes json_t
     case GM_CONTROL_REQUEST_SESSION_CLOSE:
         close_microphone(session);
         close_camera(session);
-        close_input(session);
+        close_two_way(session, &session->input);
+        close_two_way(session, &session->clipboard);
         if (active_stream_matches(*session, session->stream_id)) {
             session->last_closed_stream_id = session->stream_id;
             session->stream_id = 0u;

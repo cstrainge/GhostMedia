@@ -132,8 +132,9 @@ its configured server identity.
 A trust record is keyed by the exact 32-byte SPKI digest and contains only locally
 assigned label, timestamps, and permissions; it contains no address. Permissions are
 local policy, not claims: `connect`, `view_status`, `receive_system_audio`,
-`provide_microphone`, `provide_camera`, and `control_input`. All but `connect` default denied.
-`control_input` lets the peer move the pointer and type on this computer, and each computer
+`provide_microphone`, `provide_camera`, `control_input`, and `share_clipboard`. All but `connect` default denied.
+`control_input` lets the peer move the pointer and type on this computer, and
+`share_clipboard` lets this computer exchange its clipboard with the peer. Each computer
 holds its own (document 12 section 2).
 Forgetting or revoking `connect` immediately closes sessions, invalidates media keys,
 and removes paths.
