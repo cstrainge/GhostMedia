@@ -78,7 +78,7 @@ public struct ScreenLayout: Equatable, Sendable {
         clamp(point, to: nearestScreen(to: point))
     }
 
-    private func nearestScreen(to point: CGPoint) -> CGRect {
+    func nearestScreen(to point: CGPoint) -> CGRect {
         func distance(_ screen: CGRect) -> CGFloat {
             let nearest = clamp(point, to: screen)
             return hypot(nearest.x - point.x, nearest.y - point.y)

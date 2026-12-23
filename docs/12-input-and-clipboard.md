@@ -295,11 +295,17 @@ even if its network or user-interface thread is blocked.
     hidden the target sends the place where it already is, and looks for no edge.
   - Another process can see within 20 ms that the pointer is hidden, but only through a call
     that macOS has deprecated (`CGCursorIsVisible`).
-  - That call misses winit games, which leave the pointer on and give it an empty picture. In
-    the first real test, the pointer left through the edge while Ork Empire was open. The
-    target now also looks for an empty picture (`NSCursor.currentSystem`), which another
-    process saw within about 20 ms. That takes about 1 ms, so it is done beside the thread
-    that moves the pointer, and once more on it just before control would go home.
+  - That call misses winit games, which leave the pointer on and give it an empty picture, and
+    the picture is not reliable either: a locked pointer can show an arrow. Ork Empire lost the
+    mouse through the edge twice because of this.
+  - What tells is whether the pointer can be moved. A small relative movement
+    (`IOHIDPostEvent`) moves a free pointer by exactly that much, and a locked one not at all.
+    The target nudges the pointer this way on arrival, before control goes home, and up to
+    four times a second in between, and then takes back the movement that apps were told.
+  - An arriving pointer must not be moved while it is held. That pulled it out of the game's
+    window, where nothing showed that it was locked.
+  - With `GhostMediaHeldProbe`, 400 moves to the left never left a locked pointer's window,
+    nor Ork Empire in first person, and every count arrived. A free pointer still went home.
   - Buttons, double clicks, dragging and scrolling arrived as sent.
 - **macOS:** both roles need permission from the user in System Settings. Secure input,
   used for password fields, can hide the Mac's keyboard from the source role.

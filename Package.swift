@@ -86,7 +86,7 @@ let package = Package(
         .target(
             name: "GhostMediaCursor",
             path: "AppleOutputServer/Sources/GhostMediaCursor",
-            linkerSettings: [.linkedFramework("CoreGraphics")]
+            linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("IOKit")]
         ),
         .target(
             name: "GhostMediaInput",
@@ -116,6 +116,11 @@ let package = Package(
             name: "GhostMediaInputGuard",
             dependencies: ["GhostMediaInput", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaInputGuard"
+        ),
+        .executableTarget(
+            name: "GhostMediaHeldProbe",
+            dependencies: ["GhostMediaInput", "GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Sources/GhostMediaHeldProbe"
         ),
         .executableTarget(
             name: "GhostMediaPointerProbe",

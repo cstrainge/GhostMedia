@@ -81,8 +81,8 @@ what to release, without a thread, clock or connection of its own. `MacInputEven
 posts the macOS events, and `MacInputDesk` watches the screens, the lock and this Mac's own
 mouse and keyboard. `MacKey` turns HID usages into macOS keys. `GuardedInput`
 tells `GhostMediaInputGuard`, a separate process that the app starts, what is held, so that it
-can release it if the app crashes. `PointerPicture` notices a game that hides the pointer behind an empty
-picture. `GhostMediaCursor` makes one C call that Swift cannot make.
+can release it if the app crashes. `MacInputDesk` tells that a game has locked the pointer by nudging
+it, and `PointerPicture` notices one hidden behind an empty picture. `GhostMediaCursor` makes one C call that Swift cannot make.
 
 `GhostMediaReceiver` is the live server that the app runs through `LiveOutputServer`.
 `ReceiverServer` serves one pinned client over TLS and answers control requests.

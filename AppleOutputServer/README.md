@@ -83,6 +83,7 @@ so use it only on a network you trust.
 | --- | --- |
 | `GhostMediaAudioProbe --tone 440 --seconds 5` | Plays a tone without a network. `--silence` plays nothing audible |
 | `GhostMediaReceiverTool --listen 51837 --phase3-test` | Plays one PC's stream. `--mute` keeps the timing but plays silence |
+| `GhostMediaHeldProbe` | Checks that a locked pointer never goes home. It needs Accessibility too |
 | `GhostMediaPointerProbe` | Checks what injected mouse events do. It needs Accessibility, so put it in an app bundle in Applications |
 | `GhostMediaAppleHarness` | Checks the protocol code with fixed inputs. `--phase2-vectors` checks the encryption |
 | `GhostMediaAppleHarness --listen 51837 --phase3-test` | Receives eight test packets for [the Windows test](../WinDevice/PHASE3_TEST.md) |

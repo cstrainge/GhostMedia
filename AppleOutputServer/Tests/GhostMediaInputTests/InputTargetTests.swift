@@ -638,3 +638,17 @@ private let a = MacKey.ordinary(0), command = MacKey.modifier(.leftCommand)
     try rig.key(0xE0, true)
     #expect(rig.recorder.keys.last == .key(.modifier(.leftControl), true, false))
 }
+
+@Test func aPointerHeldOnArrivalIsNotMovedAndTurningNeverGoesHome() throws {
+    let rig = Rig()
+    rig.desk.isPointerHeld = true
+    rig.desk.pointerPosition = CGPoint(x: 500, y: 400)
+    #expect(try rig.enter() == [.accept])
+    #expect(rig.recorder.actions.isEmpty)
+    #expect(rig.target.wasPointerHeld)
+    for _ in 0..<500 { #expect(try rig.move(-60).isEmpty) }
+    #expect(rig.target.isControlled)
+    #expect(
+        rig.recorder.actions
+            == Array(repeating: .move(CGPoint(x: 500, y: 400), -60, 0, nil), count: 500))
+}

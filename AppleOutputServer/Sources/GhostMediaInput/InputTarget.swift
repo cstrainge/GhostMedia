@@ -24,7 +24,8 @@ public protocol InputTargetEnvironment: AnyObject {
     /// An app seems to be holding or hiding the pointer, so an edge means nothing.
     /// The answer may be a moment old.
     var isPointerHeld: Bool { get }
-    /// Looks again now, which takes longer. Used only before going home through the edge.
+    /// Looks again now, which takes longer. Used on arrival, and before going home through
+    /// the edge.
     func checkPointerHeld() -> Bool
     var doubleClickInterval: Double { get }
     /// How long a key is held before it repeats, and the time between repeats, in seconds.
@@ -305,14 +306,17 @@ public final class InputTarget {
         guard !environment.isLocked else { return refuse(.locked) }
         guard let layout = environment.layout else { return refuse(.unavailable) }
         roundTrips = InputRoundTrips()
-        wasPointerHeld = false
         environment.controlChanged(isControlled: true)
-        let arrival = layout.arrival(
+        // An app that holds the pointer would lose it if it were moved to the edge.
+        let isHeld = environment.checkPointerHeld()
+        wasPointerHeld = isHeld
+        let held = isHeld ? environment.pointerPosition : nil
+        let arrival = held.map(layout.nearestPoint) ?? layout.arrival(
             through: environment.homeEdge, position: position, inset: tuning.arrivalInset)
         control = Control(
             number: number, position: arrival, began: now, lastReceived: now, lastAlive: now,
             lastMove: now)
-        injector.move(to: arrival, countsX: 0, countsY: 0, held: nil)
+        if held == nil { injector.move(to: arrival, countsX: 0, countsY: 0, held: nil) }
         return [InputMessage(control: number, event: .accept)]
     }
 

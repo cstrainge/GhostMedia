@@ -97,6 +97,7 @@ public final class LiveInput: @unchecked Sendable {
             injector: injector, environment: environment, peerIsClient: true,
             isControlAllowed: { [self] in lock.withLock { permitted } })
         var codec = InputMessageCodec()
+        var slowest = 0.0
         func send(_ messages: [InputMessage]) throws {
             for message in messages {
                 try connection.tls.sendAll(codec.encode(message))
@@ -115,18 +116,22 @@ public final class LiveInput: @unchecked Sendable {
         defer {
             // Release first: telling the client may fail or take time.
             let goodbye = target.end(.ending)
-            if setControlling(false) { Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld) }
+            if setControlling(false) { Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest) }
             try? send(goodbye)
         }
         do {
             while lock.withLock({ run === mine }) {
                 while let bytes = connection.take(count: InputMessageCodec.messageBytes) {
                     let message = try codec.decode(bytes)
-                    try send(target.receive(message, at: Self.now))
+                    let began = Self.now
+                    if case .enter = message.event { slowest = 0 }
+                    let replies = try target.receive(message, at: began)
+                    slowest = max(slowest, Self.now - began)
+                    try send(replies)
                 }
                 try send(target.tick(at: Self.now))
                 if setControlling(target.isControlled), !target.isControlled {
-                    Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld)
+                    Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest)
                 }
                 try connection.receive(waitingUpTo: Self.pollMilliseconds)
             }
@@ -139,12 +144,13 @@ public final class LiveInput: @unchecked Sendable {
         Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
     }
 
-    private static func logEnd(_ trips: InputRoundTrips, wasPointerHeld: Bool) {
+    private static func logEnd(_ trips: InputRoundTrips, wasPointerHeld: Bool, slowest: Double) {
         let average = trips.count == 0 ? 0 : trips.total / Double(trips.count) * 1_000
         log.notice("""
             control ended; there and back \(average, format: .fixed(precision: 1)) ms on average, \
             \(trips.longest * 1_000, format: .fixed(precision: 1)) ms at most, \(trips.count) times; \
-            an app held the pointer: \(wasPointerHeld ? "yes" : "no", privacy: .public)
+            an app held the pointer: \(wasPointerHeld ? "yes" : "no", privacy: .public); \
+            slowest step \(slowest * 1_000, format: .fixed(precision: 1)) ms
             """)
     }
 
