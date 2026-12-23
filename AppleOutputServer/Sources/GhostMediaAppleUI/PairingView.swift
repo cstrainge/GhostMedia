@@ -2,26 +2,64 @@ import AppKit
 import GhostMediaAppleCore
 import SwiftUI
 
-/// Shows this server's ID, and approves or forgets its one paired client.
-struct PairingView: View {
+/// This server's ID and that of its paired client, which can be forgotten here.
+struct IdentityView: View {
     let model: OutputServerModel
 
-    @State private var enteredID = ""
-    @State private var label = "Windows client"
-    @State private var candidate: String?
     @State private var isConfirmingForget = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let pairing = model.pairing {
-                idBlock("This server's ID", pairing.localPeerID, canCopy: true)
-                Divider()
+                idBlock("This server's ID", pairing.localPeerID) {
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(pairing.localPeerID, forType: .string)
+                    }
+                }
                 if let name = pairing.pairedLabel, let peerID = pairing.pairedPeerID {
-                    idBlock("Paired with \(name)", peerID, canCopy: false)
+                    idBlock("Paired with \(name)", peerID) {
+                        Button("Forget…", role: .destructive) { isConfirmingForget = true }
+                    }
+                }
+            }
+        }
+        .confirmationDialog("Forget this client?", isPresented: $isConfirmingForget) {
+            Button("Forget", role: .destructive) { Task { await model.forgetClient() } }
+        } message: {
+            Text("Its audio stops now, and it can't connect again until you pair it again.")
+        }
+    }
+
+    private func idBlock(
+        _ title: String, _ peerID: String, @ViewBuilder action: () -> some View
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                action()
+            }
+            Text(groupedPeerID(peerID)).font(.callout.monospaced()).textSelection(.enabled)
+        }
+    }
+}
+
+/// What the paired client may do, or a form to pair one.
+struct ClientView: View {
+    let model: OutputServerModel
+
+    @State private var enteredID = ""
+    @State private var label = "Windows client"
+    @State private var candidate: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let pairing = model.pairing {
+                if pairing.pairedPeerID != nil {
                     if let microphone = model.snapshot.microphone { microphoneControls(microphone) }
                     if let camera = model.snapshot.camera { cameraControls(camera) }
                     if let control = model.snapshot.control { controlControls(control) }
-                    Button("Forget This Client…", role: .destructive) { isConfirmingForget = true }
                 } else {
                     entry
                 }
@@ -33,11 +71,6 @@ struct PairingView: View {
         .sheet(item: Binding(
             get: { candidate.map(Candidate.init) }, set: { candidate = $0?.id }
         )) { approval($0.id) }
-        .confirmationDialog("Forget this client?", isPresented: $isConfirmingForget) {
-            Button("Forget", role: .destructive) { Task { await model.forgetClient() } }
-        } message: {
-            Text("Its audio stops now, and it can't connect again until you pair it again.")
-        }
     }
 
     private func microphoneControls(_ microphone: MicrophoneStatus) -> some View {
@@ -113,6 +146,7 @@ struct PairingView: View {
             Text("Pair with a client").font(.headline)
             Text("Paste the ID that GhostMedia shows on the client, then enter this server's ID there.")
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             TextField("Client's ID", text: $enteredID, axis: .vertical).font(.body.monospaced())
             TextField("Name", text: $label)
             Button("Review…") { Task { candidate = await model.checkPeerID(enteredID) } }
@@ -140,22 +174,6 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(width: 460)
-    }
-
-    private func idBlock(_ title: String, _ peerID: String, canCopy: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                if canCopy {
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(peerID, forType: .string)
-                    }
-                }
-            }
-            Text(groupedPeerID(peerID)).font(.body.monospaced()).textSelection(.enabled)
-        }
     }
 
     private struct Candidate: Identifiable { let id: String }

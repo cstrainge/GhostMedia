@@ -12,11 +12,11 @@ public struct OutputServerRootView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable()
-                    .frame(width: 64, height: 64)
+                    .frame(width: 48, height: 48)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(configuration.displayName).font(.title.bold())
@@ -34,26 +34,39 @@ public struct OutputServerRootView: View {
                     .foregroundStyle(.orange)
             }
 
-            if let health = model.snapshot.health {
-                Divider()
-                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
-                    row("Packets received", "\(health.receivedPackets)")
-                    row("Lost or late packets", "\(health.concealedPackets)")
-                    row("Output dropouts", "\(health.outputUnderflows)")
-                    row("Buffered audio", "\(Int(health.bufferedMilliseconds.rounded())) ms")
+            Divider()
+            // Side by side, so that the window stays low enough for a small screen.
+            HStack(alignment: .top, spacing: 28) {
+                VStack(alignment: .leading, spacing: 16) {
+                    if model.pairing != nil {
+                        IdentityView(model: model)
+                        Divider()
+                    }
+                    if let health = model.snapshot.health {
+                        healthGrid(health)
+                        Divider()
+                    }
+                    LoginItemView()
+                }
+                .frame(width: 330, alignment: .leading)
+                if model.pairing != nil || model.pairingError != nil {
+                    ClientView(model: model).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if model.pairing != nil || model.pairingError != nil {
-                Divider()
-                PairingView(model: model)
-            }
-            Divider()
-            LoginItemView()
         }
-        .padding(28)
+        .padding(24)
         // The window follows this height as sections come and go.
-        .frame(width: 580, alignment: .topLeading)
+        .frame(width: 820, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func healthGrid(_ health: OutputServerHealth) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+            row("Packets received", "\(health.receivedPackets)")
+            row("Lost or late packets", "\(health.concealedPackets)")
+            row("Output dropouts", "\(health.outputUnderflows)")
+            row("Buffered audio", "\(Int(health.bufferedMilliseconds.rounded())) ms")
+        }
     }
 
     private func row(_ label: String, _ value: String) -> some View {
