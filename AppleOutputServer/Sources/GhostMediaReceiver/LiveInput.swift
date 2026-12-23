@@ -88,6 +88,9 @@ public final class LiveInput: @unchecked Sendable {
     /// Nil until the client has been here once.
     public var desk: Desk? { lock.withLock { link.desk } }
 
+    /// The client's own list has arrived over the present connection.
+    public var isClientHere: Bool { lock.withLock { isLinked && link.isInStep } }
+
     /// The user let go of the client there, in the coordinates of `Desk.layout`.
     public func moveClient(x: Int32, y: Int32) {
         changeDesk { $0.drop(x: x, y: y) }
