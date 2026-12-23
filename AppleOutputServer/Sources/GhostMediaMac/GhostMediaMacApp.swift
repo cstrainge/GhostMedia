@@ -1,6 +1,7 @@
 import AppKit
 import GhostMediaAppleCore
 import GhostMediaAppleUI
+import GhostMediaClipboard
 import GhostMediaInput
 import GhostMediaReceiver
 import GhostMediaVideo
@@ -135,10 +136,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         helper: Bundle.main.url(forAuxiliaryExecutable: "GhostMediaInputGuard")),
                     environment: MacInputDesk(),
                     requestAccess: MacInputDesk.requestAccess)
-                let pairing = LocalPairing(microphone: microphone, camera: camera, input: input)
+                let pasteboard = MacPasteboard()
+                let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }
+                let pairing = LocalPairing(
+                    microphone: microphone, camera: camera, input: input, clipboard: clipboard)
                 let model = OutputServerModel(
                     service: try LiveOutputServer(
-                        microphone: microphone, camera: camera, input: input
+                        microphone: microphone, camera: camera, input: input,
+                        clipboard: clipboard
                     ) {
                         try pairing.receiverConfiguration()
                     },

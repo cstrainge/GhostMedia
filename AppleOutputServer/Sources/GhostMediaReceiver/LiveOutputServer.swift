@@ -15,6 +15,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private let microphone: LiveMicrophone?
     private let camera: LiveCamera?
     private let input: LiveInput?
+    private let clipboard: LiveClipboard?
     @MainActor private lazy var advertisement = OutputServerAdvertisement()
     private let lock = NSLock()
 
@@ -31,11 +32,13 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         microphone: LiveMicrophone? = nil,
         camera: LiveCamera? = nil,
         input: LiveInput? = nil,
+        clipboard: LiveClipboard? = nil,
         configuration: @escaping @Sendable () throws -> ReceiverConfiguration?
     ) throws {
         self.microphone = microphone
         self.camera = camera
         self.input = input
+        self.clipboard = clipboard
         self.configuration = configuration
         output = try AppleAudioOutput()
         sink = PausableSink(output)
@@ -54,6 +57,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         }
         camera?.observe { [weak self] in self?.publish() }
         input?.observe { [weak self] in self?.publish() }
+        clipboard?.observe { [weak self] in self?.publish() }
         microphone?.observeDeviceChange { [weak self, output] isChanging in
             output.setQuiet(isChanging)
             logTotals(isChanging ? "device changing" : "device settled")
@@ -105,7 +109,8 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
             do {
                 return try ReceiverServer(
                     configuration: configuration, sink: sink, microphone: microphone,
-                    camera: camera, input: input, onEvent: { [weak self] in self?.handle($0, generation: generation) }
+                    camera: camera, input: input, clipboard: clipboard,
+                    onEvent: { [weak self] in self?.handle($0, generation: generation) }
                 )
             } catch {
                 guard ContinuousClock.now < deadline else { throw error }
@@ -271,7 +276,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         }
         return OutputServerSnapshot(
             state: state, isPaused: sink.isPaused, health: health, microphone: microphone?.status,
-            camera: camera?.status, control: input?.status
+            camera: camera?.status, control: input?.status, clipboard: clipboard?.status
         )
     }
 }

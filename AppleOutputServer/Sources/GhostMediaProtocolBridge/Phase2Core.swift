@@ -27,6 +27,10 @@ public struct TrustPermissions: OptionSet, Equatable, Sendable {
     public static let controlInput = TrustPermissions(
         rawValue: UInt32(GM_TRUST_PERMISSION_CONTROL_INPUT.rawValue)
     )
+    /// This computer may exchange its clipboard with the client.
+    public static let shareClipboard = TrustPermissions(
+        rawValue: UInt32(GM_TRUST_PERMISSION_SHARE_CLIPBOARD.rawValue)
+    )
 }
 
 public struct TrustRecord: Equatable, Sendable {
@@ -166,6 +170,7 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
     public let microphoneSupported: Bool
     public let cameraSupported: Bool
     public let inputSupported: Bool
+    public let clipboardSupported: Bool
 
     public init(
         serverID: String,
@@ -177,7 +182,8 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         outputAvailable: Bool = true,
         microphoneSupported: Bool = false,
         cameraSupported: Bool = false,
-        inputSupported: Bool = false
+        inputSupported: Bool = false,
+        clipboardSupported: Bool = false
     ) {
         self.serverID = serverID
         self.bootID = bootID
@@ -189,6 +195,7 @@ public struct ControlSessionConfiguration: Equatable, Sendable {
         self.microphoneSupported = microphoneSupported
         self.cameraSupported = cameraSupported
         self.inputSupported = inputSupported
+        self.clipboardSupported = clipboardSupported
     }
 }
 
@@ -245,6 +252,9 @@ public struct ControlSessionAction: Equatable, Sendable {
     public let inputCapability: Bool?
     /// Whether this concerns the input stream. Check it before the other streams.
     public let isInput: Bool
+    /// These two are the same for the clipboard.
+    public let clipboardCapability: Bool?
+    public let isClipboard: Bool
     /// The camera stream's fixed size, or nil if this does not concern the camera.
     public let cameraSize: CameraSize?
 
@@ -268,6 +278,8 @@ public struct ControlSessionAction: Equatable, Sendable {
         cameraCapability = action.camera != 0
         inputCapability = action.input_offered != 0 ? action.input != 0 : nil
         isInput = action.input_stream != 0
+        clipboardCapability = action.clipboard_offered != 0 ? action.clipboard != 0 : nil
+        isClipboard = action.clipboard_stream != 0
         cameraSize = isCamera ? CameraSize(
             width: Int(video.width), height: Int(video.height),
             framesPerSecond: Int(video.frames_per_second)
@@ -308,6 +320,7 @@ public struct ControlSession {
         rawConfiguration.microphone_supported = configuration.microphoneSupported ? 1 : 0
         rawConfiguration.camera_supported = configuration.cameraSupported ? 1 : 0
         rawConfiguration.input_supported = configuration.inputSupported ? 1 : 0
+        rawConfiguration.clipboard_supported = configuration.clipboardSupported ? 1 : 0
         Self.copyCString(configuration.serverID, into: &rawConfiguration.server_id)
         Self.copyCString(configuration.bootID, into: &rawConfiguration.boot_id)
         Self.copyCString(configuration.sessionID, into: &rawConfiguration.session_id)

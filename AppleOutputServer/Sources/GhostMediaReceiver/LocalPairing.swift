@@ -11,6 +11,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     private let microphone: LiveMicrophone?
     private let camera: LiveCamera?
     private let input: LiveInput?
+    private let clipboard: LiveClipboard?
     private let lock = NSLock()
     /// Where the monitors stand is no secret, so it is not in the Keychain.
     private let defaults: UserDefaults
@@ -18,12 +19,14 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
 
     public init(
         store: any SecureValueStore = KeychainSecureStore(), microphone: LiveMicrophone? = nil,
-        camera: LiveCamera? = nil, input: LiveInput? = nil, defaults: UserDefaults = .standard
+        camera: LiveCamera? = nil, input: LiveInput? = nil,
+        clipboard: LiveClipboard? = nil, defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
         self.microphone = microphone
         self.camera = camera
         self.input = input
+        self.clipboard = clipboard
         identities = AppleIdentityManager(store: store)
         clients = PairedClientStore(store: store)
     }
@@ -35,6 +38,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         microphone?.setPermitted(try clients.isAllowed(.provideMicrophone))
         camera?.setPermitted(try clients.isAllowed(.provideCamera))
         input?.setPermitted(try clients.isAllowed(.controlInput))
+        clipboard?.setPermitted(try clients.isAllowed(.shareClipboard))
         guard let client = try clients.current() else { return nil }
         restoreDesk(of: client)
         return try ReceiverConfiguration(
@@ -59,6 +63,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         microphone?.setPermitted(false)  // Pairing never grants any of these.
         camera?.setPermitted(false)
         input?.setPermitted(false)
+        clipboard?.setPermitted(false)
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
             spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows client" : name
@@ -69,6 +74,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         microphone?.setPermitted(false)
         camera?.setPermitted(false)
         input?.setPermitted(false)
+        clipboard?.setPermitted(false)
         if let client = try clients.current() { defaults.removeObject(forKey: Self.deskKey(client)) }
         try clients.forget()
     }
@@ -126,6 +132,14 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         guard input?.requestAccess() ?? true else { throw PairingInputError.controlBlocked }
         try clients.setAllowed(.controlInput, true)
         input?.setPermitted(true)
+    }
+
+    public func setClipboardAllowed(_ isAllowed: Bool) async throws {
+        if !isAllowed { clipboard?.setPermitted(false) }
+        try clients.setAllowed(.shareClipboard, isAllowed)
+        guard isAllowed else { return }
+        clipboard?.setPermitted(true)
+        clipboard?.requestReading()
     }
 
     private func digest(from text: String) throws -> Data {
