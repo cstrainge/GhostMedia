@@ -90,21 +90,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Self.ignoreInjectedInput()
         // The service belongs to the app, not to a window that can be closed.
         Task { await model.run() }
         if Self.wasOpenedAtLogin { NSApplication.shared.windows.filter(\.canBecomeMain).forEach { $0.close() } }
-    }
-
-    /// The window holds the permissions, so a client in control must not reach it.
-    private static func ignoreInjectedInput() {
-        NSEvent.addLocalMonitorForEvents(matching: [
-            .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
-            .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
-            .keyDown, .keyUp, .flagsChanged,
-        ]) { event in
-            event.cgEvent.map(MacInputEvents.isInjected) ?? false ? nil : event
-        }
     }
 
     /// True only while the launch event is being handled.
