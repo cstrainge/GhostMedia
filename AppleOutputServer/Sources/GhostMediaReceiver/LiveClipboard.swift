@@ -135,8 +135,11 @@ public final class LiveClipboard: @unchecked Sendable {
         var lookedAt = -Double.infinity
         header = nil
         lock.withLock { (notes, isServing) = ([], true) }
+        // Kinds and sizes only, never contents.
+        Self.log.notice("clipboard connected")
         DispatchQueue.main.async { self.beginLooking() }
         defer {
+            Self.log.notice("clipboard disconnected")
             lock.withLock { isServing = false }
             failPastes()
             DispatchQueue.main.async { self.removePromises() }
@@ -148,6 +151,7 @@ public final class LiveClipboard: @unchecked Sendable {
             switch event {
             case .offered(let offer):
                 small = nil
+                Self.log.notice("the client copied: \(Self.names(offer?.formats ?? []), privacy: .public)")
                 guard let offer else {
                     DispatchQueue.main.async { self.removePromises() }
                     return
@@ -163,6 +167,11 @@ public final class LiveClipboard: @unchecked Sendable {
             case .fetched(let offer, let format, let result):
                 if small == offer, format == .text {
                     small = nil
+                    switch result {
+                    case .success(let data): Self.log.notice("received \(data.count) bytes of text")
+                    case .failure(let error):
+                        Self.log.notice("text not sent at once: \(String(describing: error), privacy: .public)")
+                    }
                     put(offer, text: try? result.get())
                 } else {
                     finishPaste(offer, format, result)
@@ -194,12 +203,15 @@ public final class LiveClipboard: @unchecked Sendable {
                     switch note {
                     case .copied(let formats):
                         small = nil  // This Mac's copy is newer.
+                        Self.log.notice("copied here: \(Self.names(formats), privacy: .public)")
                         try send(link.copied(formats))
                     case .contents(let change, let format, let onlyIfSmall, let data):
                         switch ClipboardContents.convert(data, format, onlyIfSmall: onlyIfSmall) {
                         case .success(let ready):
+                            Self.log.notice("sending \(ready.count) bytes")
                             sending = Sending(change: change, format: format, data: ready)
                         case .failure(let refusal):
+                            Self.log.notice("not sent: \(String(describing: refusal.reason), privacy: .public)")
                             try send(.refuse(change: change, format, refusal.reason))
                         }
                     }
@@ -293,6 +305,11 @@ public final class LiveClipboard: @unchecked Sendable {
             return pastes
         }
         failed.forEach { $0.isDone.signal() }
+    }
+
+    private static func names(_ formats: Set<ClipboardFormat>) -> String {
+        formats.isEmpty
+            ? "nothing to share" : formats.map { "\($0)" }.sorted().joined(separator: " and ")
     }
 
     private static func explain(_ error: ClipboardFetchError) -> String {
