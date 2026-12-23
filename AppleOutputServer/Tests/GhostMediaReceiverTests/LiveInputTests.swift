@@ -31,7 +31,7 @@ private final class Recorder: InputInjector, InputTargetEnvironment, @unchecked 
 
     let isLocked = false
     let layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
-    let homeEdge = InputEdge.left
+    let exits = [ScreenExit(monitor: 1, edge: .left)]
     let isPointerHeld = false
     func checkPointerHeld() -> Bool { false }
     let doubleClickInterval = 0.5

@@ -1,15 +1,44 @@
 import CoreGraphics
 import GhostMediaProtocolBridge
 
+/// A part of a monitor's edge that leads to another computer.
+public struct ScreenExit: Equatable, Sendable {
+    public let monitor: UInt32
+    public let edge: InputEdge
+    /// From the top or left end, with both ends included.
+    public let range: ClosedRange<UInt16>
+
+    public init(monitor: UInt32, edge: InputEdge, range: ClosedRange<UInt16> = 0...UInt16.max) {
+        (self.monitor, self.edge, self.range) = (monitor, edge, range)
+    }
+
+    /// How far a movement goes out through this edge.
+    func outward(_ movement: CGVector) -> Double {
+        switch edge {
+        case .left: -movement.dx
+        case .right: movement.dx
+        case .top: -movement.dy
+        case .bottom: movement.dy
+        }
+    }
+}
+
 /// This computer's screens, in global points with y downward.
 public struct ScreenLayout: Equatable, Sendable {
     public let screens: [CGRect]
+    /// The monitor ID of each screen.
+    let ids: [UInt32]
 
     /// List the main screen first. Returns nil without a usable screen.
-    public init?(screens: [CGRect]) {
-        let usable = screens.filter { $0.width >= 1 && $0.height >= 1 }
+    public init?(monitors: [(id: UInt32, frame: CGRect)]) {
+        let usable = monitors.filter { $0.frame.width >= 1 && $0.frame.height >= 1 }
         guard !usable.isEmpty else { return nil }
-        self.screens = usable
+        (screens, ids) = (usable.map(\.frame), usable.map(\.id))
+    }
+
+    /// Numbers the monitors from 1.
+    public init?(screens: [CGRect]) {
+        self.init(monitors: screens.enumerated().map { (UInt32($0.offset + 1), $0.element) })
     }
 
     /// The screen that reaches furthest toward an edge, so nothing lies beyond it. The
@@ -27,10 +56,18 @@ public struct ScreenLayout: Equatable, Sendable {
         }
     }
 
-    /// Where the pointer arrives: well inside the edge, so that a small movement back
-    /// cannot send it home.
-    func arrival(through edge: InputEdge, position: UInt16, inset: CGFloat) -> CGPoint {
+    /// The whole of the edge that reaches furthest, as an exit.
+    public func wholeEdge(_ edge: InputEdge) -> ScreenExit {
         let screen = outermost(edge)
+        return ScreenExit(monitor: ids[screens.firstIndex(of: screen)!], edge: edge)
+    }
+
+    /// Where the pointer arrives: well inside the edge, so that a small movement back
+    /// cannot send it home. A monitor that is gone is replaced by the main one.
+    func arrival(
+        on monitor: UInt32, through edge: InputEdge, position: UInt16, inset: CGFloat
+    ) -> CGPoint {
+        let screen = screen(monitor) ?? screens[0]
         let along = CGFloat(position) / CGFloat(UInt16.max)
         let x = screen.minX + along * (screen.width - 1)
         let y = screen.minY + along * (screen.height - 1)
@@ -44,11 +81,10 @@ public struct ScreenLayout: Equatable, Sendable {
         }
     }
 
-    /// How far a point is from an edge, or nil on a screen that does not form that edge.
-    func distance(from point: CGPoint, to edge: InputEdge) -> CGFloat? {
-        let screen = outermost(edge)
-        guard screen.contains(point) else { return nil }
-        return switch edge {
+    /// How far a point is from the edge of an exit, or nil on another monitor.
+    func distance(from point: CGPoint, to exit: ScreenExit) -> CGFloat? {
+        guard let screen = screen(exit.monitor), screen.contains(point) else { return nil }
+        return switch exit.edge {
         case .left: point.x - screen.minX
         case .right: screen.maxX - 1 - point.x
         case .top: point.y - screen.minY
@@ -56,14 +92,25 @@ public struct ScreenLayout: Equatable, Sendable {
         }
     }
 
-    func position(of point: CGPoint, along edge: InputEdge) -> UInt16 {
-        let screen = outermost(edge)
+    /// Whether a point is at the very edge, within the part that is an exit.
+    func isAt(_ exit: ScreenExit, _ point: CGPoint) -> Bool {
+        guard let distance = distance(from: point, to: exit), distance < 1 else { return false }
+        return exit.range.contains(position(of: point, along: exit))
+    }
+
+    /// The position along the whole edge, not only along the exit.
+    func position(of point: CGPoint, along exit: ScreenExit) -> UInt16 {
+        let screen = screen(exit.monitor) ?? screens[0]
         let fraction =
-            switch edge {
+            switch exit.edge {
             case .left, .right: (point.y - screen.minY) / max(screen.height - 1, 1)
             case .top, .bottom: (point.x - screen.minX) / max(screen.width - 1, 1)
             }
         return UInt16((min(max(fraction, 0), 1) * CGFloat(UInt16.max)).rounded())
+    }
+
+    private func screen(_ monitor: UInt32) -> CGRect? {
+        ids.firstIndex(of: monitor).map { screens[$0] }
     }
 
     /// Moves a point, stopping at the outside of the screens as a real mouse does.

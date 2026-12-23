@@ -40,6 +40,8 @@ private final class Desk: InputTargetEnvironment {
     var isLocked = false
     var layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
     var homeEdge = InputEdge.left
+    var givenExits: [ScreenExit]?
+    var exits: [ScreenExit] { givenExits ?? layout.map { [$0.wholeEdge(homeEdge)] } ?? [] }
     var isPointerHeld = false
     var isPointerHidden = false
     /// What a new look would find, when the last answer is out of date.
@@ -445,7 +447,7 @@ func releasesEverythingWhenControlEnds(cause: String) throws {
             CGRect(x: 0, y: 0, width: 1000, height: 800),
             CGRect(x: -500, y: 200, width: 500, height: 400),
         ]))
-    let arrival = layout.arrival(through: .left, position: 0, inset: 80)
+    let arrival = layout.arrival(on: 2, through: .left, position: 0, inset: 80)
     #expect(arrival == CGPoint(x: -420, y: 200))
     // From the first screen the second is open, except where there is no screen beside it.
     #expect(
@@ -454,7 +456,7 @@ func releasesEverythingWhenControlEnds(cause: String) throws {
     #expect(
         layout.moving(CGPoint(x: 5, y: 100), by: CGVector(dx: -10, dy: 0))
             == CGPoint(x: 0, y: 100))
-    #expect(layout.distance(from: CGPoint(x: 0, y: 100), to: .left) == nil)
+    #expect(layout.distance(from: CGPoint(x: 0, y: 100), to: layout.wholeEdge(.left)) == nil)
     #expect(ScreenLayout(screens: [.zero]) == nil)
 }
 
@@ -463,9 +465,9 @@ func everyEdgeMapsWholeAndBack(edge: InputEdge) throws {
     let layout = try #require(
         ScreenLayout(screens: [CGRect(x: 10, y: 20, width: 1512, height: 982)]))
     for position: UInt16 in [0, 1, 20000, 65535] {
-        let point = layout.arrival(through: edge, position: position, inset: 80)
-        #expect(layout.position(of: point, along: edge) == position)
-        #expect(try #require(layout.distance(from: point, to: edge)) == 80)
+        let point = layout.arrival(on: 1, through: edge, position: position, inset: 80)
+        #expect(layout.position(of: point, along: layout.wholeEdge(edge)) == position)
+        #expect(try #require(layout.distance(from: point, to: layout.wholeEdge(edge))) == 80)
     }
 }
 
@@ -664,5 +666,45 @@ private let a = MacKey.ordinary(0), command = MacKey.modifier(.leftCommand)
     rig.desk.isPointerHidden = true
     rig.desk.pointerPosition = CGPoint(x: 500, y: 400)
     for _ in 0..<500 { #expect(try rig.move(-60).isEmpty) }
+    #expect(rig.target.isControlled)
+}
+
+/// Pushes one way until control ends, and returns what ended it.
+private func push(_ rig: Rig, _ x: Int32, _ y: Int32 = 0, times: Int = 200) throws -> [InputEvent] {
+    for _ in 0..<times {
+        let replies = try rig.move(x, y)
+        if !rig.target.isControlled { return replies }
+    }
+    return []
+}
+
+@Test func onlyThePartOfAnEdgeThatIsAnExitLeadsHome() throws {
+    let rig = Rig()
+    // Only the lower half of the left edge.
+    rig.desk.givenExits = [ScreenExit(monitor: 1, edge: .left, range: 32768...65535)]
+    try rig.enter(position: 6554)
+    #expect(try push(rig, -20).isEmpty)
+    #expect(rig.recorder.position.x < 1)
+    // Down along the edge, and out.
+    for _ in 0..<60 { _ = try rig.move(0, 20) }
+    #expect(rig.recorder.position.y > 400)
+    #expect(try !push(rig, -20).isEmpty)
+}
+
+@Test func anyOfSeveralExitsLeadsAway() throws {
+    let rig = Rig()
+    rig.desk.givenExits = [
+        ScreenExit(monitor: 1, edge: .left), ScreenExit(monitor: 1, edge: .bottom),
+    ]
+    try rig.enter()
+    #expect(try !push(rig, 0, 20).isEmpty)
+    #expect(rig.recorder.position.y >= 798)
+}
+
+@Test func anExitOnAMonitorThatIsGoneIsIgnored() throws {
+    let rig = Rig()
+    rig.desk.givenExits = [ScreenExit(monitor: 9, edge: .left)]
+    try rig.enter()
+    #expect(try push(rig, -20).isEmpty)
     #expect(rig.target.isControlled)
 }

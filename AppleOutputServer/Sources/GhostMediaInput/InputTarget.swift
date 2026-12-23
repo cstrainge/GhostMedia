@@ -19,8 +19,10 @@ public protocol InputTargetEnvironment: AnyObject {
     var isLocked: Bool { get }
     /// Nil while input cannot be injected, for example without Accessibility.
     var layout: ScreenLayout? { get }
-    /// The edge of this computer that leads to the peer.
-    var homeEdge: InputEdge { get }
+    /// The parts of this computer's edges that lead away from it.
+    var exits: [ScreenExit] { get }
+    /// Where the pointer arrives. The peer does not say yet, so it is one edge for all.
+    var entrance: ScreenExit? { get }
     /// An app has locked the pointer in place, so an edge means nothing.
     /// The answer may be a moment old.
     var isPointerHeld: Bool { get }
@@ -41,6 +43,7 @@ public protocol InputTargetEnvironment: AnyObject {
 }
 
 extension InputTargetEnvironment {
+    public var entrance: ScreenExit? { exits.first }
     public var pointerPosition: CGPoint? { nil }
     public var isPointerHidden: Bool { false }
     public var keyRepeat: (delay: Double, interval: Double) { (0.5, 0.05) }
@@ -124,6 +127,7 @@ public final class InputTarget {
         var keys: [HeldKey] = []
         var repeating: Repeat?
         var push = Push()
+        var pushedExit: ScreenExit?
         var localMovement = Push()
         var lastClick: Click?
     }
@@ -303,7 +307,9 @@ public final class InputTarget {
         }
         guard isControlAllowed() else { return refuse(.permission) }
         guard !environment.isLocked else { return refuse(.locked) }
-        guard let layout = environment.layout else { return refuse(.unavailable) }
+        guard let layout = environment.layout, let entrance = environment.entrance else {
+            return refuse(.unavailable)
+        }
         roundTrips = InputRoundTrips()
         environment.controlChanged(isControlled: true)
         // An app that holds the pointer would lose it if it were moved to the edge.
@@ -311,7 +317,8 @@ public final class InputTarget {
         wasPointerHeld = isHeld
         let held = isHeld ? environment.pointerPosition : nil
         let arrival = held.map(layout.nearestPoint) ?? layout.arrival(
-            through: environment.homeEdge, position: position, inset: tuning.arrivalInset)
+            on: entrance.monitor, through: entrance.edge, position: position,
+            inset: tuning.arrivalInset)
         control = Control(
             number: number, position: arrival, began: now, lastReceived: now, lastAlive: now,
             lastMove: now)
@@ -330,8 +337,8 @@ public final class InputTarget {
         let countsY = totals.y &- current.totals.y
         guard countsX != 0 || countsY != 0 else { return [] }
         let counts = CGVector(dx: Double(countsX), dy: Double(countsY))
-        let edge = environment.homeEdge
-        let wasAtEdge = layout.distance(from: current.position, to: edge).map { $0 < 1 } ?? false
+        let exits = environment.exits
+        let before = current.position
         current.totals = totals
         if !isHeld {
             current.position = layout.moving(
@@ -342,30 +349,30 @@ public final class InputTarget {
         injector.move(
             to: current.position, countsX: countsX, countsY: countsY, held: current.held.first)
 
-        let distance = layout.distance(from: current.position, to: edge)
+        let position = current.position
         if now - current.began >= tuning.clearDelay
-            || distance.map({ $0 >= tuning.clearDistance }) ?? true
+            || exits.allSatisfy({
+                layout.distance(from: position, to: $0).map { $0 >= tuning.clearDistance } ?? true
+            })
         {
             current.mayGoHome = true
         }
-        let outward: Double =
-            switch edge {
-            case .left: -counts.dx
-            case .right: counts.dx
-            case .top: -counts.dy
-            case .bottom: counts.dy
-            }
         // Only movement made while already at the edge is a push. The movement that got the
         // pointer there does not count, so a fast flick stops at the edge.
+        // In a corner of two exits, the way the mouse mostly moves decides.
         var pushed = 0.0
-        if mayGoHome, current.mayGoHome, !isHeld, current.held.isEmpty, wasAtEdge, outward > 0,
-            distance.map({ $0 < 1 }) ?? false
-        {
-            pushed = current.push.add(outward, at: now, window: tuning.pushWindow)
-        } else {
-            current.push.reset()
+        var exit: ScreenExit?
+        if mayGoHome, current.mayGoHome, !isHeld, current.held.isEmpty {
+            exit = exits.filter {
+                $0.outward(counts) > 0 && layout.isAt($0, before) && layout.isAt($0, position)
+            }.max { $0.outward(counts) < $1.outward(counts) }
         }
-        guard pushed >= tuning.pushCounts else {
+        if exit != current.pushedExit { current.push.reset() }
+        current.pushedExit = exit
+        if let exit {
+            pushed = current.push.add(exit.outward(counts), at: now, window: tuning.pushWindow)
+        }
+        guard let exit, pushed >= tuning.pushCounts else {
             control = current
             return []
         }
@@ -377,7 +384,7 @@ public final class InputTarget {
             return []
         }
         control = current
-        return end(.edge(position: layout.position(of: current.position, along: edge)))
+        return end(.edge(position: layout.position(of: current.position, along: exit)))
     }
 
     /// An app that holds the pointer keeps it in place, but macOS would still move it to any

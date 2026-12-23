@@ -8,8 +8,8 @@ import os
 /// What the target needs to know about this Mac. Answers that are slow to get are kept for a
 /// moment. Safe to call from any thread.
 public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
-    /// Which edge leads to the client. Version 1 has the Mac on the client's right.
-    public let homeEdge = InputEdge.left
+    /// Until the client says what leads where, the Mac is on its right.
+    public var exits: [ScreenExit] { layout.map { [$0.wholeEdge(.left)] } ?? [] }
 
     private struct Cached<Value> {
         let lifetime: Double
@@ -194,13 +194,7 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
 
     private static func readLayout() -> ScreenLayout? {
         guard AXIsProcessTrusted() else { return nil }
-        var displays = [CGDirectDisplayID](repeating: 0, count: 16)
-        var count: UInt32 = 0
-        guard CGGetActiveDisplayList(16, &displays, &count) == .success else { return nil }
-        let main = CGMainDisplayID()
-        let active = displays.prefix(Int(count))
-        return ScreenLayout(
-            screens: ([main] + active.filter { $0 != main }).map { CGDisplayBounds($0) })
+        return ScreenLayout(monitors: MacMonitor.current().map { ($0.id, $0.frame) })
     }
 
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
