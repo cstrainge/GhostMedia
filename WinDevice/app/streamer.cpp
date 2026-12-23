@@ -94,8 +94,8 @@ void LogFile::write(const std::string &message) {
     file_ << time << message << std::endl;
 }
 
-Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, LogFile &log)
-    : host_(std::move(host)), port_(port), save_address_(std::move(save_address)), log_(log),
+Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, DeskKeeper &desk, LogFile &log)
+    : host_(std::move(host)), port_(port), save_address_(std::move(save_address)), desk_(desk), log_(log),
       share_mouse_(share_mouse), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
@@ -153,6 +153,7 @@ void Streamer::stream_while_paired() {
     const std::optional<PairedServer> server = store.server();
     if (!server || !store.may_connect(server->digest)) {
         set_state(State::not_paired);
+        desk_.close();
         pause(seconds(1));
         return;
     }
@@ -160,6 +161,8 @@ void Streamer::stream_while_paired() {
         const std::lock_guard lock(mutex_);
         status_ = {State::connecting, server->label, false, false, false};
     }
+
+    desk_.open(encode_peer_id(server->digest), server->label);
 
     const RuntimeIdentity client = store.load_or_create_identity();
     const auto log = [this](const std::string &message) { log_.write(message); };
@@ -175,7 +178,7 @@ void Streamer::stream_while_paired() {
     LoopbackSource source(log);
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     config.microphone = &microphone;
-    MouseSharing mouse(share_mouse_, log);
+    MouseSharing mouse(share_mouse_, desk_, log);
     config.input = &mouse;
     // The sound works without the camera, for example before it is installed.
     std::unique_ptr<CameraFeeder> camera;

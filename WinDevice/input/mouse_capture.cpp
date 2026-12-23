@@ -104,7 +104,7 @@ const char *describe(InputSource::End reason) {
 
 struct MouseCapture::Impl {
     struct Connected { bool value; };
-    using Work = std::variant<Connected, gm_input_message, gm_desk_message, InputSource::End>;
+    using Work = std::variant<Connected, gm_input_message, gm_desk_message, gm_desk_place, InputSource::End>;
 
     Impl(MouseCapture &capture, Config settings) : owner(capture), config(std::move(settings)) {
         std::promise<void> ready;
@@ -287,6 +287,12 @@ struct MouseCapture::Impl {
         }
     }
 
+    void show_desk() const {
+        if (config.desk_changed) {
+            config.desk_changed(desk.other(), desk.place());
+        }
+    }
+
     void say(const std::string &text) const {
         if (config.log) {
             config.log(text);
@@ -408,7 +414,11 @@ struct MouseCapture::Impl {
                 } else if (const auto *change = std::get_if<gm_desk_message>(&item)) {
                     if (is_connected) {
                         desk.received(*change);
+                        show_desk();
                     }
+                } else if (const auto *place = std::get_if<gm_desk_place>(&item)) {
+                    desk.arrange(*place);
+                    show_desk();
                 } else {
                     source.release(std::get<InputSource::End>(item), now());
                 }
@@ -476,11 +486,7 @@ struct MouseCapture::Impl {
                       config.send(message);
                   }
               },
-              [this](const gm_desk_place &place) {
-                  if (config.placed) {
-                      config.placed(place);
-                  }
-              }};
+              [](const gm_desk_place &) {}};
     InputSource source{config.is_client,
                        [this](const gm_input_message &message) {
                            if (is_connected) {
@@ -507,6 +513,7 @@ void MouseCapture::connected(bool connected) { impl_->post(Impl::Connected{conne
 void MouseCapture::received(const std::variant<gm_input_message, gm_desk_message> &item) {
     std::visit([this](const auto &message) { impl_->post(message); }, item);
 }
+void MouseCapture::arrange(const gm_desk_place &place) { impl_->post(place); }
 void MouseCapture::release(InputSource::End reason) { impl_->post(reason); }
 
 }

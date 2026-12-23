@@ -23,7 +23,9 @@ public:
     struct Config {
         bool is_client = true;
         std::optional<gm_desk_place> place; // How the computers stand, if a user has arranged them.
-        std::function<void(const gm_desk_place &)> placed; // It changed. Called on the capture thread.
+        // The other computer's monitors, or none yet, and the place in use. Called on the capture
+        // thread whenever they may have changed.
+        std::function<void(const std::vector<gm_monitor> &, const std::optional<gm_desk_place> &)> desk_changed;
         InputSourceTuning tuning{};
         // Called on the capture thread, so it must only queue the message.
         std::function<void(const std::variant<gm_input_message, gm_desk_message> &)> send;
@@ -43,6 +45,7 @@ public:
     // From any thread. Without a connection the mouse stays here.
     void connected(bool connected);
     void received(const std::variant<gm_input_message, gm_desk_message> &item);
+    void arrange(const gm_desk_place &place); // The user moved the other computer.
     void release(InputSource::End reason);
     bool controlling() const { return controlling_; }
     // True after the other computer broke the protocol. Close the connection.

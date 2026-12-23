@@ -1,8 +1,11 @@
 // The GhostMedia tray app: streams this PC's audio to the paired server while it runs.
 
+#include "desk_window.h"
 #include "streamer.h"
 
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -20,6 +23,7 @@ using namespace ghostmedia::win;
 constexpr wchar_t kName[] = L"GhostMedia";
 constexpr wchar_t kWindowClass[] = L"GhostMediaTray";
 constexpr wchar_t kSettingsKey[] = L"Software\\GhostMedia";
+constexpr wchar_t kDesksKey[] = L"Software\\GhostMedia\\Desks"; // One value per paired computer.
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr UINT kTrayMessage = WM_APP + 1u;
 constexpr UINT_PTR kRefreshTimer = 1u;
@@ -28,9 +32,11 @@ constexpr UINT kOpenLog = 2u;
 constexpr UINT kQuit = 3u;  // Install-App.ps1 sends this too.
 constexpr UINT kPair = 4u;
 constexpr UINT kShareMouse = 5u;
+constexpr UINT kArrange = 6u;
 constexpr uint16_t kDefaultPort = 51837u;
 
 std::unique_ptr<LogFile> log_file;
+std::unique_ptr<DeskKeeper> desk;
 std::unique_ptr<Streamer> streamer;
 NOTIFYICONDATAW tray{};
 UINT taskbar_created = 0u;
@@ -43,7 +49,7 @@ std::wstring widen(const std::string &text) {
 }
 
 std::wstring read_text(const wchar_t *key, const wchar_t *name) {
-    wchar_t text[1024]{};
+    wchar_t text[4096]{};
     DWORD size = sizeof(text);
     const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, nullptr, text, &size);
     return status == ERROR_SUCCESS ? text : L"";
@@ -124,7 +130,8 @@ void show_menu(HWND window) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0u, status.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
-    AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse and keyboard through the right edge");
+    AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse and keyboard");
+    AppendMenuW(menu, MF_STRING, kArrange, L"Arrange monitors...");
     AppendMenuW(menu, MF_STRING, kPair, L"Pair with a server...");
     AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
@@ -155,6 +162,8 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
             set_start_at_sign_in(!starts_at_sign_in());
         } else if (LOWORD(wide) == kShareMouse) {
             set_share_mouse(!shares_mouse());
+        } else if (LOWORD(wide) == kArrange) {
+            open_desk_window(GetModuleHandleW(nullptr), *desk, {shares_mouse, set_share_mouse});
         } else if (LOWORD(wide) == kOpenLog) {
             ShellExecuteW(window, L"open", log_file->path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         } else if (LOWORD(wide) == kPair) {
@@ -222,9 +231,22 @@ int run(HINSTANCE instance) {
     const std::wstring host = read_text(kSettingsKey, L"Host");
     const std::wstring port = read_text(kSettingsKey, L"Port");
     const bool known = !host.empty() && !port.empty(); // Otherwise it looks on the local network.
+    desk = std::make_unique<DeskKeeper>(
+        [](const std::string &key) {
+            std::string text;
+            for (const wchar_t letter : read_text(kDesksKey, widen(key).c_str())) {
+                text += static_cast<char>(letter);  // Only ASCII is ever saved.
+            }
+            return text;
+        },
+        [](const std::string &key, const std::string &text) {
+            if (!write_text(kDesksKey, widen(key).c_str(), widen(text))) {
+                log_file->write("could not save the arrangement of the monitors");
+            }
+        });
     streamer = std::make_unique<Streamer>(known ? std::filesystem::path(host).string() : std::string(),
                                           known ? static_cast<uint16_t>(std::stoul(port)) : kDefaultPort, save_address,
-                                          shares_mouse(), *log_file);
+                                          shares_mouse(), *desk, *log_file);
 
     WNDCLASSW type{};
     type.lpfnWndProc = on_message;
@@ -253,6 +275,7 @@ int run(HINSTANCE instance) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    close_desk_window();
     const bool clean = !streamer || streamer->stop(std::chrono::seconds(3));
     log_file->write(clean ? "GhostMedia stopped" : "GhostMedia stopped without closing the session");
     if (!clean) {

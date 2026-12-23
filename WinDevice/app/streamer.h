@@ -1,5 +1,7 @@
 #pragma once
 
+#include "desk_keeper.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -42,7 +44,7 @@ public:
 
     // save_address is called, on another thread, when the Mac was reached at a new address.
     using SaveAddress = std::function<void(const std::string &host, uint16_t port)>;
-    Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, LogFile &log);
+    Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, DeskKeeper &desk, LogFile &log);
     ~Streamer();
     Streamer(const Streamer &) = delete;
     Streamer &operator=(const Streamer &) = delete;
@@ -64,6 +66,7 @@ private:
     std::string host_;  // Used only by the thread, like port_.
     uint16_t port_;
     const SaveAddress save_address_;
+    DeskKeeper &desk_;
     LogFile &log_;
     mutable std::mutex mutex_; // Guards status_.
     Status status_;
