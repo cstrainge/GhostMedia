@@ -19,10 +19,8 @@ public protocol InputTargetEnvironment: AnyObject {
     var isLocked: Bool { get }
     /// Nil while input cannot be injected, for example without Accessibility.
     var layout: ScreenLayout? { get }
-    /// The parts of this computer's edges that lead away from it.
-    var exits: [ScreenExit] { get }
-    /// Where the pointer arrives. The peer does not say yet, so it is one edge for all.
-    var entrance: ScreenExit? { get }
+    /// The same monitors, as the peer is told about them. Empty while there is none.
+    var monitors: [DeskMonitor] { get }
     /// An app has locked the pointer in place, so an edge means nothing.
     /// The answer may be a moment old.
     var isPointerHeld: Bool { get }
@@ -43,7 +41,6 @@ public protocol InputTargetEnvironment: AnyObject {
 }
 
 extension InputTargetEnvironment {
-    public var entrance: ScreenExit? { exits.first }
     public var pointerPosition: CGPoint? { nil }
     public var isPointerHidden: Bool { false }
     public var keyRepeat: (delay: Double, interval: Double) { (0.5, 0.05) }
@@ -127,7 +124,7 @@ public final class InputTarget {
         var keys: [HeldKey] = []
         var repeating: Repeat?
         var push = Push()
-        var pushedExit: ScreenExit?
+        var pushedExit: DeskEdgePart?
         var localMovement = Push()
         var lastClick: Click?
     }
@@ -184,6 +181,10 @@ public final class InputTarget {
         peerParity = peerIsClient ? 1 : 0
     }
 
+    /// The parts of this computer's edges that lead away from it. The peer decides them, and
+    /// until it has, no edge gives control back.
+    public var exits: [DeskEdgePart] = []
+
     public var isControlled: Bool { control != nil }
     /// For the current period of control, or the last one.
     public private(set) var roundTrips = InputRoundTrips()
@@ -193,8 +194,9 @@ public final class InputTarget {
     public func receive(_ message: InputMessage, at now: Double) throws -> [InputMessage] {
         // Check the time first: a message that arrives too late must not revive control.
         var replies = tick(at: now)
-        if case .enter(_, let position) = message.event {
-            return replies + (try enter(message.control, position: position, at: now))
+        if case .enter(let edge, let monitor, let position) = message.event {
+            return replies + (try enter(
+                message.control, through: edge, of: monitor, position: position, at: now))
         }
         switch message.event {
         case .accept, .refuse: throw InputTargetError.unexpectedMessage
@@ -294,7 +296,8 @@ public final class InputTarget {
     }
 
     private func enter(
-        _ number: UInt32, position: UInt16, at now: Double
+        _ number: UInt32, through edge: InputEdge, of monitor: UInt32, position: UInt16,
+        at now: Double
     ) throws -> [InputMessage] {
         guard number > lastControl, number % 2 == peerParity else {
             throw InputTargetError.invalidControlNumber
@@ -307,9 +310,7 @@ public final class InputTarget {
         }
         guard isControlAllowed() else { return refuse(.permission) }
         guard !environment.isLocked else { return refuse(.locked) }
-        guard let layout = environment.layout, let entrance = environment.entrance else {
-            return refuse(.unavailable)
-        }
+        guard let layout = environment.layout else { return refuse(.unavailable) }
         roundTrips = InputRoundTrips()
         environment.controlChanged(isControlled: true)
         // An app that holds the pointer would lose it if it were moved to the edge.
@@ -317,8 +318,7 @@ public final class InputTarget {
         wasPointerHeld = isHeld
         let held = isHeld ? environment.pointerPosition : nil
         let arrival = held.map(layout.nearestPoint) ?? layout.arrival(
-            on: entrance.monitor, through: entrance.edge, position: position,
-            inset: tuning.arrivalInset)
+            on: monitor, through: edge, position: position, inset: tuning.arrivalInset)
         control = Control(
             number: number, position: arrival, began: now, lastReceived: now, lastAlive: now,
             lastMove: now)
@@ -337,7 +337,6 @@ public final class InputTarget {
         let countsY = totals.y &- current.totals.y
         guard countsX != 0 || countsY != 0 else { return [] }
         let counts = CGVector(dx: Double(countsX), dy: Double(countsY))
-        let exits = environment.exits
         let before = current.position
         current.totals = totals
         if !isHeld {
@@ -361,7 +360,7 @@ public final class InputTarget {
         // pointer there does not count, so a fast flick stops at the edge.
         // In a corner of two exits, the way the mouse mostly moves decides.
         var pushed = 0.0
-        var exit: ScreenExit?
+        var exit: DeskEdgePart?
         if mayGoHome, current.mayGoHome, !isHeld, current.held.isEmpty {
             exit = exits.filter {
                 $0.outward(counts) > 0 && layout.isAt($0, before) && layout.isAt($0, position)
@@ -384,7 +383,9 @@ public final class InputTarget {
             return []
         }
         control = current
-        return end(.edge(position: layout.position(of: current.position, along: exit)))
+        return end(.edge(
+            exit.edge, monitor: exit.monitor,
+            position: layout.position(of: current.position, along: exit)))
     }
 
     /// An app that holds the pointer keeps it in place, but macOS would still move it to any

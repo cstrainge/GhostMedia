@@ -4,6 +4,18 @@ import GhostMediaInput
 import GhostMediaProtocolBridge
 import os
 
+/// What is known about where the paired client stands. It is kept while the client is away.
+public struct SavedDesk: Codable, Equatable, Sendable {
+    /// Nil until a user arranged them.
+    public var place: DeskPlace?
+    /// The client's monitors when it was last here.
+    public var monitors: [DeskMonitor]
+
+    public init(place: DeskPlace? = nil, monitors: [DeskMonitor] = []) {
+        (self.place, self.monitors) = (place, monitors)
+    }
+}
+
 /// Lets one client control this Mac's pointer over the input connection: it applies the
 /// owner's permission, matches connections to the stream that was started, and makes sure
 /// that everything held is released. Safe to call from any thread.
@@ -31,6 +43,10 @@ public final class LiveInput: @unchecked Sendable {
     private var ticket: StreamTicket?  // Nil unless started.
     private var run: Run?
     private var onChange: @Sendable () -> Void = {}
+    private var link: DeskLink
+    private var isLinked = false
+    private var unsent: [DeskEvent] = []  // In order, for the connection's thread to send.
+    private var saveDesk: @Sendable (SavedDesk) -> Void = { _ in }
 
     /// `requestAccess` asks macOS for what the injector needs, and says whether it is there.
     public init(
@@ -38,6 +54,7 @@ public final class LiveInput: @unchecked Sendable {
         requestAccess: @escaping @Sendable () -> Bool = { true }
     ) {
         hasAccess = requestAccess
+        link = DeskLink(own: environment.monitors, saved: nil, isClient: false)
         self.injector = injector
         self.environment = environment
     }
@@ -50,6 +67,52 @@ public final class LiveInput: @unchecked Sendable {
     public func observe(_ body: @escaping @Sendable () -> Void) { lock.withLock { onChange = body } }
 
     func requestAccess() -> Bool { hasAccess() }
+
+    // MARK: - The desk
+
+    /// Call before the client can connect. `save` runs on any thread, whenever it changes.
+    public func setDesk(_ desk: SavedDesk, save: @escaping @Sendable (SavedDesk) -> Void) {
+        let monitors = environment.monitors
+        // What was saved may be damaged. Then start again without it.
+        let isUsable = (try? Desk.validate(desk.monitors)) != nil
+        lock.withLock {
+            guard !isLinked else { return }
+            link = DeskLink(
+                own: monitors, other: isUsable ? desk.monitors : [], saved: desk.place,
+                isClient: false)
+            saveDesk = save
+        }
+        notify()
+    }
+
+    /// Nil until the client has been here once.
+    public var desk: Desk? { lock.withLock { link.desk } }
+
+    /// The user let go of the client there, in the coordinates of `Desk.layout`.
+    public func moveClient(x: Int32, y: Int32) {
+        changeDesk { $0.drop(x: x, y: y) }
+    }
+
+    /// Changes the desk, queues what the client has to be told, and saves what is new.
+    private func changeDesk<Failure: Error>(
+        _ body: (inout DeskLink) throws(Failure) -> [DeskEvent]
+    ) throws(Failure) {
+        lock.lock()
+        let before = (link.saved, link.other, link.own)
+        let events: [DeskEvent]
+        do { events = try body(&link) } catch {
+            lock.unlock()
+            throw error
+        }
+        if isLinked { unsent += events }
+        let saved = SavedDesk(place: link.saved, monitors: link.other)
+        let isNew = (before.0, before.1) != (link.saved, link.other)
+        let isChange = isNew || before.2 != link.own
+        let save = saveDesk
+        lock.unlock()
+        if isNew { save(saved) }
+        if isChange { notify() }
+    }
 
     /// Withdrawing it ends control but keeps the connection, which may also carry control
     /// the other way.
@@ -98,6 +161,20 @@ public final class LiveInput: @unchecked Sendable {
             isControlAllowed: { [self] in lock.withLock { permitted } })
         var codec = InputMessageCodec()
         var slowest = 0.0
+        var monitorsReadAt = Self.now
+        let monitors = environment.monitors
+        lock.withLock {
+            _ = link.monitorsChanged(to: monitors)
+            unsent = link.begin()
+            isLinked = true
+        }
+        func sendDesk() throws {
+            let events = lock.withLock { () -> [DeskEvent] in
+                defer { unsent = [] }
+                return unsent
+            }
+            for event in events { try connection.tls.sendAll(codec.encode(event)) }
+        }
         func send(_ messages: [InputMessage]) throws {
             for message in messages {
                 try connection.tls.sendAll(codec.encode(message))
@@ -118,10 +195,21 @@ public final class LiveInput: @unchecked Sendable {
             let goodbye = target.end(.ending)
             if setControlling(false) { Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest) }
             try? send(goodbye)
+            lock.withLock {
+                link.end()
+                (isLinked, unsent) = (false, [])
+            }
         }
         do {
             while lock.withLock({ run === mine }) {
+                try sendDesk()
                 while let bytes = connection.take(count: InputMessageCodec.messageBytes) {
+                    if InputMessageCodec.isDeskMessage(bytes) {
+                        let event = try codec.decodeDesk(bytes)
+                        try changeDesk { try $0.receive(event) }
+                        target.exits = lock.withLock { link.exits }
+                        continue
+                    }
                     let message = try codec.decode(bytes)
                     let began = Self.now
                     if case .enter = message.event { slowest = 0 }
@@ -130,6 +218,11 @@ public final class LiveInput: @unchecked Sendable {
                     try send(replies)
                 }
                 try send(target.tick(at: Self.now))
+                if Self.now - monitorsReadAt >= 1 {
+                    monitorsReadAt = Self.now
+                    let monitors = environment.monitors
+                    changeDesk { $0.monitorsChanged(to: monitors) }
+                }
                 if setControlling(target.isControlled), !target.isControlled {
                     Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest)
                 }

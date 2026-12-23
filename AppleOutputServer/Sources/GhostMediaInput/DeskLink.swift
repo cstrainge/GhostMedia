@@ -1,11 +1,12 @@
 import GhostMediaProtocolBridge
 
-/// Keeps this computer's idea of the desk the same as its peer's over one connection. It
-/// says what to send; it does no input or output itself.
+/// Keeps this computer's idea of the desk the same as its peer's. It outlives a connection, so
+/// that the desk can be shown and changed while the peer is away. It says what to send; it
+/// does no input or output itself.
 public struct DeskLink: Sendable {
     public private(set) var own: [DeskMonitor]
-    /// Empty until the peer's whole list has arrived.
-    public private(set) var other: [DeskMonitor] = []
+    /// The last whole list from the peer, or empty. Save it with the place.
+    public private(set) var other: [DeskMonitor]
     /// What a user set, on either computer. Save it whenever it changes.
     public private(set) var saved: DeskPlace?
     /// The ways out of this computer while the peer controls it. The peer decides them.
@@ -16,9 +17,9 @@ public struct DeskLink: Sendable {
     private var pendingMonitors: [DeskMonitor] = []
     private var pendingExits: [DeskEdgePart] = []
 
-    /// `saved` is described from this computer.
-    public init(own: [DeskMonitor], saved: DeskPlace?, isClient: Bool) {
-        (self.own, self.saved, self.isClient) = (own, saved, isClient)
+    /// `saved` is described from this computer. `other` is what the peer had last time.
+    public init(own: [DeskMonitor], other: [DeskMonitor] = [], saved: DeskPlace?, isClient: Bool) {
+        (self.own, self.other, self.saved, self.isClient) = (own, other, saved, isClient)
     }
 
     /// Nil until both lists are known.
@@ -29,8 +30,17 @@ public struct DeskLink: Sendable {
         return place.flatMap { try? Desk(own: own, other: other, place: $0) }
     }
 
-    /// Call when the connection starts.
-    public func begin() -> [DeskEvent] { list(own) }
+    /// Call when a connection starts, and send what it returns first.
+    public mutating func begin() -> [DeskEvent] {
+        end()
+        return list(own)
+    }
+
+    /// Call when the connection ends.
+    public mutating func end() {
+        hasSentPlace = false
+        (pendingMonitors, pendingExits, exits) = ([], [], [])
+    }
 
     /// Call whenever this computer's monitors may have changed.
     public mutating func monitorsChanged(to monitors: [DeskMonitor]) -> [DeskEvent] {

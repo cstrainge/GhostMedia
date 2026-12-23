@@ -68,7 +68,7 @@ final class ConnectionAcceptor: @unchecked Sendable {
     /// Starts a video connection. A control frame starts with a length below 2^24, so its
     /// first byte is zero.
     static let videoMagic = Data("GMV1".utf8)
-    static let inputMagic = Data("GMI1".utf8)
+    static let inputMagic = Data("GMI2".utf8)
     /// Unauthenticated peers can hold no more than this many threads.
     private static let maximumHandshakes = 4
 

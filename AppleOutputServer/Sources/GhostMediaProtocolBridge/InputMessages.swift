@@ -19,8 +19,9 @@ public enum InputRefusal: UInt32, Sendable {
 }
 
 public enum InputLeaveReason: Equatable, Sendable {
-    /// Along the edge, from 0 at the left or top to 65535.
-    case edge(position: UInt16)
+    /// Which of the target's monitors and edges, and where along it, from 0 at the left or
+    /// top to 65535.
+    case edge(InputEdge, monitor: UInt32, position: UInt16)
     case shortcut, localInput, permission, locked, tooLate, ending
 }
 
@@ -40,8 +41,8 @@ public struct InputTotals: Equatable, Sendable {
 }
 
 public enum InputEvent: Equatable, Sendable {
-    /// The edge is one of the source's screen.
-    case enter(edge: InputEdge, position: UInt16)
+    /// The target's monitor, and its edge at which the pointer arrives.
+    case enter(InputEdge, monitor: UInt32, position: UInt16)
     case accept
     case refuse(InputRefusal)
     case move(InputTotals)
@@ -157,8 +158,9 @@ public struct InputMessageCodec: Sendable {
         }
         func setKind(_ kind: gm_input_kind) { raw.kind = UInt32(kind.rawValue) }
         switch event {
-        case .enter(let edge, let position):
+        case .enter(let edge, let monitor, let position):
             setKind(GM_INPUT_ENTER)
+            raw.monitor = monitor
             raw.state = edge.rawValue
             raw.code = UInt32(position)
         case .accept:
@@ -187,8 +189,10 @@ public struct InputMessageCodec: Sendable {
         case .leave(let reason):
             setKind(GM_INPUT_LEAVE)
             switch reason {
-            case .edge(let position):
+            case .edge(let edge, let monitor, let position):
                 raw.state = 1
+                raw.edge = edge.rawValue
+                raw.monitor = monitor
                 raw.code = UInt32(position)
             case .shortcut: raw.state = 2
             case .localInput: raw.state = 3
@@ -212,7 +216,7 @@ public struct InputMessageCodec: Sendable {
         switch raw.kind {
         case UInt32(GM_INPUT_ENTER.rawValue):
             return InputEdge(rawValue: raw.state).map {
-                .enter(edge: $0, position: UInt16(truncatingIfNeeded: raw.code))
+                .enter($0, monitor: raw.monitor, position: UInt16(truncatingIfNeeded: raw.code))
             }
         case UInt32(GM_INPUT_ACCEPT.rawValue): return .accept
         case UInt32(GM_INPUT_REFUSE.rawValue):
@@ -229,7 +233,11 @@ public struct InputMessageCodec: Sendable {
             return .key(usagePage: raw.usage_page, usage: raw.code, isDown: raw.state == 1)
         case UInt32(GM_INPUT_LEAVE.rawValue):
             switch raw.state {
-            case 1: return .leave(.edge(position: UInt16(truncatingIfNeeded: raw.code)))
+            case 1:
+                return InputEdge(rawValue: raw.edge).map {
+                    .leave(.edge(
+                        $0, monitor: raw.monitor, position: UInt16(truncatingIfNeeded: raw.code)))
+                }
             case 2: return .leave(.shortcut)
             case 3: return .leave(.localInput)
             case 4: return .leave(.permission)

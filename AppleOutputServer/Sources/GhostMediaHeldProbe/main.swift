@@ -133,8 +133,10 @@ private final class Turner {
     func arrive() throws {
         (total, ending) = (0, "")
         control += 2
+        guard let exit = desk.layout?.wholeEdge(.left) else { return }
+        target.exits = [exit]
         note(try target.receive(
-            InputMessage(control: control, event: .enter(edge: .right, position: 32768)), at: now))
+            InputMessage(control: control, event: .enter(.left, monitor: exit.monitor, position: 32768)), at: now))
     }
     /// Returns the longest that one move took, in milliseconds, and how many took over 10.
     /// Holds keys for a while, as the client does: one press each, and signs of life.

@@ -2,7 +2,7 @@ import Foundation
 import GhostMediaCore
 
 /// One monitor of either computer.
-public struct DeskMonitor: Equatable, Sendable {
+public struct DeskMonitor: Equatable, Sendable, Codable {
     /// Nonzero, and the same after a restart.
     public var id: UInt32
     public var isMain: Bool
@@ -76,7 +76,7 @@ public struct DeskEdgePart: Equatable, Sendable {
     public var edge: InputEdge
     public var range: ClosedRange<UInt16>
 
-    public init(monitor: UInt32, edge: InputEdge, range: ClosedRange<UInt16>) {
+    public init(monitor: UInt32, edge: InputEdge, range: ClosedRange<UInt16> = 0...UInt16.max) {
         (self.monitor, self.edge, self.range) = (monitor, edge, range)
     }
 

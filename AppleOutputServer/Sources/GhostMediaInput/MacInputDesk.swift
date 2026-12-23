@@ -8,8 +8,7 @@ import os
 /// What the target needs to know about this Mac. Answers that are slow to get are kept for a
 /// moment. Safe to call from any thread.
 public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
-    /// Until the client says what leads where, the Mac is on its right.
-    public var exits: [ScreenExit] { layout.map { [$0.wholeEdge(.left)] } ?? [] }
+    public var monitors: [DeskMonitor] { MacMonitor.desk(MacMonitor.current()) }
 
     private struct Cached<Value> {
         let lifetime: Double

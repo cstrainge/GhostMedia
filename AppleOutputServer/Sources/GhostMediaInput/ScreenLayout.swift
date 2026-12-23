@@ -1,17 +1,7 @@
 import CoreGraphics
 import GhostMediaProtocolBridge
 
-/// A part of a monitor's edge that leads to another computer.
-public struct ScreenExit: Equatable, Sendable {
-    public let monitor: UInt32
-    public let edge: InputEdge
-    /// From the top or left end, with both ends included.
-    public let range: ClosedRange<UInt16>
-
-    public init(monitor: UInt32, edge: InputEdge, range: ClosedRange<UInt16> = 0...UInt16.max) {
-        (self.monitor, self.edge, self.range) = (monitor, edge, range)
-    }
-
+extension DeskEdgePart {
     /// How far a movement goes out through this edge.
     func outward(_ movement: CGVector) -> Double {
         switch edge {
@@ -57,9 +47,9 @@ public struct ScreenLayout: Equatable, Sendable {
     }
 
     /// The whole of the edge that reaches furthest, as an exit.
-    public func wholeEdge(_ edge: InputEdge) -> ScreenExit {
+    public func wholeEdge(_ edge: InputEdge) -> DeskEdgePart {
         let screen = outermost(edge)
-        return ScreenExit(monitor: ids[screens.firstIndex(of: screen)!], edge: edge)
+        return DeskEdgePart(monitor: ids[screens.firstIndex(of: screen)!], edge: edge)
     }
 
     /// Where the pointer arrives: well inside the edge, so that a small movement back
@@ -82,7 +72,7 @@ public struct ScreenLayout: Equatable, Sendable {
     }
 
     /// How far a point is from the edge of an exit, or nil on another monitor.
-    func distance(from point: CGPoint, to exit: ScreenExit) -> CGFloat? {
+    func distance(from point: CGPoint, to exit: DeskEdgePart) -> CGFloat? {
         guard let screen = screen(exit.monitor), screen.contains(point) else { return nil }
         return switch exit.edge {
         case .left: point.x - screen.minX
@@ -93,13 +83,13 @@ public struct ScreenLayout: Equatable, Sendable {
     }
 
     /// Whether a point is at the very edge, within the part that is an exit.
-    func isAt(_ exit: ScreenExit, _ point: CGPoint) -> Bool {
+    func isAt(_ exit: DeskEdgePart, _ point: CGPoint) -> Bool {
         guard let distance = distance(from: point, to: exit), distance < 1 else { return false }
         return exit.range.contains(position(of: point, along: exit))
     }
 
     /// The position along the whole edge, not only along the exit.
-    func position(of point: CGPoint, along exit: ScreenExit) -> UInt16 {
+    func position(of point: CGPoint, along exit: DeskEdgePart) -> UInt16 {
         let screen = screen(exit.monitor) ?? screens[0]
         let fraction =
             switch exit.edge {

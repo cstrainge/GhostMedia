@@ -2,6 +2,7 @@ import ColorSync
 import CoreGraphics
 import CryptoKit
 import Foundation
+import os
 
 /// One of this Mac's monitors, as the arrangement needs it.
 public struct MacMonitor: Equatable, Sendable {
@@ -20,21 +21,25 @@ public struct MacMonitor: Equatable, Sendable {
         let main = CGMainDisplayID()
         let shown = displays.prefix(Int(count))
             .filter { $0 == main || CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay }
-            .map { (display: $0, frame: CGDisplayBounds($0)) }
+            .map { Shown(display: $0, frame: CGDisplayBounds($0)) }
             .filter { $0.frame.width >= 1 && $0.frame.height >= 1 }
             .sorted {
                 if ($0.display == main) != ($1.display == main) { return $0.display == main }
                 return ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY)
             }
+        let known = last.withLock { $0 }
+        if known.shown == shown { return known.monitors }
         let names = shown.map { shown -> String in
             guard let uuid = CGDisplayCreateUUIDFromDisplayID(shown.display)?.takeRetainedValue()
             else { return "display \(shown.display)" }
             return CFUUIDCreateString(nil, uuid) as String
         }
-        return zip(shown, ids(for: names)).map { shown, id in
+        let monitors = zip(shown, ids(for: names)).map { shown, id in
             MacMonitor(
                 id: id, frame: shown.frame, pixels: panelPixels(shown.display, shown.frame))
         }
+        last.withLock { $0 = (shown, monitors) }
+        return monitors
     }
 
     /// A number for each name, in the same order. Nonzero and unique in the list.
@@ -55,6 +60,15 @@ public struct MacMonitor: Equatable, Sendable {
         let byIndex = Dictionary(uniqueKeysWithValues: taken.map { ($1, $0) })
         return names.indices.map { byIndex[$0]! }
     }
+
+    private struct Shown: Equatable {
+        let display: CGDirectDisplayID
+        let frame: CGRect
+    }
+    /// Asking for the panel's pixels can take tens of milliseconds, and this is asked for
+    /// while the pointer moves, so it is done again only when something changed.
+    private static let last = OSAllocatedUnfairLock<(shown: [Shown], monitors: [MacMonitor])>(
+        initialState: ([], []))
 
     /// A scaled Retina mode draws in another size than the panel has, so look for the mode
     /// that macOS marks as the panel's own.

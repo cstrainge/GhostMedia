@@ -4,6 +4,7 @@ import GhostMediaAppleSecurity
 import GhostMediaInput
 import GhostMediaProtocolBridge
 import Testing
+import os
 
 @testable import GhostMediaReceiver
 
@@ -31,7 +32,11 @@ private final class Recorder: InputInjector, InputTargetEnvironment, @unchecked 
 
     let isLocked = false
     let layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
-    let exits = [ScreenExit(monitor: 1, edge: .left)]
+    let monitors = [
+        DeskMonitor(
+            id: 1, isMain: true, x: 0, y: 0, width: 1000, height: 800, pixelWidth: 2000,
+            pixelHeight: 1600)
+    ]
     let isPointerHeld = false
     func checkPointerHeld() -> Bool { false }
     let doubleClickInterval = 0.5
@@ -52,6 +57,21 @@ private func hexBytes(_ text: String) -> [UInt8] {
 private final class Wire {
     let tls: TLSClient
     var codec = InputMessageCodec()
+    /// What arrived about the desk.
+    var desk: [DeskEvent] = []
+    func send(_ event: DeskEvent) throws { try tls.send(codec.encode(event)) }
+    /// Reads until something about the desk has arrived.
+    func nextDesk() throws -> DeskEvent {
+        while desk.isEmpty {
+            let data = Data(try tls.read(InputMessageCodec.messageBytes))
+            if InputMessageCodec.isDeskMessage(data) {
+                desk.append(try codec.decodeDesk(data))
+            } else {
+                _ = try codec.decode(data)
+            }
+        }
+        return desk.removeFirst()
+    }
     init(_ tls: TLSClient) { self.tls = tls }
     func send(_ control: UInt32, _ event: InputEvent) throws {
         try tls.send(codec.encode(InputMessage(control: control, event: event)))
@@ -59,7 +79,12 @@ private final class Wire {
     /// The next event other than `alive`.
     func next() throws -> InputEvent {
         while true {
-            let message = try codec.decode(Data(tls.read(InputMessageCodec.messageBytes)))
+            let data = Data(try tls.read(InputMessageCodec.messageBytes))
+            if InputMessageCodec.isDeskMessage(data) {
+                desk.append(try codec.decodeDesk(data))
+                continue
+            }
+            let message = try codec.decode(data)
             if case .alive = message.event { continue }
             return message.event
         }
@@ -127,7 +152,7 @@ private final class Rig {
     }
     func attach(token: String, stream: Int? = nil) throws -> Wire {
         let tls = try TLSClient(port: server.tcpPort(), identity: windows, server: identity.spkiDigest)
-        try tls.send(Data("GMI1".utf8) + Data(sessionID) + Data([0, 0, 0, UInt8(stream ?? streamID)])
+        try tls.send(Data("GMI2".utf8) + Data(sessionID) + Data([0, 0, 0, UInt8(stream ?? streamID)])
             + Data(hexBytes(token)))
         return Wire(tls)
     }
@@ -135,7 +160,7 @@ private final class Rig {
     func holdingLeft() throws -> Wire {
         _ = try open()
         let wire = try attach(token: start())
-        try wire.send(1, .enter(edge: .right, position: 100))
+        try wire.send(1, .enter(.left, monitor: 1, position: 100))
         #expect(try wire.next() == .accept)
         try wire.send(1, .button(.left, isDown: true, InputTotals(x: 5)))
         try wire.send(1, .key(usagePage: 7, usage: 0x04, isDown: true))
@@ -162,7 +187,7 @@ func aClientControlsThePointerOverItsOwnConnection() throws {
     let rig = try Rig()
     #expect(try rig.open()["state"] as? String == "open")
     let wire = try rig.attach(token: rig.start())
-    try wire.send(1, .enter(edge: .right, position: 0))
+    try wire.send(1, .enter(.left, monitor: 1, position: 0))
     #expect(try wire.next() == .accept)
     // Several messages at once, then one in two pieces.
     var burst = Data()
@@ -184,7 +209,7 @@ func aClientControlsThePointerOverItsOwnConnection() throws {
     try wire.send(1, .leave(.shortcut))
     #expect(eventually { !rig.input.status.isControlling })
     // The connection stays for the next time.
-    try wire.send(3, .enter(edge: .right, position: 0))
+    try wire.send(3, .enter(.left, monitor: 1, position: 0))
     #expect(try wire.next() == .accept)
 }
 
@@ -199,7 +224,7 @@ func anInputTokenWorksOnceAndOnlyForItsStream() throws {
     #expect(try rig.attach(token: String(repeating: "0", count: 64)).isClosed())
     #expect(try rig.attach(token: token, stream: rig.streamID + 1).isClosed())
     let wire = try rig.attach(token: token)
-    try wire.send(1, .enter(edge: .right, position: 0))
+    try wire.send(1, .enter(.left, monitor: 1, position: 0))
     #expect(try wire.next() == .accept)
     #expect(try rig.attach(token: token).isClosed())
     try wire.send(1, .alive(microseconds: 1))
@@ -211,11 +236,11 @@ func controlNeedsTheOwnersPermission() throws {
     let rig = try Rig(permitted: false)
     _ = try rig.open()
     let wire = try rig.attach(token: rig.start())
-    try wire.send(1, .enter(edge: .right, position: 0))
+    try wire.send(1, .enter(.left, monitor: 1, position: 0))
     #expect(try wire.next() == .refuse(.permission))
     #expect(rig.recorder.actions.isEmpty)
     rig.input.setPermitted(true)
-    try wire.send(3, .enter(edge: .right, position: 0))
+    try wire.send(3, .enter(.left, monitor: 1, position: 0))
     #expect(try wire.next() == .accept)
     try wire.send(3, .button(.left, isDown: true, InputTotals()))
     try wire.send(3, .key(usagePage: 7, usage: 0x04, isDown: true))
@@ -223,7 +248,7 @@ func controlNeedsTheOwnersPermission() throws {
     rig.input.setPermitted(false)
     #expect(try wire.next() == .leave(.permission))
     #expect(rig.isReleased)
-    try wire.send(5, .enter(edge: .right, position: 0))
+    try wire.send(5, .enter(.left, monitor: 1, position: 0))
     #expect(try wire.next() == .refuse(.permission))
 }
 
@@ -250,10 +275,75 @@ func everythingHeldIsReleasedWhenTheConnectionEnds(cause: String) throws {
     let took = ContinuousClock.now - began
     if cause == "silence" {
         #expect(took > .seconds(0.8) && took < .seconds(1.3))
-        try wire?.send(3, .enter(edge: .right, position: 0))
+        try wire?.send(3, .enter(.left, monitor: 1, position: 0))
         #expect(try wire?.next() == .accept)
     } else {
         #expect(took < .seconds(0.5))
     }
     #expect(eventually { cause == "silence" || !rig.input.status.isControlling })
+}
+
+private let pcMonitor = DeskMonitor(
+    id: 5, isMain: true, x: 0, y: 0, width: 3840, height: 2160, pixelWidth: 3840,
+    pixelHeight: 2160)
+
+@Test
+func theDeskIsExchangedSavedAndArranged() throws {
+    let rig = try Rig()
+    let saved = OSAllocatedUnfairLock<[SavedDesk]>(initialState: [])
+    rig.input.setDesk(SavedDesk()) { desk in saved.withLock { $0.append(desk) } }
+    #expect(rig.input.desk == nil)
+    _ = try rig.open()
+    let wire = try rig.attach(token: rig.start())
+    #expect(try wire.nextDesk() == .monitor(rig.recorder.monitors[0], number: 1, count: 1))
+    try wire.send(.monitor(pcMonitor, number: 1, count: 1))
+    #expect(try wire.nextDesk() == .place(nil))
+    #expect(eventually { rig.input.desk?.place.edge == .left })
+    #expect(eventually { saved.withLock { $0.last } == SavedDesk(monitors: [pcMonitor]) })
+
+    // The user puts the client above this Mac.
+    rig.input.moveClient(x: 0, y: -5000)
+    guard case .place(let place?) = try wire.nextDesk() else { throw InputStreamError.malformed }
+    #expect(place.edge == .top && place.revision == 1)
+    #expect(saved.withLock { $0.last?.place } == place)
+
+    // Only the exit that the client names leads home.
+    try wire.send(.exit(DeskEdgePart(monitor: 1, edge: .top), number: 1, count: 1))
+    try wire.send(1, .enter(.top, monitor: 1, position: 30000))
+    #expect(try wire.next() == .accept)
+    var total: Int32 = 0
+    // An edge gives control back only once the pointer has been here for half a second.
+    for _ in 0..<160 {
+        total -= 30
+        try wire.send(1, .move(InputTotals(y: total)))
+        Thread.sleep(forTimeInterval: 0.005)
+    }
+    guard case .leave(.edge(.top, monitor: 1, _)) = try wire.next() else {
+        Issue.record("control did not go home through the top")
+        return
+    }
+    #expect(eventually { !rig.input.status.isControlling })
+}
+
+@Test
+func theClientCanBeMovedWhileItIsAway() throws {
+    let rig = try Rig()
+    rig.input.setDesk(SavedDesk(monitors: [pcMonitor])) { _ in }
+    rig.input.moveClient(x: 9000, y: 0)
+    #expect(rig.input.desk?.place.edge == .right)
+    _ = try rig.open()
+    let wire = try rig.attach(token: rig.start())
+    _ = try wire.nextDesk()
+    try wire.send(.monitor(pcMonitor, number: 1, count: 1))
+    guard case .place(let place?) = try wire.nextDesk() else { throw InputStreamError.malformed }
+    #expect(place.edge == .right && place.revision == 1)
+}
+
+@Test
+func aDeskListOutOfOrderClosesTheConnection() throws {
+    let rig = try Rig()
+    _ = try rig.open()
+    let wire = try rig.attach(token: rig.start())
+    try wire.send(.monitor(pcMonitor, number: 2, count: 2))
+    #expect(wire.isClosed())
 }

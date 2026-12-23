@@ -12,12 +12,15 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     private let camera: LiveCamera?
     private let input: LiveInput?
     private let lock = NSLock()
+    /// Where the monitors stand is no secret, so it is not in the Keychain.
+    private let defaults: UserDefaults
     private var cachedIdentity: AppleOutputIdentity?  // Guarded by lock.
 
     public init(
         store: any SecureValueStore = KeychainSecureStore(), microphone: LiveMicrophone? = nil,
-        camera: LiveCamera? = nil, input: LiveInput? = nil
+        camera: LiveCamera? = nil, input: LiveInput? = nil, defaults: UserDefaults = .standard
     ) {
+        self.defaults = defaults
         self.microphone = microphone
         self.camera = camera
         self.input = input
@@ -33,6 +36,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         camera?.setPermitted(try clients.isAllowed(.provideCamera))
         input?.setPermitted(try clients.isAllowed(.controlInput))
         guard let client = try clients.current() else { return nil }
+        restoreDesk(of: client)
         return try ReceiverConfiguration(
             identity: identity(), clientSPKIDigest: client.spkiDigest,
             clientLabel: client.label, tcpPort: tcpPort, udpPort: udpPort
@@ -65,7 +69,29 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         microphone?.setPermitted(false)
         camera?.setPermitted(false)
         input?.setPermitted(false)
+        if let client = try clients.current() { defaults.removeObject(forKey: Self.deskKey(client)) }
         try clients.forget()
+    }
+
+    /// Kept for each client by its identity, so a changed name or address changes nothing.
+    private static func deskKey(_ client: PairedClient) -> String {
+        "desk." + client.spkiDigest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func restoreDesk(of client: PairedClient) {
+        let key = Self.deskKey(client)
+        let saved = defaults.data(forKey: key).flatMap {
+            try? JSONDecoder().decode(SavedDesk.self, from: $0)
+        }
+        input?.setDesk(saved ?? SavedDesk()) { [defaults = Defaults(defaults)] desk in
+            defaults.value.set(try? JSONEncoder().encode(desk), forKey: key)
+        }
+    }
+
+    /// UserDefaults is safe to use from any thread, but is not marked so.
+    private struct Defaults: @unchecked Sendable {
+        let value: UserDefaults
+        init(_ value: UserDefaults) { self.value = value }
     }
 
     public func setMicrophoneAllowed(_ isAllowed: Bool) async throws {

@@ -40,8 +40,8 @@ private final class Desk: InputTargetEnvironment {
     var isLocked = false
     var layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
     var homeEdge = InputEdge.left
-    var givenExits: [ScreenExit]?
-    var exits: [ScreenExit] { givenExits ?? layout.map { [$0.wholeEdge(homeEdge)] } ?? [] }
+    var givenExits: [DeskEdgePart]?
+    var exits: [DeskEdgePart] { givenExits ?? layout.map { [$0.wholeEdge(homeEdge)] } ?? [] }
     var isPointerHeld = false
     var isPointerHidden = false
     /// What a new look would find, when the last answer is out of date.
@@ -59,6 +59,7 @@ private final class Desk: InputTargetEnvironment {
         defer { local = LocalInput() }
         return local
     }
+    let monitors: [DeskMonitor] = []
     func controlChanged(isControlled: Bool) { changes.append(isControlled) }
 }
 
@@ -83,7 +84,8 @@ private final class Rig {
     @discardableResult
     func enter(position: UInt16 = 32768) throws -> [InputEvent] {
         totals = InputTotals()
-        return try send(.enter(edge: .right, position: position))
+        target.exits = desk.exits
+        return try send(.enter(desk.homeEdge, monitor: 1, position: position))
     }
     /// Without `alive` messages, which the timing tests check.
     @discardableResult
@@ -143,7 +145,7 @@ private final class Rig {
     try rig.enter()
     for bad: UInt32 in [5, 3, 6] {
         #expect(throws: InputTargetError.invalidControlNumber) {
-            try rig.send(.enter(edge: .right, position: 0), control: bad)
+            try rig.send(.enter(.left, monitor: 1, position: 0), control: bad)
         }
     }
     #expect(throws: InputTargetError.unexpectedMessage) { try rig.send(.accept) }
@@ -178,7 +180,7 @@ private final class Rig {
     try rig.enter()
     try rig.reachEdge()
     #expect(try rig.move(-20).isEmpty)
-    guard case .leave(.edge(let position)) = try rig.move(-20).last else {
+    guard case .leave(.edge(_, _, let position)) = try rig.move(-20).last else {
         Issue.record("did not go home")
         return
     }
@@ -474,9 +476,9 @@ func everyEdgeMapsWholeAndBack(edge: InputEdge) throws {
 @Test func everyMessageSurvivesTheWire() throws {
     let totals = InputTotals(x: .min, y: .max)
     var events: [InputEvent] = [
-        .enter(edge: .bottom, position: 65535), .accept, .refuse(.unavailable), .move(totals),
+        .enter(.bottom, monitor: 7, position: 65535), .accept, .refuse(.unavailable), .move(totals),
         .wheel(vertical: -120, horizontal: 12000, totals),
-        .key(usagePage: 7, usage: 0xE3, isDown: true), .leave(.edge(position: 9)),
+        .key(usagePage: 7, usage: 0xE3, isDown: true), .leave(.edge(.top, monitor: 7, position: 9)),
         .leave(.shortcut), .leave(.localInput), .leave(.permission), .leave(.locked),
         .leave(.tooLate), .leave(.ending), .alive(microseconds: .max),
         .aliveReply(microseconds: 1),
@@ -681,7 +683,7 @@ private func push(_ rig: Rig, _ x: Int32, _ y: Int32 = 0, times: Int = 200) thro
 @Test func onlyThePartOfAnEdgeThatIsAnExitLeadsHome() throws {
     let rig = Rig()
     // Only the lower half of the left edge.
-    rig.desk.givenExits = [ScreenExit(monitor: 1, edge: .left, range: 32768...65535)]
+    rig.desk.givenExits = [DeskEdgePart(monitor: 1, edge: .left, range: 32768...65535)]
     try rig.enter(position: 6554)
     #expect(try push(rig, -20).isEmpty)
     #expect(rig.recorder.position.x < 1)
@@ -694,7 +696,7 @@ private func push(_ rig: Rig, _ x: Int32, _ y: Int32 = 0, times: Int = 200) thro
 @Test func anyOfSeveralExitsLeadsAway() throws {
     let rig = Rig()
     rig.desk.givenExits = [
-        ScreenExit(monitor: 1, edge: .left), ScreenExit(monitor: 1, edge: .bottom),
+        DeskEdgePart(monitor: 1, edge: .left), DeskEdgePart(monitor: 1, edge: .bottom),
     ]
     try rig.enter()
     #expect(try !push(rig, 0, 20).isEmpty)
@@ -703,8 +705,29 @@ private func push(_ rig: Rig, _ x: Int32, _ y: Int32 = 0, times: Int = 200) thro
 
 @Test func anExitOnAMonitorThatIsGoneIsIgnored() throws {
     let rig = Rig()
-    rig.desk.givenExits = [ScreenExit(monitor: 9, edge: .left)]
+    rig.desk.givenExits = [DeskEdgePart(monitor: 9, edge: .left)]
     try rig.enter()
+    #expect(try push(rig, -20).isEmpty)
+    #expect(rig.target.isControlled)
+}
+
+@Test func thePointerArrivesOnTheMonitorThatThePeerNames() throws {
+    let rig = Rig()
+    rig.desk.layout = ScreenLayout(screens: [
+        CGRect(x: 0, y: 0, width: 1000, height: 800),
+        CGRect(x: 1000, y: 0, width: 500, height: 400),
+    ])
+    _ = try rig.send(.enter(.right, monitor: 2, position: 0))
+    #expect(rig.recorder.position.x > 1300 && rig.recorder.position.y == 0)
+    // One that was unplugged a moment ago.
+    rig.number = 3
+    _ = try rig.send(.enter(.right, monitor: 9, position: 0))
+    #expect(rig.recorder.position.x > 800 && rig.recorder.position.x < 1000)
+}
+
+@Test func noEdgeGivesControlBackBeforeThePeerHasSaidWhich() throws {
+    let rig = Rig()
+    _ = try rig.send(.enter(.left, monitor: 1, position: 0))
     #expect(try push(rig, -20).isEmpty)
     #expect(rig.target.isControlled)
 }
