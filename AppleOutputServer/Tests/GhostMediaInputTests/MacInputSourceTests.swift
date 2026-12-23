@@ -148,7 +148,7 @@ private final class Rig {
 }
 
 @Test func smallScrollStepsCanBeSavedUp() throws {
-    let rig = try Rig(styles: [ScrollStyle(step: 30, hasMomentum: false, isStraight: true)])
+    let rig = try Rig(styles: [ScrollStyle(amount: 0.5, step: 15, hasMomentum: false, isStraight: true)])
     try rig.take()
     func scroll(_ y: Int32, _ x: Int32, momentum: Int64 = 0) throws {
         let event = try #require(CGEvent(
@@ -156,8 +156,8 @@ private final class Rig {
         event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
         #expect(rig.source.handle(.scrollWheel, event, isTaking: true))
     }
-    for _ in 0..<5 { try scroll(5, 2) }  // 12.5 each.
-    #expect(rig.sent() == [.wheel(vertical: 30, horizontal: 0, .init()), .wheel(vertical: 30, horizontal: 0, .init())])
+    for _ in 0..<5 { try scroll(5, 2) }  // 6.25 each.
+    #expect(rig.sent() == [.wheel(vertical: 15, horizontal: 0, .init()), .wheel(vertical: 15, horizontal: 0, .init())])
     try scroll(50, 0, momentum: 2)
     #expect(rig.sent().isEmpty)
 }

@@ -34,6 +34,8 @@ public struct SourcePointer {
 
 /// How a trackpad's many small steps are passed on. 120 is one notch of a wheel.
 public struct ScrollStyle: Equatable, Sendable {
+    /// How far to scroll, compared with this Mac.
+    public var amount: Double
     /// Steps are saved up until they make this much.
     public var step: Double
     /// Keep going after the fingers are lifted.
@@ -41,8 +43,11 @@ public struct ScrollStyle: Equatable, Sendable {
     /// Ignore the smaller of two directions.
     public var isStraight: Bool
 
-    public init(step: Double = 1, hasMomentum: Bool = true, isStraight: Bool = false) {
-        (self.step, self.hasMomentum, self.isStraight) = (step, hasMomentum, isStraight)
+    public init(
+        amount: Double = 1, step: Double = 1, hasMomentum: Bool = true, isStraight: Bool = false
+    ) {
+        (self.amount, self.step) = (amount, step)
+        (self.hasMomentum, self.isStraight) = (hasMomentum, isStraight)
     }
 }
 
@@ -265,8 +270,8 @@ public final class MacInputSource: @unchecked Sendable {
     private func scroll(_ event: CGEvent) -> Bool {
         guard core.isControlling else { return false }
         // The opposite of what `MacInputEvents.scroll` does.
-        let scale = (isNatural() ? -1.0 : 1.0) * 120 / MacInputEvents.pointsPerNotch
         let style = scrollStyles[scrollStyle]
+        let scale = (isNatural() ? -1.0 : 1.0) * 120 / MacInputEvents.pointsPerNotch * style.amount
         scrolled.events += 1
         if event.getIntegerValueField(.scrollWheelEventScrollPhase) == 1 { scrollRemainder = .zero }
         if !style.hasMomentum, event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0 {
