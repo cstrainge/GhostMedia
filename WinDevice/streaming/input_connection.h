@@ -33,14 +33,14 @@ private:
 
     void run();
     void exchange();
-    void queue(const gm_input_message &message);
+    void queue(const InputItem &item);
 
     const AttachTarget target_;
     InputEndpoint &endpoint_;
     const Log log_;
     std::mutex mutex_;
     std::unique_ptr<Wake> wake_;
-    std::vector<gm_input_message> outgoing_;
+    std::vector<InputItem> outgoing_;
     bool overflowed_ = false;
     std::atomic<bool> cancelled_{false};
     std::atomic<bool> finished_{false};

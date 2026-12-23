@@ -82,26 +82,27 @@ Fixed-size binary messages, each with a kind, a control number and a sequence nu
 
 ### Bytes
 
-The client's attach message has the layout of document 04 section 6 with the magic `GMI1`.
+The client's attach message has the layout of document 04 section 6 with the magic `GMI2`.
 Then both sides send 32-byte messages. Integers are big-endian, and signed ones are two's
 complement. The shared code (`gm_input_*`) encodes and checks them.
 
 ```text
 offset size field
 0      1    kind: 1 enter, 2 accept, 3 refuse, 4 move, 5 button, 6 wheel, 7 key,
-            8 leave, 9 alive, 10 alive reply
+            8 leave, 9 alive, 10 alive reply; section 5 has 11 to 13
 1      1    state: button or key 1 down, 0 up; the edge for enter (1 left, 2 right,
-            3 top, 4 bottom, of the source's screen); the reason for refuse and leave
+            3 top, 4 bottom, of the target's monitor); the reason for refuse and leave
 2      2    code: position for enter and for leaving by an edge; button 1 left, 2 right,
             3 middle, 4 back, 5 forward; HID usage for a key
 4      4    control: nonzero, the period of control
 8      4    sequence: rises by 1 with each message in one direction, from 1
 12     4    total_x: signed, counts rightward since accept; move, button and wheel
 16     4    total_y: signed, counts downward since accept; move, button and wheel
-20     4    usage_page: 0x07 keyboard or 0x0C media, for a key
+20     4    usage_page: 0x07 keyboard or 0x0C media, for a key; the target's monitor ID
+            for enter; 1 byte, the edge of the target's monitor, for leaving by one
 24     8    alive and its reply: the sender's time in microseconds, copied by the reply;
             wheel: signed vertical (away from the user) then horizontal (rightward),
-            4 bytes each, 120 to a notch
+            4 bytes each, 120 to a notch; leaving by an edge: 4 bytes, the monitor ID
 ```
 
 A field that a kind does not use is 0. A receiver closes the connection on an unknown
@@ -178,8 +179,6 @@ paired computer that may share a keyboard and mouse, as they stand on the desk.
 
 #### Messages
 
-The three messages and the geometry are in the shared code. The changes to `enter`, `leave`
-and the attach magic are not built yet; both apps switch to them together.
 
 They go over the input connection, so they need no other permission or connection, and are
 the same in both directions. They have the usual 32 bytes, with their own use of some fields.

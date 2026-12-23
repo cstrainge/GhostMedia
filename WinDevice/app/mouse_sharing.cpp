@@ -9,7 +9,14 @@ bool MouseSharing::away() const {
 
 void MouseSharing::begin(Send send) {
     MouseCapture::Config config;
-    config.edge = GM_INPUT_EDGE_RIGHT;
+    {
+        const std::lock_guard lock(place_mutex_);
+        config.place = place_;
+    }
+    config.placed = [this](const gm_desk_place &place) {
+        const std::lock_guard lock(place_mutex_);
+        place_ = place;
+    };
     config.send = std::move(send);
     config.log = log_;
     auto capture = std::make_unique<MouseCapture>(std::move(config));
@@ -18,9 +25,9 @@ void MouseSharing::begin(Send send) {
     capture_ = std::move(capture);
 }
 
-void MouseSharing::received(const gm_input_message &message) {
+void MouseSharing::received(const InputItem &item) {
     if (capture_) { // Only the connection's thread changes it, and this is that thread.
-        capture_->received(message);
+        capture_->received(item);
     }
 }
 

@@ -7,11 +7,12 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace ghostmedia::win {
 
-// Shares this PC's mouse through its right edge while the user has that switched on. The
+// Shares this PC's mouse and keyboard with the computer beside it while the user has that switched on. The
 // mouse is watched only while the other computer is connected.
 class MouseSharing final : public InputEndpoint {
 public:
@@ -23,7 +24,7 @@ public:
 
     bool enabled() const override { return enabled_; }
     void begin(Send send) override;
-    void received(const gm_input_message &message) override;
+    void received(const InputItem &item) override;
     bool failed() const override;
     void end() override;
 
@@ -32,6 +33,8 @@ private:
     const Log log_;
     mutable std::mutex mutex_; // Guards the pointer, for away().
     std::unique_ptr<MouseCapture> capture_;
+    std::mutex place_mutex_;
+    std::optional<gm_desk_place> place_; // Kept for the next connection.
 };
 
 }

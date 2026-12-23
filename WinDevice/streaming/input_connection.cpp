@@ -83,15 +83,17 @@ void InputConnection::cancel() {
     wake_->signal();
 }
 
-void InputConnection::queue(const gm_input_message &message) {
+void InputConnection::queue(const InputItem &item) {
     {
+        const auto *const message = std::get_if<gm_input_message>(&item);
         const std::lock_guard lock(mutex_);
         // Totals make an unsent movement worthless once there is a newer one.
-        if (message.kind == GM_INPUT_MOVE && !outgoing_.empty() && outgoing_.back().kind == GM_INPUT_MOVE &&
-            outgoing_.back().control == message.control) {
-            outgoing_.back() = message;
+        const auto *const last = outgoing_.empty() ? nullptr : std::get_if<gm_input_message>(&outgoing_.back());
+        if (message != nullptr && last != nullptr && message->kind == GM_INPUT_MOVE && last->kind == GM_INPUT_MOVE &&
+            last->control == message->control) {
+            outgoing_.back() = item;
         } else if (outgoing_.size() < kMaxQueued) {
-            outgoing_.push_back(message);
+            outgoing_.push_back(item);
         } else {
             overflowed_ = true; // A missing click would be worse than a new connection.
         }
@@ -130,14 +132,14 @@ void InputConnection::exchange() {
         ~Delivery() { endpoint.end(); }
         InputEndpoint &endpoint;
     };
-    const Delivery delivery(endpoint_, [this](const gm_input_message &message) { queue(message); });
+    const Delivery delivery(endpoint_, [this](const InputItem &item) { queue(item); });
     log_("the mouse can cross to the other computer");
 
     uint32_t sent = 0u;
     uint32_t received = 0u;
     std::array<uint8_t, GM_INPUT_MESSAGE_BYTES> incoming{};
     size_t collected = 0u;
-    std::vector<gm_input_message> batch;
+    std::vector<InputItem> batch;
     std::vector<uint8_t> wire;
     auto last_sent = Clock::now() - kActiveFor;
     while (!cancelled_) {
@@ -153,9 +155,11 @@ void InputConnection::exchange() {
         if (!batch.empty()) {
             wire.resize(batch.size() * GM_INPUT_MESSAGE_BYTES);
             for (size_t index = 0u; index < batch.size(); ++index) {
-                batch[index].sequence = ++sent;
-                require(gm_input_encode_message(&batch[index], gm_mut_bytes{wire.data() + index * GM_INPUT_MESSAGE_BYTES,
-                                                                           GM_INPUT_MESSAGE_BYTES}),
+                const gm_mut_bytes output{wire.data() + index * GM_INPUT_MESSAGE_BYTES, GM_INPUT_MESSAGE_BYTES};
+                std::visit([&](auto &message) { message.sequence = ++sent; }, batch[index]);
+                const auto *const desk = std::get_if<gm_desk_message>(&batch[index]);
+                require(desk != nullptr ? gm_desk_encode_message(desk, output)
+                                        : gm_input_encode_message(&std::get<gm_input_message>(batch[index]), output),
                         "encoding input");
             }
             require(gm_runtime_tls_send_all(link.tls(), gm_bytes{wire.data(), wire.size()}), "send");
@@ -174,13 +178,19 @@ void InputConnection::exchange() {
                 continue;
             }
             collected = 0u;
-            gm_input_message message{};
-            message.struct_size = sizeof(message);
-            require(gm_input_decode_message(gm_bytes{incoming.data(), incoming.size()}, &message), "reading input");
-            if (message.sequence != ++received) {
-                throw std::runtime_error("a message is missing");
+            const auto deliver = [&](auto message, auto decode) {
+                message.struct_size = sizeof(message);
+                require(decode(gm_bytes{incoming.data(), incoming.size()}, &message), "reading input");
+                if (message.sequence != ++received) {
+                    throw std::runtime_error("a message is missing");
+                }
+                endpoint_.received(message);
+            };
+            if (incoming[0] >= GM_INPUT_MONITOR && incoming[0] <= GM_INPUT_PLACE) {
+                deliver(gm_desk_message{}, gm_desk_decode_message);
+            } else {
+                deliver(gm_input_message{}, gm_input_decode_message);
             }
-            endpoint_.received(message);
         }
         if (endpoint_.failed()) {
             throw std::runtime_error("the other computer broke the rules");

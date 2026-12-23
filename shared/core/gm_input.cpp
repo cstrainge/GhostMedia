@@ -6,7 +6,7 @@
 #include <cstring>
 
 namespace {
-constexpr uint8_t kAttachMagic[4] = {'G', 'M', 'I', '1'};
+constexpr uint8_t kAttachMagic[4] = {'G', 'M', 'I', '2'};
 constexpr uint32_t kKeyboardPage = 0x07u;
 constexpr uint32_t kConsumerPage = 0x0Cu;
 
@@ -58,10 +58,12 @@ bool valid_message(const gm_input_message &m) {
     bool totals = m.total_x == 0 && m.total_y == 0;
     bool wheel = m.wheel_vertical == 0 && m.wheel_horizontal == 0;
     bool time = m.time_us == 0u;
+    bool place = m.monitor == 0u && m.edge == 0u;
     switch (m.kind) {
     case GM_INPUT_ENTER:
         state = within(m.state, GM_INPUT_EDGE_LEFT, GM_INPUT_EDGE_BOTTOM);
         code = m.code <= 0xFFFFu;
+        place = m.monitor != 0u && m.edge == 0u;
         break;
     case GM_INPUT_ACCEPT:
         break;
@@ -87,7 +89,10 @@ bool valid_message(const gm_input_message &m) {
         break;
     case GM_INPUT_LEAVE:
         state = within(m.state, GM_INPUT_LEAVE_EDGE, GM_INPUT_LEAVE_ENDING);
-        code = m.state == GM_INPUT_LEAVE_EDGE ? m.code <= 0xFFFFu : code;
+        if (m.state == GM_INPUT_LEAVE_EDGE) {
+            code = m.code <= 0xFFFFu;
+            place = m.monitor != 0u && within(m.edge, GM_INPUT_EDGE_LEFT, GM_INPUT_EDGE_BOTTOM);
+        }
         break;
     case GM_INPUT_ALIVE:
     case GM_INPUT_ALIVE_REPLY:
@@ -96,7 +101,7 @@ bool valid_message(const gm_input_message &m) {
     default:
         return false;
     }
-    return state && code && page && totals && wheel && time;
+    return state && code && page && totals && wheel && time && place;
 }
 
 bool valid_desk_message(const gm_desk_message &m) {
@@ -253,6 +258,12 @@ gm_status gm_input_encode_message(const gm_input_message *message, gm_mut_bytes 
     write_u32(output.data + 20u, message->usage_page);
     write_u32(output.data + 24u, wheel ? static_cast<uint32_t>(message->wheel_vertical) : static_cast<uint32_t>(message->time_us >> 32u));
     write_u32(output.data + 28u, wheel ? static_cast<uint32_t>(message->wheel_horizontal) : static_cast<uint32_t>(message->time_us));
+    if (message->kind == GM_INPUT_ENTER) {
+        write_u32(output.data + 20u, message->monitor);
+    } else if (message->kind == GM_INPUT_LEAVE) {
+        output.data[20] = static_cast<uint8_t>(message->edge);
+        write_u32(output.data + 24u, message->monitor);
+    }
     return GM_OK;
 }
 
@@ -272,8 +283,18 @@ gm_status gm_input_decode_message(gm_bytes input, gm_input_message *out_message)
     m.sequence = read_u32(input.data + 8u);
     m.total_x = static_cast<int32_t>(read_u32(input.data + 12u));
     m.total_y = static_cast<int32_t>(read_u32(input.data + 16u));
-    m.usage_page = read_u32(input.data + 20u);
-    if (m.kind == GM_INPUT_WHEEL) {
+    if (m.kind == GM_INPUT_ENTER) {
+        m.monitor = read_u32(input.data + 20u);
+    } else if (m.kind == GM_INPUT_LEAVE) {
+        m.edge = input.data[20];
+        m.usage_page = read_u32(input.data + 20u) & 0xFFFFFFu; // Unused, so anything here is rejected.
+    } else {
+        m.usage_page = read_u32(input.data + 20u);
+    }
+    if (m.kind == GM_INPUT_LEAVE) {
+        m.monitor = read_u32(input.data + 24u);
+        m.time_us = read_u32(input.data + 28u);
+    } else if (m.kind == GM_INPUT_WHEEL) {
         m.wheel_vertical = static_cast<int32_t>(read_u32(input.data + 24u));
         m.wheel_horizontal = static_cast<int32_t>(read_u32(input.data + 28u));
     } else {

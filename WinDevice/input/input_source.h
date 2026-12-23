@@ -25,7 +25,7 @@ struct InputSourceTuning {
     std::chrono::milliseconds timeout{1000};
 };
 
-// The source's half of docs/12: watches for a push through one edge, asks for control,
+// The source's half of docs/12: watches for a push through an edge, asks for control,
 // sends the mouse and keyboard while it has it, and always gives them back. It has no thread, clock or
 // connection. Use it from one thread, with times from one steady clock.
 class InputSource {
@@ -34,22 +34,23 @@ public:
 
     // Where this computer's pointer is, as seen with each movement.
     struct Pointer {
-        bool at_edge = false;     // On the edge that leads to the other computer.
-        bool clear = false;       // Well away from it.
+        bool at_edge = false;     // On an edge, where it leads to the other computer.
+        bool clear = false;       // Well away from any such edge.
         bool may_cross = true;    // False while an app holds the pointer or a password is protected.
-        uint16_t position = 0u;   // Along that edge.
+        gm_input_edge edge = GM_INPUT_EDGE_RIGHT; // Which one.
+        gm_desk_arrival to{};     // Where on the other computer it leads.
     };
 
     enum class End { edge, target_input, permission, locked, silence, stopped, target_ended };
     struct Ended {
         End reason{};
-        uint16_t position = 0u; // Along the edge, when the reason is edge.
+        gm_desk_arrival from{}; // Where it left the other computer, when the reason is edge.
     };
 
     // Sends one message. The connection fills in its sequence number.
     using Send = std::function<void(const gm_input_message &)>;
 
-    InputSource(gm_input_edge edge, bool is_client, Send send, InputSourceTuning tuning = {});
+    InputSource(bool is_client, Send send, InputSourceTuning tuning = {});
 
     // True while the mouse belongs to the other computer, so local apps must not see it.
     bool controlling() const { return state_ == State::controlling; }
@@ -90,13 +91,12 @@ private:
         int64_t counts;
     };
 
-    void ask(uint16_t position, Time now);
-    void finish(End reason, uint16_t position, Time now);
+    void ask(const gm_desk_arrival &to, Time now);
+    void finish(End reason, Time now, const gm_desk_arrival &from = {});
     void arrived(Time now);
     void send(gm_input_kind kind, uint32_t state = 0u, uint32_t code = 0u, uint64_t time_us = 0u);
     gm_input_message message(gm_input_kind kind) const;
 
-    const gm_input_edge edge_;
     const Send send_;
     const InputSourceTuning tuning_;
 
@@ -114,6 +114,7 @@ private:
     bool may_cross_ = true;
     std::optional<Time> arrived_;
     std::deque<Push> pushes_;
+    gm_input_edge pushed_edge_ = GM_INPUT_EDGE_RIGHT;
     uint32_t local_buttons_ = 0u;    // Down, and seen by local apps.
     uint32_t taken_buttons_ = 0u;    // Down, but never shown to them.
 

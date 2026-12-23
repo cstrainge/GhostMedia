@@ -695,14 +695,14 @@ typedef struct gm_input_attach {
 } gm_input_attach;
 
 typedef enum gm_input_kind {
-    GM_INPUT_ENTER = 1,      /* state: gm_input_edge; code: position along it */
+    GM_INPUT_ENTER = 1,      /* state: gm_input_edge and code: position, both of the target's monitor; monitor */
     GM_INPUT_ACCEPT = 2,
     GM_INPUT_REFUSE = 3,     /* state: gm_input_refusal */
     GM_INPUT_MOVE = 4,       /* total_x, total_y */
     GM_INPUT_BUTTON = 5,     /* state: 1 down, 0 up; code: 1 left, 2 right, 3 middle, 4 back, 5 forward; totals */
     GM_INPUT_WHEEL = 6,      /* wheel_vertical, wheel_horizontal; totals */
     GM_INPUT_KEY = 7,        /* state: 1 down, 0 up; code: usage; usage_page */
-    GM_INPUT_LEAVE = 8,      /* state: gm_input_leave_reason; code: position when it is an edge */
+    GM_INPUT_LEAVE = 8,      /* state: gm_input_leave_reason; for an edge also monitor, edge and code: position */
     GM_INPUT_ALIVE = 9,      /* time_us: the sender's monotonic clock */
     GM_INPUT_ALIVE_REPLY = 10, /* time_us: copied from the message it answers */
     GM_INPUT_MONITOR = 11,   /* These three are gm_desk_message. The first byte tells which it is. */
@@ -710,7 +710,7 @@ typedef enum gm_input_kind {
     GM_INPUT_PLACE = 13
 } gm_input_kind;
 
-typedef enum gm_input_edge { /* The edge of the source's screen that was crossed. */
+typedef enum gm_input_edge {
     GM_INPUT_EDGE_LEFT = 1,
     GM_INPUT_EDGE_RIGHT = 2,
     GM_INPUT_EDGE_TOP = 3,
@@ -749,6 +749,8 @@ typedef struct gm_input_message {
     int32_t wheel_vertical; /* 120 is one notch, away from the user. */
     int32_t wheel_horizontal; /* 120 is one notch, rightward. */
     uint64_t time_us;
+    uint32_t monitor; /* The target's, for enter and for leaving through an edge. */
+    uint32_t edge; /* gm_input_edge, only for leaving through one. */
 } gm_input_message;
 
 /* One monitor, in its computer's pointer coordinates and in real pixels. */

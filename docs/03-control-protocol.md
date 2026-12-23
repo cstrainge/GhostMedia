@@ -400,7 +400,7 @@ stream, and opening it again returns the same one. It has no profile, UDP path, 
 or `stream.rekey`. The start result is `{"state":"started","attach_token":"<64 lowercase
 hex>"}`, with the token rules of section 4.7: every accepted start returns a new token,
 cancels the previous one and closes any earlier input connection. Windows then opens a
-TLS connection to the server's control port and attaches with the magic `GMI1`.
+TLS connection to the server's control port and attaches with the magic `GMI2`.
 
 Neither request needs a permission, because either computer may be the one controlled.
 Each checks its own `control_input` when it receives `enter`, answers `refuse` without
