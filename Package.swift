@@ -66,7 +66,7 @@ let package = Package(
         ),
         .target(
             name: "GhostMediaAppleUI",
-            dependencies: ["GhostMediaAppleCore"],
+            dependencies: ["GhostMediaAppleCore", "GhostMediaProtocolBridge"],
             path: "AppleOutputServer/Sources/GhostMediaAppleUI"
         ),
         .target(
@@ -157,6 +157,11 @@ let package = Package(
             name: "GhostMediaAppleCoreTests",
             dependencies: ["GhostMediaAppleCore"],
             path: "AppleOutputServer/Tests/GhostMediaAppleCoreTests"
+        ),
+        .testTarget(
+            name: "GhostMediaAppleUITests",
+            dependencies: ["GhostMediaAppleUI", "GhostMediaProtocolBridge"],
+            path: "AppleOutputServer/Tests/GhostMediaAppleUITests"
         ),
         .testTarget(
             name: "GhostMediaAudioTests",

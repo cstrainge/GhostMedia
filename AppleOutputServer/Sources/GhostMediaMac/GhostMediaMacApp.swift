@@ -15,13 +15,21 @@ struct GhostMediaMacApp: App {
 
     var body: some Scene {
         Window("GhostMedia", id: "main") {
-            OutputServerRootView(configuration: configuration, model: delegate.model)
+            OutputServerRootView(configuration: configuration, model: delegate.model, arrange: arrange)
+        }
+        .windowResizability(.contentSize)
+
+        Window("Arrange Monitors", id: "arrange") {
+            ArrangementView(
+                service: delegate.input,
+                clientName: delegate.model.pairing?.pairedLabel ?? "Windows client")
         }
         .windowResizability(.contentSize)
 
         MenuBarExtra {
             OutputServerMenu(
                 model: delegate.model,
+                arrange: arrange,
                 showDetails: {
                     openWindow(id: "main")  // Or brings the open one forward.
                     NSApplication.shared.activate(ignoringOtherApps: true)
@@ -32,6 +40,11 @@ struct GhostMediaMacApp: App {
             menuBarIcon
                 .accessibilityLabel("GhostMedia: \(delegate.model.snapshot.statusText)")
         }
+    }
+
+    private func arrange() {
+        openWindow(id: "arrange")
+        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
     /// The ghost, faded while nothing is connected; a symbol when paused or failed. macOS shows
@@ -66,13 +79,20 @@ struct GhostMediaMacApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = makeModel()
+    let model: OutputServerModel
+    /// Nil in test mode.
+    let input: LiveInput?
+
+    override init() {
+        (model, input) = Self.makeModel()
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.ignoreInjectedInput()
         // The service belongs to the app, not to a window that can be closed.
         Task { await model.run() }
-        if Self.wasOpenedAtLogin { NSApplication.shared.windows.first { $0.canBecomeMain }?.close() }
+        if Self.wasOpenedAtLogin { NSApplication.shared.windows.filter(\.canBecomeMain).forEach { $0.close() } }
     }
 
     /// The window holds the permissions, so a client in control must not reach it.
@@ -104,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    private static func makeModel() -> OutputServerModel {
+    private static func makeModel() -> (OutputServerModel, LiveInput?) {
         do {
             guard CommandLine.arguments.contains("--phase3-test") else {
                 let microphone = LiveMicrophone()
@@ -116,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     environment: MacInputDesk(),
                     requestAccess: MacInputDesk.requestAccess)
                 let pairing = LocalPairing(microphone: microphone, camera: camera, input: input)
-                return OutputServerModel(
+                let model = OutputServerModel(
                     service: try LiveOutputServer(
                         microphone: microphone, camera: camera, input: input
                     ) {
@@ -124,16 +144,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     pairing: pairing
                 )
+                return (model, input)
             }
             let server = try LiveOutputServer { try .phase3Test() }
-            return OutputServerModel(
+            return (OutputServerModel(
                 service: server,
                 warning: "Test mode: using public test keys. Use only on a network you trust."
-            )
+            ), nil)
         } catch {
-            return OutputServerModel(
+            return (OutputServerModel(
                 service: nil, unavailableReason: "Audio output is unavailable: \(error)"
-            )
+            ), nil)
         }
     }
 }
+
+extension LiveInput: DeskService {}

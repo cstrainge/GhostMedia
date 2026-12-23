@@ -48,6 +48,7 @@ struct IdentityView: View {
 /// What the paired client may do, or a form to pair one.
 struct ClientView: View {
     let model: OutputServerModel
+    let arrange: () -> Void
 
     @State private var enteredID = ""
     @State private var label = "Windows client"
@@ -135,8 +136,12 @@ struct ClientView: View {
                 + "clicks.")
                 .font(.callout).foregroundStyle(.secondary)
             if control.isAllowed {
-                Label(control.statusText, systemImage: "cursorarrow")
-                    .foregroundStyle(control.isControlling ? .red : .secondary)
+                HStack {
+                    Label(control.statusText, systemImage: "cursorarrow")
+                        .foregroundStyle(control.isControlling ? .red : .secondary)
+                    Spacer()
+                    Button("Arrange Monitors…") { arrange() }
+                }
             }
         }
     }
