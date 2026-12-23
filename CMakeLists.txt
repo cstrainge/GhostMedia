@@ -6,7 +6,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
 endif()
 
 project(GhostMedia
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "GhostMedia shared protocol core and platform components"
     LANGUAGES C CXX)
 

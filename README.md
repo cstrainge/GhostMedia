@@ -3,19 +3,23 @@
 # GhostMedia
 
 GhostMedia plays your Windows PC's sound on your Mac over the local network, and lets the PC
-use the Mac's microphone and camera.
+use the Mac's microphone and camera. The two can also share one mouse, keyboard and clipboard.
 
 - **Sound:** choose **Speakers (GhostMedia)** as the output in Windows, and it plays on the Mac.
 - **Microphone:** apps on the PC can record from **Microphone (GhostMedia)**.
 - **Camera:** apps on the PC see the Mac's camera as **GhostMedia (Windows Virtual Camera)**,
   720p at 30 fps.
+- **Mouse and keyboard:** push the pointer through a screen edge to use the other computer, in
+  either direction. Both apps have a screen for arranging the monitors.
+- **Clipboard:** text and images copied on one computer can be pasted on the other.
 
 The Mac's microphone and camera are on only while an app on the PC uses them, and only if the
-Mac's owner has allowed it.
+Mac's owner has allowed it. Controlling either computer, and sharing its clipboard, are off
+until you allow them there.
 
 ## Status
 
-[Version 0.1.0](https://github.com/cstrainge/GhostMedia/releases/tag/v0.1.0) is a developer
+[Version 0.2.0](https://github.com/cstrainge/GhostMedia/releases/tag/v0.2.0) is a developer
 preview, tested on one PC and one Mac.
 
 - **Windows:** 64-bit Windows 11 that is **already in test mode**. Microsoft has not signed the
@@ -25,13 +29,16 @@ preview, tested on one PC and one Mac.
   newer version. It is not notarised, so macOS blocks it until you allow it.
 - One PC pairs with one Mac, on the same local network.
 
-Sharing the PC's mouse and keyboard with the Mac is in development, and is not in 0.1.0. The
-clipboard is planned after it. There is no iPhone or iPad app.
+- Update both computers together. Version 0.1.0 cannot share the mouse, keyboard or clipboard.
+- The Mac cannot control windows on the PC that run as administrator. Copied files are not
+  shared.
+
+There is no iPhone or iPad app.
 
 ## Install
 
 Get both installers and the full instructions from the
-[release page](https://github.com/cstrainge/GhostMedia/releases/tag/v0.1.0). Read its notes
+[release page](https://github.com/cstrainge/GhostMedia/releases/tag/v0.2.0). Read its notes
 about test mode, Microsoft Defender and macOS first.
 
 1. On the PC, run the `.msi`.

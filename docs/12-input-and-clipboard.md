@@ -1,7 +1,7 @@
-# 12. Shared keyboard, mouse and clipboard (draft)
+# 12. Shared keyboard, mouse and clipboard
 
-Status: design for review. Nothing here is implemented, and it becomes normative only
-when documents 02 and 03 refer to it. Numbers marked (tune) are starting points for tests.
+Status: implemented in GhostMedia 0.2.0, except the virtual drivers in section 11. Numbers
+marked (tune) may still change.
 
 ## 1. Goals
 

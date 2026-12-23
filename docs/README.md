@@ -1,8 +1,8 @@
 # GhostMedia protocol design
 
 Status: **proposed specification, version 1.0-draft.1**. Date: 2026-09-08.
-GhostMedia 0.1.0 implements sound, microphone and camera between one Windows PC and one
-Mac. Parts of the design are not built, such as the Opus format, the private link between
+GhostMedia 0.2.0 implements sound, microphone, camera, and a shared mouse, keyboard and
+clipboard, between one Windows PC and one Mac. Parts of the design are not built, such as the Opus format, the private link between
 driver and service, and an iOS app. The [main README](../README.md) says what works today.
 
 GhostMedia presents a persistent Windows playback device and delivers its audio
