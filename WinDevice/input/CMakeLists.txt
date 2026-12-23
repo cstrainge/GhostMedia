@@ -18,7 +18,7 @@ if(GM_BUILD_TESTS)
     add_test(NAME win_input_source COMMAND GhostMediaWinInputTests)
 
     add_executable(GhostMediaWinDeskTests tests/desk_tests.cpp)
-    target_link_libraries(GhostMediaWinDeskTests PRIVATE GhostMediaWinInput)
+    target_link_libraries(GhostMediaWinDeskTests PRIVATE GhostMediaWinInput user32)
     if(MSVC)
         target_compile_options(GhostMediaWinDeskTests PRIVATE /W4 /permissive-)
     endif()

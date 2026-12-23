@@ -3,6 +3,11 @@
 #include "desk.h"
 #include "monitors.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <array>
 #include <cstdio>
 #include <deque>
@@ -186,7 +191,17 @@ void test_ids() {
     check(ids[0] != 0u && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2], "every monitor has its own ID");
     const auto swapped = monitor_ids({L"two", L"one"});
     check(swapped[0] == ids[1] && swapped[1] == ids[0], "which does not depend on the order");
+    // As the app does. Otherwise Windows gives sizes divided by the scale.
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto monitors = read_monitors();
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!monitors.empty() && GetMonitorInfoW(MonitorFromPoint(POINT{}, MONITOR_DEFAULTTOPRIMARY), &info) &&
+        EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
+        check(monitors[0].pixel_width == mode.dmPelsWidth && monitors[0].pixel_height == mode.dmPelsHeight, "sizes are in real pixels");
+    }
     if (!monitors.empty()) { // A build server may have none.
         check(gm_desk_validate_monitors(monitors.data(), monitors.size()) == GM_OK, "this computer's own list is valid");
         for (const gm_monitor &m : monitors) {
