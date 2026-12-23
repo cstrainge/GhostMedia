@@ -93,6 +93,28 @@ bool put_text(const Bytes &text) {
     return put(CF_UNICODETEXT, wide.c_str(), (wide.size() + 1u) * sizeof(wchar_t));
 }
 
+// The program that has the clipboard open now, such as the one that pastes.
+std::string asking_program() {
+    const HWND window = GetOpenClipboardWindow();
+    DWORD id = 0u;
+    if (window == nullptr || GetWindowThreadProcessId(window, &id) == 0u) {
+        return "a program without a window";
+    }
+    std::string name = "process " + std::to_string(id);
+    if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id)) {
+        char path[1024]{};
+        DWORD size = sizeof(path);
+        if (QueryFullProcessImageNameA(process, 0u, path, &size)) {
+            const std::string full(path, size);
+            name = full.substr(full.find_last_of('\\') + 1u);
+        }
+        CloseHandle(process);
+    }
+    char type[128]{};
+    GetClassNameA(window, type, sizeof(type));
+    return name + " (" + type + ")";
+}
+
 std::string kinds(uint32_t formats) {
     return formats == (kText | kImage) ? "text and an image" : formats == kText ? "text" : formats == kImage ? "an image" : "nothing to share";
 }
@@ -293,13 +315,14 @@ struct WindowsClipboard::Impl {
     }
 
     std::shared_ptr<ClipboardPaste> fetch(ClipboardExchange &connection, uint32_t format) {
+        const std::string program = asking_program();
         const auto pasted = connection.paste(promised, format, ClipboardExchange::Clock::now());
         connection.wait(pasted);
         if (!pasted->ok) {
-            log(std::string("could not paste from the other computer: ") + reason(*pasted));
+            log(std::string("could not paste from the other computer: ") + reason(*pasted) + "; asked by " + program);
             return nullptr;
         }
-        log("pasted from the other computer: " + std::to_string(pasted->contents.size()) + " bytes");
+        log("pasted from the other computer: " + std::to_string(pasted->contents.size()) + " bytes, asked by " + program);
         return pasted;
     }
 
