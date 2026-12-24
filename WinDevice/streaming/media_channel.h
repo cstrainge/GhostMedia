@@ -22,14 +22,21 @@ struct MediaLink {
     std::string host;
     uint16_t port = 0u;
     SessionId session_id{};
-    SpkiDigest client_digest{};
-    SpkiDigest server_digest{};
+    SpkiDigest own_digest{};
+    SpkiDigest peer_digest{};
+    // Between members (docs/14). Otherwise this is the client of ghostmedia/1.
+    bool members = false;
+    uint32_t own_direction = GM_MEDIA_DIRECTION_WIN_TO_APPLE; // The opener's, too.
     std::chrono::milliseconds refresh_interval{};
     std::chrono::milliseconds retry_interval{};
     std::chrono::milliseconds deadline{};
 };
 
 // The media keys and the UDP path of one stream (docs/02 section 7, docs/04 section 2).
+//
+// The end that sends the audio proves the path and changes the keys. The other end answers its
+// challenges, and takes up new keys once they are used. In ghostmedia/1 the client does the
+// first part for the microphone as well.
 //
 // One thread at a time sends: it owns poll_path(), adopt_keys() and send(). The control
 // thread owns the rekey calls, and the receiver thread owns open().
@@ -47,13 +54,14 @@ public:
         uint32_t id = 0u;
         gm_directional_keys forward{};
         gm_directional_keys reverse{};
-        uint64_t next_sequence = 0u; // Sending thread only.
+        std::atomic<uint64_t> next_sequence{0u};
         gm_replay_window replay{};   // Receiver thread only.
     };
     using EpochPtr = std::shared_ptr<Epoch>;
 
-    // audio_direction is the gm_media_direction in which this stream carries audio.
-    MediaChannel(const MediaLink &link, uint32_t stream_id, uint32_t audio_direction, uint32_t key_epoch);
+    // audio_direction is the gm_media_direction in which this stream carries audio. kind is
+    // GM_GROUP_SOUND or GM_GROUP_MICROPHONE and only matters between members.
+    MediaChannel(const MediaLink &link, uint32_t stream_id, uint32_t audio_direction, uint32_t key_epoch, uint32_t kind = GM_GROUP_SOUND);
 
     uint32_t stream_id() const { return stream_id_; }
 
@@ -70,10 +78,13 @@ public:
     // Drives path validation without blocking. Returns false once it has failed.
     bool poll_path(Clock::time_point now);
     bool wait_until_validated(std::chrono::milliseconds timeout);
+    // For the end that answers challenges: whether it may send to the other end, which has to
+    // have proved itself within the last 30 seconds.
+    bool peer_is_proved();
     // Whether the path is proved under the newest keys, with no key change under way.
     bool ready();
 
-    // Authenticates a datagram for this stream and handles path responses itself. Returns
+    // Authenticates a datagram for this stream and handles path packets itself. Returns
     // the epoch of an audio or feedback packet, whose plaintext is then in payload.
     std::optional<uint32_t> open(gm_bytes datagram, const gm_media_header &header, std::vector<uint8_t> &payload);
 
@@ -89,13 +100,16 @@ private:
     };
 
     EpochPtr make_epoch(uint32_t id) const;
+    bool proves_path() const { return !link_.members || link_.own_direction == audio_direction_; }
     EpochPtr find_epoch(uint32_t id);
+    void follow_keys(const EpochPtr &used);
     void send_challenge();
     void accept_path_response(const std::vector<uint8_t> &payload, const Epoch &keys);
 
     const MediaLink link_;
     const uint32_t stream_id_;
     const uint32_t audio_direction_;
+    const uint32_t kind_;
     Clock::time_point keys_installed_{}; // Control thread only.
 
     std::mutex mutex_; // Guards everything down to last_validated_.
