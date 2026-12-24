@@ -4,8 +4,10 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace ghostmedia::win {
 
@@ -24,12 +26,20 @@ public:
     void render(uint64_t first_frame, PcmPacket &packet) override;
     CaptureStats stats() const;
 
+    // The same sound for one more stream, at its own pace. Each has to be read by one thread,
+    // and may outlive this.
+    std::unique_ptr<AudioSource> tap();
+
 private:
     void capture_thread();
     void capture_device();
+    void push(const float *samples, size_t frames);
+    void clear();
 
     Log log_;
     CaptureQueue queue_;
+    std::mutex taps_mutex_;
+    std::vector<std::weak_ptr<CaptureQueue>> taps_;
     std::string last_problem_;
     void *stop_event_ = nullptr;
     std::thread thread_;

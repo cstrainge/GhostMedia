@@ -58,6 +58,47 @@ LoopbackSource::~LoopbackSource() {
     CloseHandle(stop_event_);
 }
 
+namespace {
+
+class Tap final : public AudioSource {
+public:
+    explicit Tap(std::shared_ptr<CaptureQueue> queue) : queue_(std::move(queue)) {}
+    void render(uint64_t, PcmPacket &packet) override { queue_->pop(packet); }
+
+private:
+    const std::shared_ptr<CaptureQueue> queue_;
+};
+
+}
+
+std::unique_ptr<AudioSource> LoopbackSource::tap() {
+    auto queue = std::make_shared<CaptureQueue>();
+    const std::lock_guard lock(taps_mutex_);
+    std::erase_if(taps_, [](const auto &each) { return each.expired(); });
+    taps_.push_back(queue);
+    return std::make_unique<Tap>(std::move(queue));
+}
+
+void LoopbackSource::push(const float *samples, size_t frames) {
+    queue_.push(samples, frames);
+    const std::lock_guard lock(taps_mutex_);
+    for (const auto &each : taps_) {
+        if (const auto queue = each.lock()) {
+            queue->push(samples, frames);
+        }
+    }
+}
+
+void LoopbackSource::clear() {
+    queue_.clear();
+    const std::lock_guard lock(taps_mutex_);
+    for (const auto &each : taps_) {
+        if (const auto queue = each.lock()) {
+            queue->clear();
+        }
+    }
+}
+
 void LoopbackSource::render(uint64_t, PcmPacket &packet) {
     queue_.pop(packet);
 }
@@ -81,7 +122,7 @@ void LoopbackSource::capture_thread() {
                 }
                 retry_ms = kRetryMs;
             }
-            queue_.clear();
+            clear();
             (void)WaitForSingleObject(stop_event_, retry_ms);
         }
     }
@@ -137,7 +178,7 @@ void LoopbackSource::capture_device() {
             DWORD buffer_flags = 0;
             require(capture->GetBuffer(&data, &frames, &buffer_flags, nullptr, nullptr), "capture");
             const bool silent = (buffer_flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-            queue_.push(silent ? nullptr : reinterpret_cast<const float *>(data), frames);
+            push(silent ? nullptr : reinterpret_cast<const float *>(data), frames);
             require(capture->ReleaseBuffer(frames), "capture");
             require(capture->GetNextPacketSize(&pending), "capture");
         }

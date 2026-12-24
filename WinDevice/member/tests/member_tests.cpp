@@ -1,5 +1,6 @@
 // Two members talk over loopback TLS, each on its own thread.
 
+#include "audio_devices.h"
 #include "audio_streams.h"
 #include "member_channel.h"
 #include "member_network.h"
@@ -824,6 +825,121 @@ void test_network_join() {
     check(eventually([&] { return on_new.groups.current() != nullptr && on_new.groups.current()->version().revision == 2u; }), "and has the group");
 }
 
+// Counts from 1, so that every packet of the sound tells who made it.
+class ToneSpeakers final : public AudioSource {
+public:
+    void render(uint64_t first_frame, PcmPacket &packet) override {
+        for (size_t frame = 0u; frame < kFramesPerPacket; ++frame) {
+            packet[frame * 2u] = packet[frame * 2u + 1u] = tone_at(first_frame + frame);
+        }
+    }
+};
+
+class Recorder final : public MicrophoneSink {
+public:
+    uint64_t recording() const override { return now; }
+    void begin(uint64_t first) override { ear.begin(first); }
+    void end() override { ear.end(); }
+    void packet(uint64_t timestamp, std::span<const uint8_t> payload) override { ear.packet(timestamp, payload); }
+    std::atomic<uint64_t> now{0u};
+    Listener ear;
+};
+
+void test_devices() {
+    const Computer pc("pc"), mac("mac"), other("other");
+    const auto routes = [](bool sound, bool microphone) {
+        std::vector<gm_group_route> list;
+        if (sound) {
+            list.push_back({GM_GROUP_SOUND, 0u, 1u, 11u, 22u});
+            list.push_back({GM_GROUP_SOUND, 0u, 2u, 11u, 32u}); // The same speakers for two computers.
+        }
+        if (microphone) {
+            list.push_back({GM_GROUP_MICROPHONE, 1u, 0u, 24u, 13u});
+        }
+        return list;
+    };
+    const std::vector<const Computer *> all{&pc, &mac, &other};
+    const auto on = [&](uint32_t revision, bool sound, bool microphone) { return make_group(1u, revision, all, false, routes(sound, microphone)); };
+    Node::Shared shared;
+    Recorder recorder;
+    std::atomic<int> opened{0};
+    AudioDevices devices;
+    devices.speakers = 11u;
+    devices.open_speakers = [&] {
+        ++opened;
+        return std::make_unique<ToneSpeakers>();
+    };
+    devices.microphone = 13u;
+    devices.microphone_sink = &recorder;
+
+    // The other computers: speakers and a microphone, straight on the streams.
+    struct Far final : MemberPeer {
+        Far(const MemberLink &link, Listener &speaker, Tone &tone) : streams(link.channel, config(link, speaker, tone)) {}
+        static AudioStreamsConfig config(const MemberLink &link, Listener &speaker, Tone &tone) {
+            AudioStreamsConfig made;
+            made.tls = link.tls;
+            made.udp = link.udp;
+            made.host = link.host;
+            made.own_digest = link.own_digest;
+            made.peer_digest = link.peer_digest;
+            made.sink = [&](const AudioRoute &) { return &speaker; };
+            made.source = [&](const AudioRoute &) { return &tone; };
+            return made;
+        }
+        void poll() override { streams.poll(); }
+        void request(const gm_member_message &message) override { (void)streams.request(message); }
+        void event(const gm_member_message &message) override { (void)streams.event(message); }
+        void ended(const std::vector<gm_session_stream> &gone) override { streams.ended(gone); }
+        void group_changed() override { streams.group_changed(); }
+        AudioStreams streams;
+    };
+    struct Nothing final : MemberPeer {
+        void request(const gm_member_message &) override {}
+    };
+    Tone tone;
+    Listener mac_plays, other_plays;
+    const auto log = [](const std::string &line) { std::cout << "pc: " + line + "\n"; };
+    Node on_pc(pc, shared, on(1u, false, false), 1u, [&](MemberNetworkConfig &config, GroupHolder &) {
+        config.start = [&](const MemberLink &link) { return std::make_unique<AudioSession>(link, devices, log); };
+    });
+    const auto far = [&](Listener &speaker) {
+        return [&](MemberNetworkConfig &config, GroupHolder &groups) {
+            const MemberKey hub = pc.key;
+            config.start = [&, hub](const MemberLink &link) -> std::unique_ptr<MemberPeer> {
+                return link.peer == hub ? std::unique_ptr<MemberPeer>(std::make_unique<Far>(link, speaker, tone)) : std::make_unique<Nothing>();
+            };
+            (void)groups;
+        };
+    };
+    Node on_mac(mac, shared, on(1u, false, false), 2u, far(mac_plays)), on_other(other, shared, on(1u, false, false), 3u, far(other_plays));
+    check(eventually([&] { return on_pc.network->connected().size() == 2u; }), "both are connected");
+    recorder.now = 5u;
+    std::this_thread::sleep_for(500ms);
+    check(mac_plays.packets == 0 && recorder.ear.packets == 0 && opened == 0, "without routes nothing is shared");
+
+    check(on_pc.groups.offer(on(2u, true, true)) == GM_OK, "the hub adds the routes");
+    check(eventually([&] { return mac_plays.packets > 50 && other_plays.packets > 50; }) && opened == 2, "the sound reaches both, each at its own pace");
+    check(eventually([&] { return recorder.ear.packets > 50; }), "the app that already recorded hears the microphone");
+    recorder.now = 0u;
+    check(eventually([&] { return recorder.ear.ends == 1; }), "it ends with the recording");
+    const auto began = Clock::now();
+    recorder.now = 6u;
+    const int before = recorder.ear.packets;
+    check(eventually([&] { return recorder.ear.packets > before; }), "the next recording starts");
+    std::cout << "a recording got its first packet after " << (Clock::now() - began) / 1ms << " ms\n";
+    recorder.now = 7u;
+    check(eventually([&] { return recorder.ear.begins == 3 && recorder.ear.ends == 2; }), "one that follows at once starts afresh");
+
+    check(on_pc.groups.offer(on(3u, true, false)) == GM_OK, "the hub takes the microphone away");
+    check(eventually([&] { return recorder.ear.ends == 3; }), "it stops in the middle of a recording");
+    const int speakers = mac_plays.begins;
+    std::this_thread::sleep_for(300ms);
+    check(recorder.ear.begins == 3 && mac_plays.begins == speakers && mac_plays.ends == 0, "and the sound goes on untouched");
+    check(on_pc.groups.offer(on(4u, false, true)) == GM_OK, "the hub swaps them");
+    check(eventually([&] { return mac_plays.ends == 1 && other_plays.ends == 1 && recorder.ear.begins == 4; }), "the sound stops and the microphone returns");
+    check(mac_plays.wrong == 0 && other_plays.wrong == 0 && recorder.ear.wrong == 0, "all of it was right");
+}
+
 // The probe runs one session with a program on another computer, with a key and a group made
 // only for this. The Mac has the same one, and the steps are the same in both.
 //   probe --identity FOLDER                          prints this end's public key
@@ -1104,7 +1220,8 @@ int main(int argc, char **argv) {
                                                   {"conflict", test_conflict}, {"silence", test_silence}, {"removed", test_removed},
                                                   {"audio", test_audio},       {"audio_changes", test_audio_changes}, {"audio_path", test_audio_path},
                                                   {"network_meet", test_network_meet}, {"network_restart", test_network_restart},
-                                                  {"network_change", test_network_change}, {"network_join", test_network_join}};
+                                                  {"network_change", test_network_change}, {"network_join", test_network_join},
+                                                  {"devices", test_devices}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {
             std::map<std::string, std::string> args;
