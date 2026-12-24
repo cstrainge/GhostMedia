@@ -16,10 +16,13 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 using SSLContext = std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)>;
 using SSLConnection = std::unique_ptr<SSL, decltype(&SSL_free)>;
+using Digest = std::array<uint8_t, GM_SPKI_DIGEST_BYTES>;
+using Digests = std::vector<Digest>;
 
 constexpr unsigned char kAlpnWire[] = {
     GM_TLS_ALPN_BYTES,
@@ -28,7 +31,7 @@ constexpr unsigned char kAlpnWire[] = {
 constexpr auto kHandshakeTimeout = std::chrono::seconds(5);
 constexpr size_t kMaximumPreHandshakeBytes = 32u * 1024u;
 
-int expected_digest_index() {
+int allowed_digests_index() {
     static const int index = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
     return index;
 }
@@ -37,10 +40,9 @@ int verify_peer_certificate(int, X509_STORE_CTX *store) {
     SSL *ssl = static_cast<SSL *>(
         X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx()));
     SSL_CTX *context = ssl == nullptr ? nullptr : SSL_get_SSL_CTX(ssl);
-    const auto *expected_digest = context == nullptr
+    const auto *allowed_digests = context == nullptr
         ? nullptr
-        : static_cast<const std::array<uint8_t, GM_SPKI_DIGEST_BYTES> *>(
-              SSL_CTX_get_ex_data(context, expected_digest_index()));
+        : static_cast<const Digests *>(SSL_CTX_get_ex_data(context, allowed_digests_index()));
     STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(store);
     X509 *certificate = X509_STORE_CTX_get_current_cert(store);
     std::array<uint8_t, GM_SPKI_DIGEST_BYTES> actual_digest{};
@@ -48,16 +50,15 @@ int verify_peer_certificate(int, X509_STORE_CTX *store) {
     const CertificateProfileResult profile =
         ghostmedia::runtime::detail::certificate_profile(certificate);
     const bool accepted =
-        expected_digest != nullptr &&
+        allowed_digests != nullptr &&
         X509_STORE_CTX_get_error_depth(store) == 0 &&
         chain != nullptr &&
         sk_X509_num(chain) == 1 &&
         profile == CertificateProfileResult::valid &&
         ghostmedia::runtime::detail::certificate_spki_digest(certificate, actual_digest) &&
-        CRYPTO_memcmp(
-            actual_digest.data(),
-            expected_digest->data(),
-            actual_digest.size()) == 0;
+        std::any_of(allowed_digests->begin(), allowed_digests->end(), [&](const Digest &allowed) {
+            return CRYPTO_memcmp(actual_digest.data(), allowed.data(), actual_digest.size()) == 0;
+        });
     int error = X509_V_OK;
     if (!accepted) {
         error = profile == CertificateProfileResult::not_yet_valid
@@ -103,7 +104,7 @@ SSLContext make_context(
     bool server,
     EVP_PKEY *private_key,
     X509 *certificate,
-    const std::array<uint8_t, GM_SPKI_DIGEST_BYTES> &expected_digest) {
+    const Digests &allowed_digests) { // Must live as long as the context.
     SSLContext context(SSL_CTX_new(TLS_method()), SSL_CTX_free);
     if (!context ||
         SSL_CTX_set_min_proto_version(context.get(), TLS1_3_VERSION) != 1 ||
@@ -113,8 +114,8 @@ SSLContext make_context(
         SSL_CTX_check_private_key(context.get()) != 1 ||
         SSL_CTX_set_ex_data(
             context.get(),
-            expected_digest_index(),
-            const_cast<std::array<uint8_t, GM_SPKI_DIGEST_BYTES> *>(&expected_digest)) != 1) {
+            allowed_digests_index(),
+            const_cast<Digests *>(&allowed_digests)) != 1) {
         return SSLContext(nullptr, SSL_CTX_free);
     }
     SSL_CTX_set_options(
@@ -237,7 +238,9 @@ gm_status receive_encrypted_input(
 namespace ghostmedia::runtime {
 
 struct TlsSession::Impl {
-    std::array<uint8_t, GM_SPKI_DIGEST_BYTES> expected_digest{};
+    Digests allowed_digests;
+    Digest peer_digest{};
+    bool established = false;
     SSLContext context{nullptr, SSL_CTX_free};
     SSLConnection connection{nullptr, SSL_free};
     gm_runtime_tcp_socket *socket = nullptr;
@@ -254,25 +257,30 @@ gm_status TlsSession::create(
     bool server,
     gm_runtime_tcp_socket *connection,
     const Ed25519Identity &identity,
-    gm_bytes expected_peer_spki,
+    gm_bytes allowed_peer_spki,
     std::unique_ptr<TlsSession> &session) {
     session.reset();
     if (connection == nullptr ||
-        expected_peer_spki.data == nullptr ||
-        expected_peer_spki.size != GM_SPKI_DIGEST_BYTES) {
+        allowed_peer_spki.data == nullptr ||
+        allowed_peer_spki.size == 0u ||
+        allowed_peer_spki.size % GM_SPKI_DIGEST_BYTES != 0u ||
+        allowed_peer_spki.size / GM_SPKI_DIGEST_BYTES > GM_RUNTIME_TLS_MAX_PEERS) {
         return GM_BAD_ARGUMENT;
     }
 
     auto impl = std::make_unique<TlsSession::Impl>();
-    std::memcpy(
-        impl->expected_digest.data(),
-        expected_peer_spki.data,
-        impl->expected_digest.size());
+    impl->allowed_digests.resize(allowed_peer_spki.size / GM_SPKI_DIGEST_BYTES);
+    for (size_t index = 0u; index < impl->allowed_digests.size(); ++index) {
+        std::memcpy(
+            impl->allowed_digests[index].data(),
+            allowed_peer_spki.data + index * GM_SPKI_DIGEST_BYTES,
+            GM_SPKI_DIGEST_BYTES);
+    }
     impl->context = make_context(
         server,
         static_cast<EVP_PKEY *>(identity.native_private_key()),
         static_cast<X509 *>(identity.native_certificate()),
-        impl->expected_digest);
+        impl->allowed_digests);
     impl->connection = SSLConnection(
         impl->context ? SSL_new(impl->context.get()) : nullptr,
         SSL_free);
@@ -312,17 +320,17 @@ gm_status TlsSession::create(
 gm_status TlsSession::create_client(
     gm_runtime_tcp_socket *connection,
     const Ed25519Identity &identity,
-    gm_bytes expected_server_spki,
+    gm_bytes allowed_server_spki,
     std::unique_ptr<TlsSession> &session) {
-    return create(false, connection, identity, expected_server_spki, session);
+    return create(false, connection, identity, allowed_server_spki, session);
 }
 
 gm_status TlsSession::create_server(
     gm_runtime_tcp_socket *connection,
     const Ed25519Identity &identity,
-    gm_bytes expected_client_spki,
+    gm_bytes allowed_client_spki,
     std::unique_ptr<TlsSession> &session) {
-    return create(true, connection, identity, expected_client_spki, session);
+    return create(true, connection, identity, allowed_client_spki, session);
 }
 
 gm_status TlsSession::handshake() {
@@ -361,6 +369,12 @@ gm_status TlsSession::handshake() {
                 detail::set_last_error("TLS handshake: required ALPN was not negotiated");
                 return GM_UNAUTHORIZED;
             }
+            if (!detail::certificate_spki_digest(
+                    SSL_get0_peer_certificate(impl_->connection.get()),
+                    impl_->peer_digest)) {
+                return GM_INTERNAL;
+            }
+            impl_->established = true;
             return GM_OK;
         }
         const int error = SSL_get_error(impl_->connection.get(), result);
@@ -382,6 +396,15 @@ gm_status TlsSession::handshake() {
         }
     }
     return GM_LIMIT_EXCEEDED;
+}
+
+gm_status TlsSession::peer_spki(std::array<uint8_t, GM_SPKI_DIGEST_BYTES> &digest) const {
+    digest.fill(0u);
+    if (!impl_ || !impl_->established) {
+        return GM_STATE_CONFLICT;
+    }
+    digest = impl_->peer_digest;
+    return GM_OK;
 }
 
 gm_status TlsSession::send_all(gm_bytes plaintext) {
@@ -592,16 +615,18 @@ gm_status tls13_exporter_pair_with_pins(
         server_expected_client_spki.data,
         client_digest.size());
 
+    const Digests allowed_servers{server_digest};
+    const Digests allowed_clients{client_digest};
     SSLContext client_context = make_context(
         false,
         static_cast<EVP_PKEY *>(client_identity.native_private_key()),
         static_cast<X509 *>(client_identity.native_certificate()),
-        server_digest);
+        allowed_servers);
     SSLContext server_context = make_context(
         true,
         static_cast<EVP_PKEY *>(server_identity.native_private_key()),
         static_cast<X509 *>(server_identity.native_certificate()),
-        client_digest);
+        allowed_clients);
     SSLConnection client(client_context ? SSL_new(client_context.get()) : nullptr, SSL_free);
     SSLConnection server(server_context ? SSL_new(server_context.get()) : nullptr, SSL_free);
     if (!client || !server ||

@@ -3,6 +3,8 @@
 
 #include <ghostmedia/gm_core.h>
 
+#define GM_RUNTIME_TLS_MAX_PEERS 256u
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -59,6 +61,19 @@ gm_status gm_runtime_tls_server_create(gm_runtime_tcp_socket *connection,
                                        const gm_runtime_identity *identity,
                                        gm_bytes expected_client_spki,
                                        gm_runtime_tls_session **out_session);
+/* The same, but the other end may have any of these keys: 1 to GM_RUNTIME_TLS_MAX_PEERS SPKI
+ * digests in a row. The list is copied. It may have changed by the time the handshake is done,
+ * so check gm_runtime_tls_peer_spki against the present one before using the session. */
+gm_status gm_runtime_tls_client_create_any(gm_runtime_tcp_socket *connection,
+                                           const gm_runtime_identity *identity,
+                                           gm_bytes allowed_server_spki,
+                                           gm_runtime_tls_session **out_session);
+gm_status gm_runtime_tls_server_create_any(gm_runtime_tcp_socket *connection,
+                                           const gm_runtime_identity *identity,
+                                           gm_bytes allowed_client_spki,
+                                           gm_runtime_tls_session **out_session);
+/* The SPKI digest at the other end. GM_STATE_CONFLICT before a successful handshake. */
+gm_status gm_runtime_tls_peer_spki(const gm_runtime_tls_session *session, gm_mut_bytes output);
 gm_status gm_runtime_tls_handshake(gm_runtime_tls_session *session);
 gm_status gm_runtime_tls_send_all(gm_runtime_tls_session *session, gm_bytes plaintext);
 gm_status gm_runtime_tls_receive(gm_runtime_tls_session *session, gm_mut_bytes output,
