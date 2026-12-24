@@ -80,6 +80,7 @@ final class MemberMedia: HubSession, @unchecked Sendable {
     // Guarded by lock.
     private var commands: [Command] = []
     private var events: [Event] = []
+    private var drops: [String] = []
     private var queues: [UInt32: [MicrophonePacket]] = [:]
     private var isExiting = false
     private var published = ReceiverMetrics()
@@ -133,6 +134,7 @@ final class MemberMedia: HubSession, @unchecked Sendable {
     }
 
     var latestMetrics: ReceiverMetrics { lock.withLock { published } }
+    var latestDrops: [String] { lock.withLock { drops } }
     var failureDescription: String? { lock.withLock { failure } }
 
     // MARK: - The hub's thread
@@ -228,6 +230,7 @@ final class MemberMedia: HubSession, @unchecked Sendable {
             let isPeer = received.host == peerHost && received.port == peerPort
             if !isPeer || !budget.take(nowNanoseconds: now) || !accept(received, now: now) {
                 metrics.droppedDatagrams += 1
+                note(dropped: received, isPeer: isPeer)
             }
         }
         for id in receivers.keys {
@@ -244,6 +247,18 @@ final class MemberMedia: HubSession, @unchecked Sendable {
             try publish()
         }
         return true
+    }
+
+    /// Keeps what is needed to explain the latest drops, without any contents.
+    private func note(dropped received: ReceivedDatagram, isPeer: Bool) {
+        let header = received.header, id = header.streamID
+        let keys = receivers[id]?.keys ?? senders[id]?.keys
+        let text = "\(header.kind) on \(id), epoch \(header.keyEpoch) of \(keys?.epochs.map(\.epoch) ?? []), "
+            + "active \(keys?.active ?? 0), isPeer \(isPeer), proving \(senders[id]?.probe != nil), time \(header.mediaTimestamp)"
+        lock.withLock {
+            if drops.count == 20 { drops.removeFirst() }
+            drops.append(text)
+        }
     }
 
     private func publish() throws {

@@ -344,12 +344,13 @@ private let environment = ProcessInfo.processInfo.environment
         if let time = openAt, .now >= time {
             openAt = .distantFuture
             station.run { streams, _ in
-                streams.openSound(from: 23, to: 12, playoutTargetMilliseconds: 40, firstMediaTimestamp: 0)
+                streams.openSound(from: 23, to: 12, playoutTargetMilliseconds: 120, firstMediaTimestamp: 0)
             }
         }
         let tens = Int((ContinuousClock.now - began).components.seconds) / 10
         if tens > reported {
             reported = tens
+            print("probe drops: \(station.ask { $0.media?.latestDrops ?? [] })")
             print("probe \(tens * 10) s: tone \(tone?.sent ?? 0), \(station.metrics)")
         }
         fflush(stdout)
