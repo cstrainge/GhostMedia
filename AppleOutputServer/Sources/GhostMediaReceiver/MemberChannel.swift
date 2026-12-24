@@ -149,12 +149,14 @@ final class MemberChannel {
         do { try send(event) } catch is MemberSession.SendError {}
     }
 
-    /// `work` then goes on until the other end has answered.
+    /// `work` then goes on until the other end has answered. Nobody hears the answers to earlier
+    /// requests any more, because whoever asked may be gone.
     func close(reason: String = "") throws {
         guard !hasEnded, !isClosing else { return }
         isClosing = true
         if endReason.isEmpty { endReason = reason }
         queue = []
+        waiting = waiting.map { ($0.message, nil) }
         var message = MemberMessage.request(.sessionClose)
         try message.setReason(reason)
         do {
