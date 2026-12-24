@@ -17,6 +17,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private let input: LiveInput?
     private let clipboard: LiveClipboard?
     private let own = OwnDevices()
+    private let name: String
     @MainActor private lazy var advertisement = OutputServerAdvertisement()
     @MainActor private lazy var browser = ComputerBrowser()
     private let lock = NSLock()
@@ -29,6 +30,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private var state = OutputServerState.stopped
     private var continuations: [UUID: AsyncStream<OutputServerSnapshot>.Continuation] = [:]
 
+    /// `name` is public, so it must not identify the owner or this Mac.
     /// `configuration` is evaluated at each start, off the main thread. Nil means that no
     /// computer is approved yet.
     public init(
@@ -36,6 +38,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         camera: LiveCamera? = nil,
         input: LiveInput? = nil,
         clipboard: LiveClipboard? = nil,
+        name: String = "GhostMedia",
         configuration: @escaping @Sendable () throws -> MemberConfiguration?
     ) throws {
         self.microphone = microphone
@@ -43,6 +46,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         self.input = input
         self.clipboard = clipboard
         self.configuration = configuration
+        self.name = name
         output = try AppleAudioOutput()
         sink = PausableSink(output)
         // Opening and closing the microphone disturbs the speakers, so record how much.
@@ -151,7 +155,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     /// does that.
     @MainActor private func announce(port: UInt16, generation: Int) {
         guard lock.withLock({ self.generation == generation }) else { return }
-        advertisement.start(configuration: OutputServerAdvertisementConfiguration(port: port))
+        advertisement.start(configuration: OutputServerAdvertisementConfiguration(name: name, port: port))
         browser.onChange = { [weak self] computers in
             guard let self else { return }
             let found = computers.filter { $0.version == OutputServerAdvertisement.version }.flatMap { computer in

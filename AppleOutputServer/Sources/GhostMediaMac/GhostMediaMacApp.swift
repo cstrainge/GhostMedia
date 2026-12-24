@@ -1,5 +1,6 @@
 import AppKit
 import GhostMediaAppleCore
+import GhostMediaAppleSecurity
 import GhostMediaAppleUI
 import GhostMediaClipboard
 import GhostMediaInput
@@ -127,16 +128,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 requestAccess: MacInputDesk.requestAccess)
             let pasteboard = MacPasteboard()
             let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }
+            // Beside an installed version, with nothing in common but the devices.
+            let isTrial = Bundle.main.bundleIdentifier == "com.ghostmedia.trial"
             let pairing = LocalPairing(
+                store: isTrial ? KeychainSecureStore(service: "com.ghostmedia.trial") : KeychainSecureStore(),
                 microphone: microphone, camera: camera, input: input, clipboard: clipboard)
             let model = OutputServerModel(
                 service: try LiveOutputServer(
                     microphone: microphone, camera: camera, input: input,
-                    clipboard: clipboard
+                    clipboard: clipboard, name: isTrial ? "GhostMedia trial" : "GhostMedia"
                 ) {
-                    try pairing.memberConfiguration()
+                    try isTrial
+                        ? pairing.memberConfiguration(tcpPort: 51_857, udpPort: 51_858)
+                        : pairing.memberConfiguration()
                 },
-                pairing: pairing
+                pairing: pairing,
+                warning: isTrial ? "Trial version. It has its own pairing and settings." : nil
             )
             return (model, input)
         } catch {
