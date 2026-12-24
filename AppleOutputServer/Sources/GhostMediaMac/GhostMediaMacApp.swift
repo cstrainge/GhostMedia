@@ -105,7 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The service belongs to the app, not to a window that can be closed.
         Task { await model.run() }
-        if Self.wasOpenedAtLogin { NSApplication.shared.windows.filter(\.canBecomeMain).forEach { $0.close() } }
+        if Self.wasOpenedAtLogin {
+            NSApplication.shared.windows.filter(\.canBecomeMain).forEach { $0.close() }
+        } else {
+            // It has no Dock icon, so macOS does not always bring its window forward.
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
     }
 
     /// True only while the launch event is being handled.
