@@ -51,7 +51,7 @@ public struct OutputServerRootView: View {
                         healthGrid(health)
                         Divider()
                     }
-                    LoginItemView()
+                    if model.warning == nil { LoginItemView() }  // Not for a trial.
                 }
                 .frame(width: 330, alignment: .leading)
                 if model.pairing != nil || model.pairingError != nil {

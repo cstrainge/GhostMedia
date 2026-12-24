@@ -174,13 +174,18 @@ struct ClientView: View {
     private var entry: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Pair with a client").font(.headline)
-            Text("Paste the ID that GhostMedia shows on the client, then enter this server's ID there.")
+            Text("Paste the ID that GhostMedia shows on the client and click Pair. Enter this server's ID there too.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Client's ID", text: $enteredID, axis: .vertical).font(.body.monospaced())
             TextField("Name", text: $label)
-            Button("Review…") { Task { candidate = await model.checkPeerID(enteredID) } }
-                .disabled(enteredID.isEmpty)
+            HStack {
+                Button("Pair…") { Task { candidate = await model.checkPeerID(enteredID) } }
+                    .disabled(enteredID.isEmpty)
+                if enteredID.isEmpty {
+                    Text("Paste the client's ID first.").font(.callout).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
