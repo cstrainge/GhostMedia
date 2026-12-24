@@ -168,6 +168,12 @@ and the certificate too if the installer added it.
 
 To see what happened, install with `msiexec /i GhostMedia-<version>-x64.msi /l*v install.log`.
 
+## Trying a version beside the installed one
+
+With the environment variable `GHOSTMEDIA_TRIAL` set, `GhostMedia.exe` and `GhostMediaPair.exe`
+use files, settings and a pairing of their own, and TCP port 51857. The installed version keeps
+the camera while it runs. Both play the PC's sound, so the other computer can hear it twice.
+
 ## Pairing
 
 Run `GhostMediaPair` (in `tools/pair/`) once, in a terminal. It shows this PC's ID, asks

@@ -32,6 +32,7 @@ constexpr uint16_t kPlayoutTargetMs = 120u; // Rides out ordinary Wi-Fi delays.
 // Measured with 14 claps on 2026-12-22: the voice reached an app 111 ms after the picture.
 constexpr auto kPictureDelay = milliseconds(110);
 constexpr uint16_t kPort = 51837u; // Any other will do if another program has it.
+constexpr uint16_t kTrialPort = 51857u;
 constexpr uintmax_t kMaxLogBytes = 2'000'000u;
 
 std::string computer_name() {
@@ -216,6 +217,11 @@ void Streamer::stream_while_paired() {
     std::unique_ptr<CameraInWindows> camera_in_windows;
     devices.camera = groups.device_id("camera"); // Keeps its route while it does not work.
     try {
+        // Windows has one GhostMedia camera, which the installed version may be using.
+        if (const HANDLE installed = trial() ? OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\GhostMediaApp") : nullptr; installed != nullptr) {
+            CloseHandle(installed);
+            throw std::runtime_error("the installed version has it");
+        }
         camera = std::make_unique<CameraFeeder>(kPictureDelay, log);
         camera_in_windows = std::make_unique<CameraInWindows>(log);
         devices.camera_sink = camera.get();
@@ -226,7 +232,7 @@ void Streamer::stream_while_paired() {
     HubConfig config;
     config.identity = identity.get();
     config.label = computer_name();
-    config.port = kPort;
+    config.port = trial() ? kTrialPort : kPort;
     config.log = log;
     // The last address needs no search. Every other time, look whether there is a new one.
     config.find = [this, search = false](const std::atomic<bool> &stop) mutable {
