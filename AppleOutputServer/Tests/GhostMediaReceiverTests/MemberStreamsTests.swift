@@ -18,7 +18,7 @@ private final class MemoryStore: SecureValueStore, @unchecked Sendable {
 }
 
 /// Plays into nothing at the real 48 kHz. Used on the hub's thread only.
-private final class SilentSpeakers: PlayoutSink, @unchecked Sendable {
+final class SilentSpeakers: PlayoutSink, @unchecked Sendable {
     let route: AudioOutputRoute? = AudioOutputRoute(
         epoch: 1, sampleRate: 48_000, deviceBufferFrames: 256, deviceLatencyFrames: nil)
     let underflowEvents: UInt64 = 0

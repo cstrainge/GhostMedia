@@ -26,6 +26,8 @@ final class MemberServer: @unchecked Sendable {
         var camera: LiveCamera?
         var clipboard: LiveClipboard?
         var input: LiveInput?
+        /// Feeds the device that provides sound.
+        var sound: (any SoundSource)?
     }
 
     /// A computer that has a session with this one.
@@ -100,7 +102,8 @@ final class MemberServer: @unchecked Sendable {
                         identity: identity, hub: hub,
                         devices: MemberDevices(
                             list: devices.list, microphone: devices.microphone, camera: devices.camera,
-                            clipboard: devices.clipboard, input: devices.input, dial: link.dial, keepsShared: true)
+                            clipboard: devices.clipboard, input: devices.input, sound: devices.sound, dial: link.dial,
+                            keepsShared: true)
                     ) { event in
                         let isNew = peers.change(key) {
                             switch event {

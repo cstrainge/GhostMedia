@@ -16,10 +16,11 @@ private func settled(_ devices: OwnDevices, camera: MemberDevice.State) -> [Memb
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let first = settled(OwnDevices(defaults: defaults) { $0 == .sound ? .ready : .notPermitted }, camera: .notPermitted)
-    #expect(first.map(\.kind) == [.sound, .microphone, .camera])
-    #expect(first.map(\.part) == [.uses, .provides, .provides])
-    #expect(first.map(\.state) == [.ready, .notPermitted, .notPermitted])
-    #expect(Set(first.map(\.id)).count == 3 && !first.contains { $0.id == 0 })
+    #expect(first.map(\.kind) == [.sound, .microphone, .camera, .sound])
+    #expect(first.map(\.part) == [.uses, .provides, .provides, .provides])
+    #expect(first.map(\.state) == [.ready, .notPermitted, .notPermitted, .ready])
+    #expect(first[3].label.hasSuffix("(stand-in)"))
+    #expect(Set(first.map(\.id)).count == 4 && !first.contains { $0.id == 0 })
     // After a restart, with a permission more.
     let second = settled(OwnDevices(defaults: defaults) { _ in .ready }, camera: .ready)
     #expect(second.map(\.id) == first.map(\.id) && second.allSatisfy { $0.state == .ready })
@@ -39,7 +40,7 @@ private func settled(_ devices: OwnDevices, camera: MemberDevice.State) -> [Memb
         return .ready
     }
     let began = ContinuousClock.now
-    for _ in 0..<100 { #expect(devices.list().map(\.state) == [.ready, .ready, .missing]) }
+    for _ in 0..<100 { #expect(devices.list().map(\.state) == [.ready, .ready, .missing, .ready]) }
     #expect(ContinuousClock.now - began < .seconds(1))
     stuck.signal()
     for _ in 0..<100 { stuck.signal() }

@@ -12,11 +12,13 @@ struct MemberDevices {
     var camera: LiveCamera?
     var clipboard: LiveClipboard?
     var input: LiveInput?
+    var sound: (any SoundSource)?
     /// Opens another connection to the computer of this session. Only the end that opened the
     /// session needs it. Called on a thread of its own.
     var dial: (@Sendable () throws -> SecureConnection)?
     /// Whether the end that opened the session shares the clipboard and input on its own,
-    /// wherever a route allows it, and asks again after a refusal.
+    /// wherever a route allows it, and asks again after a refusal. Either end sends its sound
+    /// the same way.
     var keepsShared = false
 }
 
@@ -48,6 +50,8 @@ final class MemberStreams: MemberHandler {
         var hasProvedPath = false
         var firstMediaTimestamp: UInt64 = 0
         var video: VideoProfile?
+        /// The speakers that sound from here goes to.
+        var speakers: UInt64 = 0
         /// Counts the connections that this end opened for it.
         var connection = 0
         var startAgainAt: ContinuousClock.Instant?
@@ -84,6 +88,9 @@ final class MemberStreams: MemberHandler {
     private var nextLook = ContinuousClock.now
     private var asking: Set<DeviceKind> = []
     private var asksAgainAt: [DeviceKind: ContinuousClock.Instant] = [:]
+    /// The same for sound, by the other computer's speakers.
+    private var offering: Set<UInt64> = []
+    private var offersAgainAt: [UInt64: ContinuousClock.Instant] = [:]
 
     init(
         identity: AppleOutputIdentity, hub: MediaHub, devices: MemberDevices,
@@ -129,14 +136,17 @@ final class MemberStreams: MemberHandler {
         (open.streamKind, open.fromDevice, open.toDevice) = (.sound, from, to)
         open.setAudioProfile(Self.soundProfile)
         open.playoutTargetMilliseconds = playoutTargetMilliseconds
+        offering.insert(to)
         channel.request(open) { [unowned self] opened in
+            offering.remove(to)
             guard opened.form == .result else {
+                offersAgainAt[to] = .now + Self.retryInterval
                 return onEvent(.refused(.sound, code: opened.errorCode, isRetryable: opened.isRetryable))
             }
             // A new configuration may have ended it before the answer came.
             guard channel.stream(opened.streamID) != nil else { return }
             var stream = Stream(kind: .sound, isSentHere: true)
-            stream.firstMediaTimestamp = firstMediaTimestamp
+            (stream.firstMediaTimestamp, stream.speakers) = (firstMediaTimestamp, to)
             streams[opened.streamID] = stream
             try media?.send(.transmit(
                 streamID: opened.streamID, kind: .sound, epoch: keys(opened.streamID, 1, isSentHere: true)))
@@ -172,7 +182,28 @@ final class MemberStreams: MemberHandler {
             }
             streams[id]!.isStarted = true
             media?.send(.start(streamID: id, firstMediaTimestamp: nil))
+            if let media, let sound = devices.sound {
+                sound.start(for: listener(id)) { [weak media] in media?.transmit($0, on: id) }
+            }
             onEvent(.sending(streamID: id, .sound))
+        }
+    }
+
+    private func listener(_ id: UInt32) -> String { "\(channel.sessionID.base64EncodedString()) \(id)" }
+
+    /// Sends the sound of this computer wherever a route takes it.
+    private func keepSending() {
+        guard devices.keepsShared, devices.sound != nil, channel.isReady, channel.isInStep,
+            let group = channel.group?.configuration, let own = group.position(ofPublicKey: ownKey),
+            let peer = group.position(ofPublicKey: channel.peerKey)
+        else { return }
+        for route in group.routes where route.kind == .sound && route.from == own && route.to == peer {
+            let to = route.toDevice
+            guard !offering.contains(to), offersAgainAt[to].map({ $0 <= .now }) ?? true,
+                !streams.values.contains(where: { $0.kind == .sound && $0.isSentHere && $0.speakers == to }),
+                isWorking(route.fromDevice, .sound, .provides)
+            else { continue }
+            openSound(from: route.fromDevice, to: to, playoutTargetMilliseconds: 120, firstMediaTimestamp: 0)
         }
     }
 
@@ -317,6 +348,7 @@ final class MemberStreams: MemberHandler {
         }
         try tellAboutDevices()
         keepShared()
+        keepSending()
         if let failure = media?.failureDescription { throw ReceiverError.mediaWorkerFailed(failure) }
         for event in media?.takeEvents() ?? [] {
             switch event {
@@ -405,6 +437,9 @@ final class MemberStreams: MemberHandler {
         case .camera: devices.camera?.stop(for: channel.sessionID)
         case .clipboard: devices.clipboard?.stop(for: channel.sessionID)
         case .input: devices.input?.stop(for: channel.sessionID)
+        case .sound where stream.isSentHere:
+            devices.sound?.stop(for: listener(id))
+            offersAgainAt[stream.speakers] = .now + Self.retryInterval
         default: break
         }
         streams[id]!.startAgainAt = nil

@@ -19,6 +19,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     private let input: LiveInput?
     private let clipboard: LiveClipboard?
     private let own = OwnDevices()
+    private let melody = MelodySource()
     private let name: String
     @MainActor private lazy var advertisement = OutputServerAdvertisement()
     @MainActor private lazy var browser = ComputerBrowser()
@@ -116,7 +117,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
                     configuration.server, sink: sink,
                     devices: .init(
                         list: { [own] in own.list() }, microphone: microphone, camera: camera,
-                        clipboard: clipboard, input: input),
+                        clipboard: clipboard, input: input, sound: melody),
                     find: { [weak self] in self?.addresses ?? [] },
                     onEvent: { [weak self] in self?.handle($0, generation: generation) }
                 )

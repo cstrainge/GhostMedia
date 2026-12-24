@@ -3,7 +3,7 @@ import CoreAudio
 import Foundation
 import GhostMediaProtocolBridge
 
-/// The speakers, microphone and camera of this Mac, as `device.list` shows them. All three are
+/// The devices of this Mac, as `device.list` shows them. All of them are
 /// always there, so that a route can be made before anyone needs the device.
 ///
 /// Their IDs are random and stay the same for good, because routes name them. They are no
@@ -16,6 +16,8 @@ final class OwnDevices: @unchecked Sendable {
         (.sound, .uses, "speakers", "Speakers"),
         (.microphone, .provides, "microphone", "Microphone"),
         (.camera, .provides, "camera", "Camera"),
+        // A driver will take over its ID, so that routes stay. No other app can use it until then.
+        (.sound, .provides, "virtual-speakers", "Virtual speakers (stand-in)"),
     ]
 
     private let ids: [String: UInt64]
@@ -50,7 +52,12 @@ final class OwnDevices: @unchecked Sendable {
     func list() -> [MemberDevice] {
         lookForCamera()
         return Self.all.map {
-            let state = $0.kind == .camera ? lock.withLock { camera } : look($0.kind)
+            let state: MemberDevice.State
+            switch ($0.kind, $0.part) {
+            case (.camera, _): state = lock.withLock { camera }
+            case (.sound, .provides): state = .ready
+            default: state = look($0.kind)
+            }
             return MemberDevice(id: ids[$0.name]!, kind: $0.kind, part: $0.part, state: state, label: $0.label)
         }
     }

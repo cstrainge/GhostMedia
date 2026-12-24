@@ -19,7 +19,8 @@ private final class Home: @unchecked Sendable {
     let street: Street
     private let lock = NSLock()
     private var approved: [Data: String] = [:]
-    private var server: MemberServer?
+    let melody = MelodySource()
+    private(set) var server: MemberServer?
 
     init(_ street: Street) throws {
         self.street = street
@@ -41,7 +42,14 @@ private final class Home: @unchecked Sendable {
                 identity: identity, groups: groups, approved: { [unowned self] in lock.withLock { approved } },
                 onAdmitted: { [unowned self] digest in lock.withLock { approved[digest] = nil } },
                 tcpPort: 0, udpPort: 0),
-            sink: SilentOutput(), devices: .init(list: { [] }), find: { [street] in street.addresses },
+            sink: SilentSpeakers(), devices: .init(
+                list: {
+                    [
+                        MemberDevice(id: 11, kind: .sound, part: .provides, state: .ready, label: "Virtual speakers"),
+                        MemberDevice(id: 12, kind: .sound, part: .uses, state: .ready, label: "Speakers"),
+                    ]
+                }, sound: melody),
+            find: { [street] in street.addresses },
             onEvent: { _ in })
         server = made
         street.add(try made.port())
@@ -116,4 +124,39 @@ private func eventually(_ seconds: Double = 12, _ condition: () -> Bool) -> Bool
     Thread.sleep(forTimeInterval: 1)
     #expect(pc.labels == ["Old hub", "PC"])
     homes.forEach { $0.stop() }
+}
+
+@Test func soundGoesWhereARouteTakesItAndNowhereElse() throws {
+    let street = Street()
+    let (mac, pc) = (try Home(street), try Home(street))
+    try mac.groups.create(by: mac.identity, label: "Mac")
+    mac.approve(pc, "PC")
+    pc.approve(mac, "Mac")
+    try mac.start()
+    try pc.start()
+    #expect(eventually { pc.labels == ["Mac", "PC"] && mac.server!.peers.count == 1 })
+    Thread.sleep(forTimeInterval: 0.5)
+    #expect(!mac.melody.isPlaying && !pc.melody.isPlaying, "nothing plays without a route")
+
+    let there = GroupDraft.Route(kind: .sound, from: mac.key, to: pc.key, fromDevice: 11, toDevice: 12)
+    let back = GroupDraft.Route(kind: .sound, from: pc.key, to: mac.key, fromDevice: 11, toDevice: 12)
+    try mac.groups.edit(by: mac.identity) { $0.add(there); $0.add(back) }
+    func heard(_ home: Home) -> ReceiverMetrics { home.server!.peers[0].metrics }
+    #expect(eventually { [mac, pc].allSatisfy { heard($0).audioPackets > 200 } }, "\(heard(pc)) \(heard(mac))")
+    #expect([mac, pc].allSatisfy { heard($0).missingPackets == 0 && heard($0).droppedDatagrams == 0 })
+
+    try mac.groups.edit(by: mac.identity) { $0.remove(there) }
+    #expect(eventually { pc.server!.peers[0].playing.isEmpty && !mac.melody.isPlaying })
+    #expect(pc.melody.isPlaying && !mac.server!.peers[0].playing.isEmpty, "the other way goes on")
+    [mac, pc].forEach { $0.stop() }
+    #expect(eventually { !pc.melody.isPlaying })
+}
+
+@Test func theMelodyIsQuietAndDoesNotClick() {
+    let samples = (0..<200).flatMap { packet -> [Int] in
+        let data = MelodySource.packet(at: packet * 240)
+        return stride(from: 0, to: data.count, by: 4).map { Int(Int16(bitPattern: UInt16(data[$0]) | UInt16(data[$0 + 1]) << 8)) }
+    }
+    let steps = zip(samples, samples.dropFirst()).map { abs($0 - $1) }
+    #expect(samples.max()! > 1_000 && samples.max()! < 2_000 && steps.max()! < 200)
 }
