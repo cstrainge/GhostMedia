@@ -75,6 +75,8 @@ public:
     EpochPtr adopt_keys();
     gm_status send(Epoch &keys, uint32_t kind, uint64_t timestamp, gm_bytes payload);
 
+    // Starts the time for the first proof now, if none was sent yet. Sending thread.
+    void begin_path();
     // Drives path validation without blocking. Returns false once it has failed.
     bool poll_path(Clock::time_point now);
     bool wait_until_validated(std::chrono::milliseconds timeout);

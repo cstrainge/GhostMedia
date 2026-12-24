@@ -328,7 +328,7 @@ void MemberChannel::own_request(const gm_member_message &message) {
     }
 }
 
-void MemberChannel::answer(gm_member_message result) {
+void MemberChannel::answer(gm_member_message result, const std::function<void(uint32_t)> &prepare) {
     if (ended_ || session_.phase == GM_SESSION_CLOSED) {
         return;
     }
@@ -339,6 +339,9 @@ void MemberChannel::answer(gm_member_message result) {
         return;
     }
     require(status, "answering a request");
+    if (prepare) {
+        prepare(result.stream_id);
+    }
     send(result);
 }
 

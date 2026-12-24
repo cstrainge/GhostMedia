@@ -1,14 +1,19 @@
 // Two members talk over loopback TLS, each on its own thread.
 
+#include "audio_streams.h"
 #include "member_channel.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <crtdbg.h>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -38,6 +43,7 @@ void require(gm_status status, const char *what) {
 struct Destroy {
     void operator()(gm_runtime_identity *value) const { gm_runtime_identity_destroy(value); }
     void operator()(gm_runtime_tcp_socket *value) const { gm_runtime_tcp_socket_destroy(value); }
+    void operator()(gm_runtime_udp_socket *value) const { gm_runtime_udp_socket_destroy(value); }
     void operator()(gm_runtime_tls_session *value) const { gm_runtime_tls_session_destroy(value); }
 };
 
@@ -50,15 +56,28 @@ struct Computer {
     explicit Computer(std::string label) : name(std::move(label)) {
         gm_runtime_identity *made = nullptr;
         require(gm_runtime_identity_generate(&made), "identity");
+        use(made);
+    }
+    // Another computer, of which only the key is known.
+    Computer(std::string label, const MemberKey &known) : key(known), name(std::move(label)) {
+        require(gm_group_key_digest({key.data(), key.size()}, {digest.data(), digest.size()}), "digest");
+    }
+    // Takes the identity over.
+    void use(gm_runtime_identity *made) {
         identity.reset(made);
         require(gm_runtime_identity_public_key(made, {key.data(), key.size()}), "key");
         require(gm_runtime_identity_spki_sha256(made, {digest.data(), digest.size()}), "digest");
+        std::array<uint8_t, GM_SPKI_DIGEST_BYTES> from_key{};
+        require(gm_group_key_digest({key.data(), key.size()}, {from_key.data(), from_key.size()}), "digest");
+        check(from_key == digest, "the key alone gives the same digest");
     }
 };
 
+using GroupId = std::array<uint8_t, GM_GROUP_ID_BYTES>;
+
 // members[0] is the hub, and members[1] the backup if there is one.
 SignedGroup::Ptr make_group(uint32_t term, uint32_t revision, const std::vector<const Computer *> &members, bool with_backup = false,
-                            std::vector<gm_group_route> routes = {}, uint8_t id = 7u) {
+                            std::vector<gm_group_route> routes = {}, uint8_t id = 7u, const GroupId *whole_id = nullptr) {
     std::vector<gm_group_member> list;
     for (size_t index = 0u; index < members.size(); ++index) {
         gm_group_member member{};
@@ -71,6 +90,9 @@ SignedGroup::Ptr make_group(uint32_t term, uint32_t revision, const std::vector<
     config.struct_size = sizeof(config);
     config.abi_version = GM_ABI_VERSION;
     std::memset(config.group_id, id, sizeof(config.group_id));
+    if (whole_id != nullptr) {
+        std::copy(whole_id->begin(), whole_id->end(), config.group_id);
+    }
     config.term = term;
     config.revision = revision;
     config.members = list.data();
@@ -80,12 +102,45 @@ SignedGroup::Ptr make_group(uint32_t term, uint32_t revision, const std::vector<
     return SignedGroup::sign(config, members[0]->identity.get());
 }
 
+// Every sample follows from its position, so the other end can check it.
+int16_t tone_at(uint64_t frame) { return static_cast<int16_t>(std::lround(1500.0 * std::sin(static_cast<double>(frame % 48'000u) * 0.0575958653))); }
+
+class Tone final : public PacketSource {
+public:
+    void render(uint64_t first_frame, std::span<uint8_t> payload) override {
+        const size_t channels = payload.size() / 480u;
+        for (size_t sample = 0u; sample * 2u < payload.size(); ++sample) {
+            const auto value = static_cast<uint16_t>(tone_at(first_frame + sample / channels));
+            payload[sample * 2u] = static_cast<uint8_t>(value & 0xffu);
+            payload[sample * 2u + 1u] = static_cast<uint8_t>(value >> 8u);
+        }
+    }
+};
+
+class Listener final : public PacketSink {
+public:
+    void begin(uint64_t) override { ++begins; }
+    void end() override { ++ends; }
+    void packet(uint64_t timestamp, std::span<const uint8_t> payload) override {
+        const size_t channels = payload.size() / 480u;
+        bool right = true;
+        for (size_t sample = 0u; sample * 2u < payload.size(); ++sample) {
+            const auto value = static_cast<int16_t>(payload[sample * 2u] | payload[sample * 2u + 1u] << 8u);
+            right = right && value == tone_at(timestamp + sample / channels);
+            peak = std::max<int>(peak, std::abs(int{value}));
+        }
+        ++packets;
+        wrong += right ? 0 : 1;
+    }
+    std::atomic<int> begins{0}, ends{0}, packets{0}, wrong{0}, peak{0};
+};
+
 // One end of a session, on a thread of its own. Its handler accepts every stream.
 class End final : public MemberHandler {
 public:
     End(const Computer &self, const Computer &peer, gm_runtime_tcp_socket *socket, bool opener, SignedGroup::Ptr group,
-        std::function<void(MemberChannelConfig &, GroupHolder &)> adjust)
-        : groups(std::move(group)), self_(self), peer_(peer), socket_(socket) {
+        std::function<void(MemberChannelConfig &, GroupHolder &)> adjust, std::function<void(End &, AudioStreamsConfig &)> audio = {})
+        : with_audio_(std::move(audio)), groups(std::move(group)), self_(self), peer_(peer), socket_(socket) {
         config_.opener = opener;
         config_.own_key = self.key;
         config_.peer_key = peer.key;
@@ -94,6 +149,14 @@ public:
         config_.log = [this](const std::string &line) { std::cout << self_.name + ": " + line + "\n"; };
         if (adjust) {
             adjust(config_, groups);
+        }
+        if (with_audio_) {
+            gm_runtime_udp_socket *made = nullptr;
+            uint16_t port = config_.udp_port > 2000u ? static_cast<uint16_t>(config_.udp_port) : uint16_t{0u};
+            require(gm_runtime_udp_bind_ipv4(port, 20u, &made), "UDP");
+            udp_.reset(made);
+            require(gm_runtime_udp_local_port(made, &port), "UDP port");
+            config_.udp_port = port;
         }
         thread_ = std::thread([this] { run(); });
     }
@@ -133,23 +196,74 @@ public:
         }
     }
     void request(const gm_member_message &message) override {
-        gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
-        if (message.kind == GM_MEMBER_STREAM_OPEN && message.stream_kind == GM_GROUP_CAMERA) {
-            channel_->refuse("DEVICE_UNAVAILABLE", true, "no camera");
+        if (streams && streams->request(message)) {
             return;
+        }
+        gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+        if (message.kind == GM_MEMBER_STREAM_OPEN && (message.stream_kind == GM_GROUP_CAMERA || refuse_sound)) {
+            channel_->refuse("DEVICE_UNAVAILABLE", true, "no camera");
+            refused = true;
+            return;
+        }
+        if (message.kind == GM_MEMBER_DEVICE_LIST) {
+            for (uint64_t id = first_device; id < first_device + 9u; ++id) {
+                if (id <= message.after) {
+                    continue;
+                }
+                if (result.device_count == GM_MEMBER_MAX_DEVICES) {
+                    result.more = 1u;
+                    break;
+                }
+                gm_member_device &device = result.devices[result.device_count++];
+                device.id = id;
+                device.kind = GM_GROUP_SOUND;
+                device.part = first_device == 11u ? GM_MEMBER_PROVIDES : GM_MEMBER_USES;
+                device.state = GM_MEMBER_DEVICE_READY;
+                set_text(device.label, "device " + std::to_string(id));
+            }
         }
         channel_->answer(result);
     }
+    void group_changed() override {
+        if (streams) {
+            streams->group_changed();
+        }
+    }
     void event(const gm_member_message &message) override {
+        if (streams) {
+            (void)streams->event(message);
+        }
         if (message.kind == GM_MEMBER_EVENT_STREAM_STOPPED) {
             ++stopped;
         }
     }
-    void ended(const std::vector<gm_session_stream> &streams) override { streams_ended += static_cast<int>(streams.size()); }
+    void ended(const std::vector<gm_session_stream> &gone) override {
+        streams_ended += static_cast<int>(gone.size());
+        if (streams) {
+            streams->ended(gone);
+        }
+    }
+    AudioStreamStats stats(const AudioRoute &route) {
+        AudioStreamStats stats;
+        with([&](MemberChannel &) { stats = streams->stats(route); });
+        return stats;
+    }
+    bool playing(const AudioRoute &route) {
+        bool result = false;
+        with([&](MemberChannel &) { result = streams->playing(route); });
+        return result;
+    }
 
+private:
+    std::function<void(End &, AudioStreamsConfig &)> with_audio_;
+
+public:
+    std::unique_ptr<AudioStreams> streams; // Its own thread only.
     GroupHolder groups;
     std::atomic<bool> stop{false}, is_ready{false}, over{false}, in_step{false};
     std::atomic<int> streams_ended{0}, stopped{0};
+    std::atomic<bool> refuse_sound{false}, refused{false};
+    std::atomic<uint64_t> first_device{11u};
     // Valid once over is set.
     std::string error, reason;
     uint32_t problem = 0u;
@@ -166,7 +280,24 @@ private:
             require(gm_runtime_tls_handshake(made), "handshake");
             channel = std::make_unique<MemberChannel>(made, config_, groups, *this);
             channel_ = channel.get();
+            if (with_audio_) {
+                AudioStreamsConfig audio;
+                audio.tls = made;
+                audio.udp = udp_.get();
+                char host[64]{};
+                uint16_t from = 0u;
+                require(gm_runtime_tcp_peer_ipv4(socket_.get(), host, sizeof(host), &from), "address");
+                audio.host = host;
+                audio.own_digest = self_.digest;
+                audio.peer_digest = peer_.digest;
+                audio.log = config_.log;
+                with_audio_(*this, audio);
+                streams = std::make_unique<AudioStreams>(*channel, audio);
+            }
             while (!stop && channel->work(2ms)) {
+                if (streams) {
+                    streams->poll();
+                }
                 in_step = channel->in_step();
                 const std::lock_guard lock(mutex_);
                 if (act_) {
@@ -179,6 +310,7 @@ private:
             error = failure.what();
             std::cout << self_.name + " ended: " + error + "\n";
         }
+        streams.reset();
         if (channel) {
             reason = channel->end_reason();
             problem = channel->problem();
@@ -190,6 +322,7 @@ private:
     const Computer &self_;
     const Computer &peer_;
     std::unique_ptr<gm_runtime_tcp_socket, Destroy> socket_;
+    std::unique_ptr<gm_runtime_udp_socket, Destroy> udp_;
     MemberChannelConfig config_;
     MemberChannel *channel_ = nullptr;
     std::mutex mutex_;
@@ -209,11 +342,13 @@ bool eventually(const std::function<bool()> &condition, std::chrono::millisecond
 }
 
 using Adjust = std::function<void(MemberChannelConfig &, GroupHolder &)>;
+using Audio = std::function<void(End &, AudioStreamsConfig &)>;
 
 struct Pair {
     std::unique_ptr<End> opener, acceptor;
 
-    Pair(const Computer &from, const Computer &to, SignedGroup::Ptr from_group, SignedGroup::Ptr to_group, Adjust adjust_from = {}, Adjust adjust_to = {}) {
+    Pair(const Computer &from, const Computer &to, SignedGroup::Ptr from_group, SignedGroup::Ptr to_group, Adjust adjust_from = {}, Adjust adjust_to = {},
+         Audio audio_from = {}, Audio audio_to = {}) {
         gm_runtime_tcp_socket *listener = nullptr, *client = nullptr, *server = nullptr;
         uint16_t port = 0u;
         require(gm_runtime_tcp_listen_ipv4(0u, 5000u, &listener), "listen");
@@ -221,8 +356,8 @@ struct Pair {
         require(gm_runtime_tcp_local_port(listener, &port), "port");
         require(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &client), "connect");
         require(gm_runtime_tcp_accept(listener, 5000u, &server), "accept");
-        acceptor = std::make_unique<End>(to, from, server, false, std::move(to_group), std::move(adjust_to));
-        opener = std::make_unique<End>(from, to, client, true, std::move(from_group), std::move(adjust_from));
+        acceptor = std::make_unique<End>(to, from, server, false, std::move(to_group), std::move(adjust_to), std::move(audio_to));
+        opener = std::make_unique<End>(from, to, client, true, std::move(from_group), std::move(adjust_from), std::move(audio_from));
     }
     bool ready() const {
         return eventually([&] { return opener->is_ready && acceptor->is_ready; });
@@ -247,6 +382,26 @@ gm_member_message open_of(uint32_t kind, uint64_t from = 0u, uint64_t to = 0u) {
         message.video.frames_per_second = 30u;
     }
     return message;
+}
+
+gm_member_message sound_from(uint64_t from, uint64_t to) {
+    gm_member_message sound = open_of(GM_GROUP_SOUND, from, to);
+    sound.playout_target_ms = 30u;
+    sound.audio.struct_size = sizeof(sound.audio);
+    sound.audio.abi_version = GM_ABI_VERSION;
+    sound.audio.codec = GM_AUDIO_CODEC_PCM_S16LE;
+    sound.audio.sample_rate_hz = 48000u;
+    sound.audio.channels = 2u;
+    sound.audio.channel_layout = GM_CHANNEL_LAYOUT_STEREO;
+    sound.audio.frames_per_packet = 240u;
+    sound.audio.payload_bytes = GM_AUDIO_PCM_S16LE_PAYLOAD_BYTES;
+    return sound;
+}
+
+GroupId id_of(const SignedGroup &group) {
+    GroupId id{};
+    std::copy(std::begin(group.config().group_id), std::end(group.config().group_id), id.begin());
+    return id;
 }
 
 uint32_t revision_of(const End &end) {
@@ -283,16 +438,7 @@ void test_connect() {
     check(pair.ready() && pair.in_step(), "both are ready");
     pair.opener->with([&](MemberChannel &c) { check(c.peer_udp_port() == 1002u && c.peer_boot_id()[0] == 2u, "the opener knows the other end"); });
     pair.acceptor->with([&](MemberChannel &c) { check(c.peer_udp_port() == 1001u && c.peer_boot_id()[0] == 1u, "and the acceptor"); });
-    gm_member_message sound = open_of(GM_GROUP_SOUND, 5u, 6u);
-    sound.playout_target_ms = 30u;
-    sound.audio.struct_size = sizeof(sound.audio);
-    sound.audio.abi_version = GM_ABI_VERSION;
-    sound.audio.codec = GM_AUDIO_CODEC_PCM_S16LE;
-    sound.audio.sample_rate_hz = 48000u;
-    sound.audio.channels = 2u;
-    sound.audio.channel_layout = GM_CHANNEL_LAYOUT_STEREO;
-    sound.audio.frames_per_packet = 240u;
-    sound.audio.payload_bytes = GM_AUDIO_PCM_S16LE_PAYLOAD_BYTES;
+    const gm_member_message sound = sound_from(5u, 6u);
     const auto began = Clock::now();
     gm_member_message got = pair.opener->ask(sound);
     std::cout << "a stream opened in " << (Clock::now() - began) / 1us << " us\n";
@@ -417,6 +563,392 @@ void test_removed() {
     }
 }
 
+constexpr AudioRoute kSoundOut{GM_GROUP_SOUND, 11u, 22u}, kSoundBack{GM_GROUP_SOUND, 23u, 12u}, kMicBack{GM_GROUP_MICROPHONE, 24u, 13u},
+    kMicOut{GM_GROUP_MICROPHONE, 14u, 25u};
+
+// Member 0 has devices 11 to 14, and member 1 has 22 to 25.
+std::vector<gm_group_route> audio_routes() {
+    return {{GM_GROUP_SOUND, 0u, 1u, 11u, 22u}, {GM_GROUP_SOUND, 1u, 0u, 23u, 12u}, {GM_GROUP_MICROPHONE, 1u, 0u, 24u, 13u}, {GM_GROUP_MICROPHONE, 0u, 1u, 14u, 25u}};
+}
+
+void test_audio() {
+    const Computer a("a"), b("b");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b}, false, audio_routes());
+    Tone tone;
+    std::map<uint64_t, Listener> heard; // By the device that plays or records.
+    for (const uint64_t device : {12u, 13u, 22u, 25u}) {
+        (void)heard[device];
+    }
+    const Audio audio = [&](End &, AudioStreamsConfig &config) {
+        config.sink = [&](const AudioRoute &route) { return &heard.at(route.to); };
+        config.source = [&](const AudioRoute &) { return &tone; };
+        config.rekey_interval = 700ms;
+    };
+    Pair pair(a, b, group, group, {}, {}, audio, audio);
+    check(pair.ready() && pair.in_step(), "ready");
+    const auto began = Clock::now();
+    pair.opener->with([&](MemberChannel &) {
+        pair.opener->streams->play(11u, 22u, tone);
+        pair.opener->streams->record(24u, 13u, heard.at(13u));
+    });
+    pair.acceptor->with([&](MemberChannel &) {
+        pair.acceptor->streams->play(23u, 12u, tone);
+        pair.acceptor->streams->record(14u, 25u, heard.at(25u));
+    });
+    check(eventually([&] { return std::all_of(heard.begin(), heard.end(), [](const auto &each) { return each.second.packets > 0; }); }), "all four arrive");
+    std::cout << "all four were heard after " << (Clock::now() - began) / 1ms << " ms\n";
+    std::this_thread::sleep_for(2500ms);
+    const auto look = [&](End &from, End &to, const AudioRoute &route) {
+        const std::string name = "stream to device " + std::to_string(route.to);
+        const AudioStreamStats got = to.stats(route), sent = from.stats(route);
+        std::cout << name << ": sent " << sent.sent << ", received " << got.received << ", missing " << got.missing << ", longest wait "
+                  << got.longest_wait_us / 1000u << " ms, rekeys " << sent.rekeys << "/" << got.rekeys << "\n";
+        check(got.received > 400u && sent.sent >= got.received && sent.sent - got.received < 20u, name + " arrives");
+        check(got.missing == 0u && got.out_of_order == 0u, name + " is complete");
+        check(sent.rekeys >= 2u && got.rekeys >= 2u, name + " changes its keys");
+        check((sent.feedback >= 4u) == (route.kind == GM_GROUP_SOUND), name + " and its feedback");
+        const Listener &ear = heard.at(route.to);
+        check(ear.wrong == 0 && ear.begins == 1 && ear.ends == 0 && ear.peak > 1400, name + " is the right sound");
+    };
+    look(*pair.opener, *pair.acceptor, kSoundOut);
+    look(*pair.opener, *pair.acceptor, kMicOut);
+    look(*pair.acceptor, *pair.opener, kSoundBack);
+    look(*pair.acceptor, *pair.opener, kMicBack);
+    pair.opener->with([&](MemberChannel &) {
+        pair.opener->streams->stop(kSoundOut);
+        pair.opener->streams->stop(kMicBack);
+    });
+    check(eventually([&] { return heard.at(22u).ends == 1 && heard.at(13u).ends == 1; }), "stopping ends them");
+    check(eventually([&] { return !pair.acceptor->playing(kMicBack) && !pair.acceptor->playing(kSoundOut); }), "at the other end too");
+    check(pair.acceptor->playing(kSoundBack) && pair.opener->playing(kMicOut), "the others go on");
+}
+
+void test_audio_changes() {
+    const Computer a("a"), b("b");
+    const std::vector<gm_group_route> routes{{GM_GROUP_SOUND, 0u, 1u, 11u, 22u}, {GM_GROUP_MICROPHONE, 1u, 0u, 24u, 13u}};
+    Tone tone;
+    Listener speaker, recorder;
+    std::atomic<bool> present{false};
+    const Audio audio = [&](End &, AudioStreamsConfig &config) {
+        config.sink = [&](const AudioRoute &) { return present ? &speaker : nullptr; };
+        config.source = [&](const AudioRoute &) { return present ? &tone : nullptr; };
+        config.open_again = 200ms;
+    };
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b}, false, routes);
+    Pair pair(a, b, group, group, {}, {}, audio, audio);
+    check(pair.ready() && pair.in_step(), "ready");
+    pair.opener->with([&](MemberChannel &) {
+        pair.opener->streams->play(11u, 22u, tone);
+        pair.opener->streams->record(24u, 13u, recorder);
+    });
+    std::this_thread::sleep_for(500ms);
+    check(speaker.begins == 0 && recorder.begins == 0, "without the devices nothing starts");
+    present = true;
+    check(eventually([&] { return speaker.packets > 20 && recorder.packets > 20; }), "they start once the devices are there");
+    check(pair.opener->groups.offer(make_group(1u, 2u, {&a, &b})) == GM_OK, "the routes go away");
+    check(eventually([&] { return speaker.ends == 1 && recorder.ends == 1; }), "and the audio ends");
+    std::this_thread::sleep_for(400ms);
+    check(speaker.begins == 1 && recorder.begins == 1, "it does not come back by itself");
+    check(pair.opener->groups.offer(make_group(1u, 3u, {&a, &b}, false, routes)) == GM_OK, "the routes return");
+    check(eventually([&] { return speaker.begins == 2 && recorder.begins == 2; }), "and so does the audio");
+    pair.opener->with([](MemberChannel &c) { c.close("goodbye"); });
+    check(pair.over() && pair.opener->error.empty() && pair.acceptor->error.empty(), "it closes in good order");
+    check(speaker.ends == 2 && recorder.ends == 2 && speaker.wrong == 0 && recorder.wrong == 0, "every beginning has its end");
+}
+
+void test_audio_path() {
+    const Computer a("a"), b("b");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b}, false, audio_routes());
+    Tone tone;
+    Listener speaker, recorder;
+    const Audio quick = [&](End &, AudioStreamsConfig &config) {
+        config.path_retry = 100ms;
+        config.path_deadline = 400ms;
+        config.open_again = 200ms;
+    };
+    // Its datagrams seem to come from somewhere else, so none is accepted.
+    const Audio deaf = [&](End &end, AudioStreamsConfig &config) {
+        quick(end, config);
+        config.host = "127.0.0.2";
+        config.sink = [&](const AudioRoute &) { return &speaker; };
+        config.source = [&](const AudioRoute &) { return &tone; };
+    };
+    Pair pair(a, b, group, group, {}, {}, quick, deaf);
+    check(pair.ready() && pair.in_step(), "ready");
+    pair.opener->with([&](MemberChannel &) {
+        pair.opener->streams->play(11u, 22u, tone);
+        pair.opener->streams->record(24u, 13u, recorder);
+    });
+    check(eventually([&] { return recorder.begins >= 2; }), "a microphone whose path is lost is tried again");
+    check(speaker.begins == 0 && speaker.packets == 0 && recorder.packets == 0, "nothing is sent without a proof");
+    check(!pair.opener->over && !pair.acceptor->over, "the session goes on");
+}
+
+// The probe runs one session with a program on another computer, with a key and a group made
+// only for this. The Mac has the same one, and the steps are the same in both.
+//   probe --identity FOLDER                          prints this end's public key
+//   probe --identity FOLDER --peer KEY --role hub|member --listen PORT|--connect HOST:PORT [--new]
+// With --tone SECONDS it instead sends sounds both ways and a microphone from the member to
+// the hub, counts packets, and plays nothing. That always makes a new group.
+// Without --new it goes on with the group of the last run, whose hub changes in every run.
+
+void say(const std::string &line) { std::cout << line + "\n" << std::flush; }
+
+void step(bool good, const std::string &what) {
+    say((good ? "ok    " : "WRONG ") + what);
+    if (!good) {
+        throw std::runtime_error("stopped at: " + what);
+    }
+}
+
+std::vector<uint8_t> read_file(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(file)), {});
+}
+
+void write_file(const std::filesystem::path &path, const std::vector<uint8_t> &bytes) {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!file.flush()) {
+        throw std::runtime_error("cannot write " + path.string());
+    }
+}
+
+MemberKey key_from_hex(const std::string &hex) {
+    MemberKey key{};
+    if (hex.size() != key.size() * 2u || hex.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        throw std::runtime_error("--peer needs 64 lowercase hexadecimal digits");
+    }
+    for (size_t index = 0u; index < key.size(); ++index) {
+        key[index] = static_cast<uint8_t>(std::stoul(hex.substr(index * 2u, 2u), nullptr, 16));
+    }
+    return key;
+}
+
+gm_runtime_tcp_socket *probe_socket(const std::string &listen, const std::string &connect) {
+    gm_runtime_tcp_socket *socket = nullptr;
+    if (!listen.empty()) {
+        gm_runtime_tcp_socket *listener = nullptr;
+        require(gm_runtime_tcp_listen_ipv4(static_cast<uint16_t>(std::stoul(listen)), 300'000u, &listener), "listening");
+        const std::unique_ptr<gm_runtime_tcp_socket, Destroy> owned(listener);
+        say("listening on port " + listen);
+        require(gm_runtime_tcp_accept(listener, 300'000u, &socket), "waiting for the other computer");
+        return socket;
+    }
+    const size_t colon = connect.rfind(':');
+    const auto port = static_cast<uint16_t>(std::stoul(connect.substr(colon + 1u)));
+    for (const auto until = Clock::now() + 60s; Clock::now() < until; std::this_thread::sleep_for(300ms)) {
+        if (gm_runtime_tcp_connect(connect.substr(0u, colon).c_str(), port, 3000u, &socket) == GM_OK) {
+            return socket;
+        }
+    }
+    throw std::runtime_error("the other computer does not answer");
+}
+
+void probe_tone(const Computer &self, const Computer &peer, bool hub, gm_runtime_tcp_socket *socket, bool opener, int seconds) {
+    Tone tone;
+    Listener speaker, recorder;
+    const std::vector<gm_group_route> routes{{GM_GROUP_SOUND, 0u, 1u, 11u, 22u}, {GM_GROUP_SOUND, 1u, 0u, 23u, 12u}, {GM_GROUP_MICROPHONE, 1u, 0u, 24u, 13u}};
+    End end(self, peer, socket, opener, hub ? make_group(1u, 1u, {&self}, false, {}, 0x5bu) : nullptr, [&](MemberChannelConfig &config, GroupHolder &groups) {
+        config.udp_port = 51848u;
+        if (hub) {
+            config.admit = [&](const MemberKey &key) {
+                return key == peer.key && groups.offer(make_group(1u, 2u, {&self, &peer}, false, routes, 0x5bu)) == GM_OK;
+            };
+        }
+    }, [&](End &, AudioStreamsConfig &config) {
+        config.sink = [&](const AudioRoute &) { return &speaker; };
+        config.source = [&](const AudioRoute &) { return &tone; };
+        config.playout_target_ms = 40u;
+        config.rekey_interval = 20s;
+    });
+    step(eventually([&] { return end.over || (end.is_ready && end.in_step); }, 10s) && !end.over, "the session is ready");
+    const AudioRoute out = hub ? kSoundOut : kSoundBack, in = hub ? kSoundBack : kSoundOut;
+    end.with([&](MemberChannel &) {
+        end.streams->play(out.from, out.to, tone);
+        if (hub) {
+            end.streams->record(24u, 13u, recorder);
+        }
+    });
+    step(eventually([&] { return end.over || (end.playing(out) && speaker.packets > 0 && (hub ? recorder.packets > 0 : end.playing(kMicBack))); }, 10s) && !end.over,
+         "all streams run");
+    const auto show = [&](const char *name, const AudioRoute &route) {
+        const AudioStreamStats now = end.stats(route);
+        say(std::string("      ") + name + ": sent " + std::to_string(now.sent) + ", skipped " + std::to_string(now.skipped) + ", failed " +
+            std::to_string(now.send_failures) + ", received " + std::to_string(now.received) + ", missing " + std::to_string(now.missing) + ", out of order " +
+            std::to_string(now.out_of_order) + ", longest wait " + std::to_string(now.longest_wait_us / 1000u) + " ms, feedback " +
+            std::to_string(now.feedback) + ", rekeys " + std::to_string(now.rekeys));
+        return now;
+    };
+    const auto until = Clock::now() + std::chrono::seconds(seconds);
+    while (Clock::now() < until && !end.over) {
+        std::this_thread::sleep_for(std::min<Clock::duration>(10s, until - Clock::now()));
+        if (!end.over) {
+            say("after " + std::to_string(seconds - (until - Clock::now()) / 1s) + " s");
+            show("sound out ", out);
+            show("sound in  ", in);
+            show("microphone", kMicBack);
+        }
+    }
+    if (hub) {
+        step(!end.over, "they last for " + std::to_string(seconds) + " s");
+        end.with([](MemberChannel &channel) { channel.close("probe done"); });
+    }
+    step(eventually([&] { return end.over.load(); }, 10s) && end.error.empty() && end.reason == "probe done", "the session closes with the right reason");
+    say("peaks: sound " + std::to_string(speaker.peak) + ", microphone " + std::to_string(recorder.peak) + "; samples unlike this program's tone: " +
+        std::to_string(speaker.wrong + recorder.wrong) + " packets");
+    step(speaker.begins == 1 && speaker.ends == 1, "the sound never had to start again");
+}
+
+void probe(std::map<std::string, std::string> args) {
+    const std::filesystem::path folder = args.at("--identity");
+    std::filesystem::create_directories(folder);
+    Computer self("windows");
+    if (const std::vector<uint8_t> saved = read_file(folder / "key"); !saved.empty()) {
+        gm_runtime_identity *loaded = nullptr;
+        require(gm_runtime_identity_renew_certificate({saved.data(), saved.size()}, &loaded), "reading the test key");
+        self.use(loaded);
+    } else {
+        std::vector<uint8_t> bytes(256u);
+        size_t size = 0u;
+        require(gm_runtime_identity_private_key_pkcs8(self.identity.get(), {bytes.data(), bytes.size()}, &size), "copying the test key");
+        bytes.resize(size);
+        write_file(folder / "key", bytes);
+    }
+    if (args["--peer"].empty()) {
+        for (const uint8_t byte : self.key) {
+            std::cout << "0123456789abcdef"[byte >> 4u] << "0123456789abcdef"[byte & 15u];
+        }
+        std::cout << "\n";
+        return;
+    }
+    const Computer peer("mac", key_from_hex(args["--peer"]));
+    const bool hub = args.at("--role") == "hub";
+    if (!hub && args.at("--role") != "member") {
+        throw std::runtime_error("--role is hub or member");
+    }
+    if (args["--listen"].empty() == args["--connect"].empty()) {
+        throw std::runtime_error("either --listen or --connect");
+    }
+
+    if (args.count("--tone") != 0u) {
+        probe_tone(self, peer, hub, probe_socket(args["--listen"], args["--connect"]), !args["--connect"].empty(), std::stoi(args["--tone"]));
+        return;
+    }
+    if (args.count("--new") != 0u) {
+        std::filesystem::remove(folder / "group");
+    }
+    SignedGroup::Ptr group;
+    if (std::vector<uint8_t> saved = read_file(folder / "group"); saved.size() > GM_GROUP_SIGNATURE_BYTES) {
+        GroupSignature signature{};
+        std::copy(saved.end() - GM_GROUP_SIGNATURE_BYTES, saved.end(), signature.begin());
+        saved.resize(saved.size() - GM_GROUP_SIGNATURE_BYTES);
+        group = SignedGroup::read(std::move(saved), signature);
+        step(group != nullptr, "the group of the last run is good");
+    }
+    const bool joining = group == nullptr;
+    if (!joining) {
+        step((gm_group_hub(&group->config()) == group->place_of(self.key)) == hub, "it has the right hub");
+    } else if (hub) {
+        group = make_group(1u, 1u, {&self}, false, {}, 0x5au);
+    } else if (args["--connect"].empty()) {
+        throw std::runtime_error("a computer without a group has to connect");
+    }
+    const uint32_t term = joining ? 1u : group->config().term;
+    const uint32_t revision = joining ? 1u : group->config().revision;
+    const GroupId id = group ? id_of(*group) : GroupId{};
+
+    std::vector<Computer> extras;
+    std::vector<const Computer *> all{&self, &peer};
+    if (hub) {
+        for (int index = 0; index < 60; ++index) {
+            extras.emplace_back("computer " + std::to_string(index));
+        }
+        for (const Computer &extra : extras) {
+            all.push_back(&extra);
+        }
+    }
+    const auto big = [&](uint32_t added, std::vector<gm_group_route> routes) {
+        return make_group(term, revision + added, all, true, std::move(routes), 0u, &id);
+    };
+    End end(self, peer, probe_socket(args["--listen"], args["--connect"]), !args["--connect"].empty(), group, [&](MemberChannelConfig &config, GroupHolder &groups) {
+        config.udp_port = 51848u;
+        if (hub && joining) {
+            config.admit = [&](const MemberKey &key) { return key == peer.key && groups.offer(big(1u, {})) == GM_OK; };
+        }
+    });
+    end.first_device = hub ? 11u : 21u;
+    end.refuse_sound = true;
+    const auto until = Clock::now() + 30s;
+    const auto by_then = [&](const std::function<bool()> &condition) {
+        return eventually([&] { return end.over || condition(); }, std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now())) && condition();
+    };
+    const auto have = [&](uint32_t in_term, uint32_t in_revision) {
+        return by_then([&] { return end.in_step && revision_of(end) == in_term * 100u + in_revision; });
+    };
+    // Again if a new configuration is just on its way.
+    const auto ask_in_step = [&](const gm_member_message &message) {
+        gm_member_message answer = end.ask(message);
+        while (answer.form == GM_MEMBER_ERROR && std::strcmp(answer.error_code, "STATE_CONFLICT") == 0 && !end.over && Clock::now() < until) {
+            std::this_thread::sleep_for(100ms);
+            answer = end.ask(message);
+        }
+        return answer;
+    };
+    const auto save = [&] {
+        const SignedGroup::Ptr last = end.groups.current();
+        std::vector<uint8_t> bytes = last->bytes();
+        bytes.insert(bytes.end(), last->signature().begin(), last->signature().end());
+        write_file(folder / "group", bytes);
+    };
+    try {
+        step(by_then([&] { return end.is_ready.load(); }), "0 the session is ready");
+        if (hub && !joining) {
+            step(end.groups.offer(big(1u, {})) == GM_OK, "1 this hub signs the next revision");
+        }
+        // The hub may already be a step further when the member looks.
+        step(hub ? have(term, revision + 1u) : by_then([&] { return revision_of(end) > term * 100u + revision; }), "1 both have revision " + std::to_string(revision + 1u) + " with 62 members");
+        uint64_t next = hub ? 21u : 11u;
+        gm_member_message ask = member_message(GM_MEMBER_REQUEST, GM_MEMBER_DEVICE_LIST);
+        for (int page = 0; page < 2; ++page) {
+            const gm_member_message answer = ask_in_step(ask);
+            bool right = answer.form == GM_MEMBER_RESULT && (answer.more != 0u) == (page == 0) && answer.device_count == (page == 0 ? 8u : 1u);
+            for (uint32_t index = 0u; right && index < answer.device_count; ++index) {
+                right = answer.devices[index].id == next++;
+            }
+            step(right, "2 the other end's devices, part " + std::to_string(page + 1));
+            ask.after = next - 1u;
+        }
+        if (hub) {
+            step(end.groups.offer(big(2u, {{GM_GROUP_SOUND, 0u, 1u, 11u, 22u}})) == GM_OK, "3 this hub signs a route");
+        }
+        const auto routed = [&] { return revision_of(end) >= term * 100u + revision + 2u; };
+        step(hub ? have(term, revision + 2u) : by_then(routed), "3 both have the route");
+        if (hub) {
+            const gm_member_message answer = ask_in_step(sound_from(11u, 22u));
+            step(answer.form == GM_MEMBER_ERROR && std::strcmp(answer.error_code, "DEVICE_UNAVAILABLE") == 0 && answer.retryable == 1u,
+                 "4 the member refuses the stream");
+        } else {
+            step(by_then([&] { return end.refused.load(); }), "4 this member refuses the stream");
+            const GroupId same = id_of(*end.groups.current());
+            step(end.groups.offer(make_group(term + 1u, 1u, {&self, &peer}, false, {}, 0u, &same)) == GM_OK, "5 this member takes over");
+        }
+        step(have(term + 1u, 1u), "5 both have term " + std::to_string(term + 1u));
+        save();
+        if (hub) {
+            std::this_thread::sleep_for(5s);
+            step(!end.over, "6 the session lasts");
+            end.with([](MemberChannel &channel) { channel.close("probe done"); });
+        }
+        step(by_then([&] { return end.over.load(); }) && end.error.empty() && end.reason == "probe done", "6 it closes with the right reason");
+    } catch (const std::exception &) {
+        if (!end.error.empty()) {
+            say("the session ended: " + end.error);
+        }
+        throw;
+    }
+}
+
 }
 
 int main(int argc, char **argv) {
@@ -428,8 +960,18 @@ int main(int argc, char **argv) {
     }
     const std::map<std::string, void (*)()> tests{{"group", test_group},       {"connect", test_connect}, {"update", test_update},
                                                   {"takeover", test_takeover}, {"join", test_join},       {"refused", test_refused},
-                                                  {"conflict", test_conflict}, {"silence", test_silence}, {"removed", test_removed}};
+                                                  {"conflict", test_conflict}, {"silence", test_silence}, {"removed", test_removed},
+                                                  {"audio", test_audio},       {"audio_changes", test_audio_changes}, {"audio_path", test_audio_path}};
     try {
+        if (argc > 1 && std::string(argv[1]) == "probe") {
+            std::map<std::string, std::string> args;
+            for (int index = 2; index < argc; ++index) {
+                const std::string name = argv[index];
+                args[name] = name == "--new" || index + 1 == argc ? "" : argv[++index];
+            }
+            probe(args);
+            return failures == 0 ? 0 : 1;
+        }
         for (const auto &[name, test] : tests) {
             if (argc < 2 || name == argv[1]) {
                 test();

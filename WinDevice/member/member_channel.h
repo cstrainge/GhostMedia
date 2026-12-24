@@ -59,7 +59,9 @@ public:
     // Queues a request. If it cannot be made at all, answer gets the error at once.
     void request(gm_member_message request, Answer answer = {});
     // Answers the oldest request that the handler has got. refuse() is for an error.
-    void answer(gm_member_message result);
+    // prepare runs just before the answer goes out, with its stream ID, so that what the other
+    // end sends next finds everything ready. It does not run if the answer became a refusal.
+    void answer(gm_member_message result, const std::function<void(uint32_t)> &prepare = {});
     void refuse(const std::string &code, bool retryable, const std::string &text = {});
     // Tells the other end, if the rules still allow it.
     void tell(gm_member_message event);

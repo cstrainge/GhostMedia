@@ -1263,6 +1263,8 @@ GM_API uint32_t gm_group_allows(const gm_group_config *config, const gm_group_ro
 GM_API gm_status gm_group_check_next(const gm_group_config *current, const gm_group_config *next);
 /* The public key in the form that identities and TLS pins are made from. */
 GM_API gm_status gm_group_key_spki(gm_bytes public_key, gm_mut_bytes output);
+/* The SHA-256 of that, GM_SPKI_DIGEST_BYTES: what TLS is told to accept for the member. */
+GM_API gm_status gm_group_key_digest(gm_bytes public_key, gm_mut_bytes output);
 
 /* Where the monitors of two computers stand. Both sides get the same answer from the same
  * lists and place. "own" is the computer from whose side the place is described. */

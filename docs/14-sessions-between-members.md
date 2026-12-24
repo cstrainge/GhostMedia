@@ -152,6 +152,12 @@ Who opens follows from who knows that it is needed:
 - The `permitted` events are gone. A new configuration or `event.device.changed` takes their
   place.
 - The sender of the media sends `stream.rekey` and the path challenge, whichever end it is.
+- The receiver installs the first keys before its result of `stream.open` goes out, and new ones
+  before that of `stream.rekey`. The sender may use them as soon as it has the result.
+- The sender of a microphone answers the `stream.open`, and a datagram could overtake that
+  answer. So its first challenge waits for `stream.start`, and its audio for the proof.
+- If the path is lost, the sender stops: with `stream.close` if it had asked for the stream,
+  otherwise with `event.stream.stopped`, reason `path_lost`.
 
 **Requests and results about a stream.** `stream.start` may carry `first_media_timestamp` for
 sound, or `attach_token`, never both. Its result may carry one of them too: the timestamp for
