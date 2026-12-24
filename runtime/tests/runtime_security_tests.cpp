@@ -848,6 +848,74 @@ void test_tls_brief_waits() {
     gm_runtime_identity_destroy(server_identity);
 }
 
+void test_group_signature() {
+    gm_runtime_identity *hub = nullptr;
+    gm_runtime_identity *other = nullptr;
+    check_status(gm_runtime_identity_generate(&hub), GM_OK, "the hub's identity generates");
+    check_status(gm_runtime_identity_generate(&other), GM_OK, "another identity generates");
+    std::array<gm_group_member, 2> members{};
+    check_status(gm_runtime_identity_public_key(hub, {members[0].public_key, GM_GROUP_KEY_BYTES}), GM_OK, "the hub's key");
+    check_status(gm_runtime_identity_public_key(other, {members[1].public_key, GM_GROUP_KEY_BYTES}), GM_OK, "the other key");
+    members[0].role = GM_GROUP_HUB;
+    members[0].label[0] = 'H';
+    members[1].label[0] = 'M';
+
+    // The key in a group and the pin of a connection must be the same identity.
+    std::array<uint8_t, GM_GROUP_SPKI_BYTES> built{};
+    std::array<uint8_t, 128> actual{};
+    size_t actual_size = 0u;
+    check_status(gm_group_key_spki({members[0].public_key, GM_GROUP_KEY_BYTES}, {built.data(), built.size()}), GM_OK, "a key's SPKI");
+    check_status(gm_runtime_identity_spki_der(hub, {actual.data(), actual.size()}, &actual_size), GM_OK, "the identity's SPKI");
+    check(actual_size == built.size() && std::equal(built.begin(), built.end(), actual.begin()), "they are the same");
+
+    gm_group_route route{GM_GROUP_INPUT, 0u, 1u, 0u, 0u};
+    gm_group_config config{};
+    config.struct_size = sizeof(config);
+    config.group_id[0] = 1u;
+    config.term = config.revision = 1u;
+    config.members = members.data();
+    config.member_count = members.size();
+    config.routes = &route;
+    config.route_count = 1u;
+    check_status(gm_group_sort(&config), GM_OK, "the group sorts");
+    std::vector<uint8_t> bytes(1024u);
+    size_t size = 0u;
+    check_status(gm_group_encode(&config, {bytes.data(), bytes.size()}, &size), GM_OK, "the group encodes");
+    bytes.resize(size);
+
+    std::array<uint8_t, GM_GROUP_SIGNATURE_BYTES> signature{};
+    const gm_bytes signed_group{bytes.data(), bytes.size()};
+    const gm_bytes proof{signature.data(), signature.size()};
+    check_status(gm_runtime_group_sign(other, signed_group, {signature.data(), signature.size()}), GM_UNAUTHORIZED, "only the hub can sign");
+    check_status(gm_runtime_group_verify(signed_group, proof), GM_UNAUTHORIZED, "no signature");
+    check_status(gm_runtime_group_sign(hub, signed_group, {signature.data(), signature.size()}), GM_OK, "the hub signs");
+    check_status(gm_runtime_group_verify(signed_group, proof), GM_OK, "its signature is good");
+
+    size_t refused = 0u;
+    for (size_t index = 0u; index < bytes.size(); ++index) {
+        bytes[index] ^= 1u;
+        refused += gm_runtime_group_verify(signed_group, proof) != GM_OK ? 1u : 0u;
+        bytes[index] ^= 1u;
+    }
+    check(refused == bytes.size(), "a change to any byte is noticed");
+    refused = 0u;
+    for (uint8_t &byte : signature) {
+        byte ^= 1u;
+        refused += gm_runtime_group_verify(signed_group, proof) != GM_OK ? 1u : 0u;
+        byte ^= 1u;
+    }
+    check(refused == signature.size(), "a change to the signature too");
+    check(ERR_peek_error() == 0ul, "a bad signature leaves no error for a connection to trip over");
+
+    // Signing the same bytes for another purpose does not make a configuration.
+    size_t plain_size = 0u;
+    check_status(gm_runtime_identity_sign(hub, signed_group, {signature.data(), signature.size()}, &plain_size), GM_OK, "a plain signature");
+    check_status(gm_runtime_group_verify(signed_group, proof), GM_UNAUTHORIZED, "is not a configuration's");
+    check_status(gm_runtime_group_verify({bytes.data(), bytes.size() - 1u}, proof), GM_BAD_MESSAGE, "nor are cut bytes");
+    gm_runtime_identity_destroy(hub);
+    gm_runtime_identity_destroy(other);
+}
+
 // The other end may be any member of a group, and both ends learn which one it is.
 void test_tls_any_of_several_peers() {
     constexpr size_t kMembers = 4u; // The last one is not on any list.
@@ -1085,6 +1153,7 @@ int main() {
     test_tls_brief_waits();
     test_tls_handshake_reports_rejection();
     test_tls_any_of_several_peers();
+    test_group_signature();
     test_udp_loopback_and_randomness();
 
     if (failures != 0) {

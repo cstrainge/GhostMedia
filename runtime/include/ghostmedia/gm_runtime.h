@@ -37,6 +37,15 @@ gm_status gm_runtime_identity_spki_sha256(const gm_runtime_identity *identity,
 gm_status gm_runtime_identity_sign(const gm_runtime_identity *identity, gm_bytes message,
                                    gm_mut_bytes output, size_t *written);
 
+/* The raw Ed25519 key, GM_GROUP_KEY_BYTES: this computer's identity in a group. */
+gm_status gm_runtime_identity_public_key(const gm_runtime_identity *identity, gm_mut_bytes output);
+/* Signs an encoded configuration. The signature has GM_GROUP_SIGNATURE_BYTES and is valid for
+ * nothing else. The identity must be the hub that the configuration names. */
+gm_status gm_runtime_group_sign(const gm_runtime_identity *identity, gm_bytes configuration, gm_mut_bytes signature);
+/* Whether the hub that the configuration names has signed it. That hub's right to change the
+ * group is a separate question: see gm_group_check_next. GM_UNAUTHORIZED if not. */
+gm_status gm_runtime_group_verify(gm_bytes configuration, gm_bytes signature);
+
 gm_status gm_runtime_aes256_gcm_encrypt(gm_bytes key, gm_bytes nonce, gm_bytes aad,
                                        gm_bytes plaintext, gm_mut_bytes ciphertext,
                                        gm_mut_bytes tag);

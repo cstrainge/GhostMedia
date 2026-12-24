@@ -34,6 +34,7 @@ public:
     gm_status private_key_pkcs8(std::vector<uint8_t> &der) const;
     gm_status private_key_raw(std::vector<uint8_t> &bytes) const;
     gm_status certificate_der(std::vector<uint8_t> &der) const;
+    gm_status public_key_raw(std::array<uint8_t, GM_GROUP_KEY_BYTES> &bytes) const;
     gm_status public_key_spki_der(std::vector<uint8_t> &der) const;
     gm_status spki_sha256(std::array<uint8_t, GM_SPKI_DIGEST_BYTES> &digest) const;
     gm_status sign(gm_bytes message, std::vector<uint8_t> &signature) const;
@@ -62,6 +63,9 @@ private:
 
     std::unique_ptr<Impl> impl_;
 };
+
+// GM_UNAUTHORIZED if the signature is not that key's.
+gm_status ed25519_verify(gm_bytes public_key_raw, gm_bytes message, gm_bytes signature);
 
 }
 

@@ -114,6 +114,9 @@ says so, and there is no second list of what is allowed.
 - Each computer keeps what only its own user can decide: a mute for its microphone, a way
   to stop its camera, its screen and being controlled at once, and the indicators that show
   when they are in use. These can only take away, and they need no visit to the hub.
+- **The lock screen is a second barrier.** A route never gets anyone past it, and GhostMedia
+  never locks a computer or holds its lock off. Control ends when a computer locks. If the
+  group ever gets a rule about locking, it belongs to the hub.
 - The operating system's own permissions, such as Accessibility on macOS, are still given on
   that computer. The routing screen shows which ones are missing.
 
@@ -263,6 +266,90 @@ The screen test can run at any time, since it shares no code with the rest. 0.3 
 to 4. Later steps can move, but step 2 comes before any new device: each one built on the
 old roles would have to be built twice.
 
-## 10. Open question
+## 10. Open questions
 
-Which computer is the hub, and is there a backup from the start?
+The owner's Windows PC is the hub. Open are:
+
+1. Is there a backup hub from the start?
+2. How is a headless computer unlocked from another one, if control ends at its lock screen?
+   The user still has to give its password. This needs the service in section 6.
+
+## 11. The configuration's bytes
+
+The hub signs these bytes, and every member stores and passes them on unchanged. Numbers are
+in network byte order. Anything not described here, any unused byte that is not 0, and any
+list out of order makes the whole configuration invalid, so each has exactly one encoding.
+
+**Header, 40 bytes**
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | `GMG1` |
+| 4 | 16 | group ID, random, not all 0 |
+| 20 | 4 | term, from 1 |
+| 24 | 4 | revision, from 1 |
+| 28 | 2 | number of members, 1 to 256 |
+| 30 | 2 | number of routes, up to 1024 |
+| 32 | 2 | number of places, up to 255 |
+| 34 | 6 | 0 |
+
+**Member, 100 bytes**, in ascending order of the key, each key once
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 32 | raw Ed25519 public key |
+| 32 | 1 | 0 member, 1 hub (exactly one), 2 backup (at most one) |
+| 33 | 1 | length of the label, 1 to 64 bytes |
+| 34 | 2 | 0 |
+| 36 | 64 | label in UTF-8, then 0. No control characters or marks that turn the text direction |
+
+A member's TLS pin is the SHA-256 of `302a300506032b6570032100` followed by its key.
+
+**Route, 24 bytes**, in ascending order of kind, to, to device, from, from device
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | 1 sound, 2 microphone, 3 camera, 4 input, 5 clipboard, 6 screen |
+| 1 | 1 | 0 |
+| 2 | 2 | from: position in the member list, from 0 |
+| 4 | 2 | to: the same |
+| 6 | 2 | 0 |
+| 8 | 8 | from device |
+| 16 | 8 | to device |
+
+- Sound, microphone and camera name both devices. A virtual microphone or camera appears in
+  one route only.
+- Input has no devices. A clipboard route means that `from` takes part in the shared
+  clipboard; `to` is 65535.
+- Screen names the display it comes from. A `to` device of 0 leaves the choice of monitor to
+  the settings there.
+
+**Place, 20 bytes**, in ascending order of other, each other once
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 2 | member: position in the member list |
+| 2 | 2 | other: the computer that is placed beside it |
+| 4 | 1 | edge of the member's monitor: 1 left, 2 right, 3 top, 4 bottom |
+| 5 | 3 | 0 |
+| 8 | 4 | the member's monitor ID |
+| 12 | 4 | the other's monitor ID |
+| 16 | 4 | signed offset, as in document 12 |
+
+Places never form a circle.
+
+**Signature, 64 bytes**, kept beside the configuration: Ed25519 by the hub that it names, over
+the text `ghostmedia group configuration 1`, one 0 byte, and the configuration.
+
+**Accepting one.** A member first checks the signature by the hub named in the new
+configuration, then that hub's right to change the group it knows:
+
+- the group ID is the same, and the term, or in the same term the revision, is higher;
+- the new hub is the hub of the configuration it has, or its backup if the term is higher.
+
+A computer that joins has nothing to compare with. It accepts the first one only from the hub
+that its user has just approved by its full ID, and only if it is itself a member.
+
+A member that was away during more than one takeover may not know the new hub. So each member
+keeps the last configuration of every earlier term and the first of the next, and passes them
+on in order. If that is not enough, the computer has to pair with the hub again.
