@@ -61,14 +61,13 @@ final class MemberStreams: MemberHandler {
         func take() -> [(id: UInt32, connection: Int)] { lock.withLock { defer { all = [] }; return all } }
     }
 
-    private static let pollMilliseconds: UInt32 = 20
+    static let pollMilliseconds: UInt32 = 20
 
     private(set) var media: MemberMedia?
     private var channel: MemberChannel!
     private let ownSPKIDigest: Data
     private let ownKey: Data
     private let finished = Finished()
-    private let socket: UDPSocket
     private let hub: MediaHub
     private let devices: MemberDevices
     private let onEvent: (Event) -> Void
@@ -76,18 +75,18 @@ final class MemberStreams: MemberHandler {
     private var streams: [UInt32: Stream] = [:]
 
     init(
-        identity: AppleOutputIdentity, socket: UDPSocket, hub: MediaHub, devices: MemberDevices,
+        identity: AppleOutputIdentity, hub: MediaHub, devices: MemberDevices,
         mediaTiming: MemberMedia.Timing = .init(), onEvent: @escaping (Event) -> Void = { _ in }
     ) {
         (ownSPKIDigest, ownKey) = (identity.spkiDigest, identity.publicKey)
-        (self.socket, self.hub, self.devices) = (socket, hub, devices)
+        (self.hub, self.devices) = (hub, devices)
         (self.mediaTiming, self.onEvent) = (mediaTiming, onEvent)
     }
 
     /// Serves the session until it ends, and returns why. Throws if it failed. `each` runs
     /// between the messages, for what the owner wants to do on this thread.
     func run(_ channel: MemberChannel, each: (MemberChannel) throws -> Void = { _ in }) throws -> String {
-        self.channel = channel
+        begin(channel)
         defer { finish() }
         while try channel.work(waitingUpTo: Self.pollMilliseconds) {
             try advance()
@@ -96,7 +95,13 @@ final class MemberStreams: MemberHandler {
         return channel.endReason
     }
 
-    private func finish() {
+    // What `run` does, for an owner that has to look after more.
+
+    func begin(_ channel: MemberChannel) { self.channel = channel }
+
+    /// Ends whatever runs, and frees the devices. The channel may still be closed after it.
+    func finish() {
+        guard channel != nil else { return }
         for id in streams.keys { end(id) }
         streams = [:]
         if let media { hub.remove(media) }
@@ -284,7 +289,8 @@ final class MemberStreams: MemberHandler {
 
     // MARK: Between the messages
 
-    private func advance() throws {
+    /// Call after each `work` of the channel.
+    func advance() throws {
         for (id, connection) in finished.take()
         where Self.isShared(streams[id]?.kind) && streams[id]!.isStarted && streams[id]!.connection == connection {
             streams[id]!.startAgainAt = .now + Self.retryInterval
@@ -348,7 +354,7 @@ final class MemberStreams: MemberHandler {
 
     func isReady() {
         let media = MemberMedia(
-            socket: socket, mixer: hub.mixer, peerHost: channel.connection.host, peerPort: channel.peerUDPPort,
+            socket: hub.socket, mixer: hub.mixer, peerHost: channel.connection.host, peerPort: channel.peerUDPPort,
             sessionID: channel.sessionID, isOpener: channel.isOpener, timing: mediaTiming)
         self.media = media
         hub.add(media)

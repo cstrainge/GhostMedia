@@ -93,6 +93,8 @@ final class ConnectionAcceptor: @unchecked Sendable {
     static let videoMagic = Data("GMV1".utf8)
     static let inputMagic = Data("GMI2".utf8)
     static let clipboardMagic = Data("GMC1".utf8)
+    /// How soon the port is free again after `cancel`.
+    private static let acceptMilliseconds: UInt32 = 250
     /// Unauthenticated peers can hold no more than this many threads.
     private static let maximumHandshakes = 16
 
@@ -172,11 +174,12 @@ final class ConnectionAcceptor: @unchecked Sendable {
         let thread = Thread { [weak self, listener, timeoutMilliseconds] in
             while true {
                 let began = ContinuousClock.now
-                let socket = listener.accept(timeoutMilliseconds: timeoutMilliseconds)
+                let socket = listener.accept(
+                    timeoutMilliseconds: Self.acceptMilliseconds, ioTimeoutMilliseconds: timeoutMilliseconds)
                 guard let self, !condition.withLock({ self.isCancelled }) else { return }
                 if let socket {
                     startHandshake(socket)
-                } else if ContinuousClock.now - began < .seconds(1) {
+                } else if ContinuousClock.now - began < .milliseconds(100) {
                     Thread.sleep(forTimeInterval: 0.1)  // An error rather than the timeout.
                 }
             }
