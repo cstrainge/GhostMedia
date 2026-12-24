@@ -20,6 +20,7 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 std::atomic<int> failures{0};
+std::atomic<int> acceptor_stalls_ms{0}; // Right after the hello.
 
 void check(bool condition, const std::string &what) {
     if (!condition) {
@@ -125,7 +126,12 @@ public:
         return *answer;
     }
 
-    void ready() override { is_ready = true; }
+    void ready() override {
+        is_ready = true;
+        if (!config_.opener) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(acceptor_stalls_ms));
+        }
+    }
     void request(const gm_member_message &message) override {
         gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
         if (message.kind == GM_MEMBER_STREAM_OPEN && message.stream_kind == GM_GROUP_CAMERA) {
@@ -354,6 +360,15 @@ void test_join() {
     {
         Pair pair(fresh, hub, nullptr, make_group(1u, 1u, {&hub, &other}));
         check(pair.over() && !pair.opener->is_ready && revision_of(*pair.opener) == 0u, "but not without approval");
+    }
+    {
+        acceptor_stalls_ms = 1000;
+        const Adjust impatient = [](MemberChannelConfig &config, GroupHolder &) { config.group_deadline = 300ms; };
+        Pair pair(fresh, hub, nullptr, make_group(1u, 1u, {&hub, &other}), impatient, admit);
+        check(pair.ready() && pair.over(), "a new computer does not wait for ever");
+        check(pair.opener->reason == "group_invalid" && pair.acceptor->reason == "group_invalid", "and says why");
+        check(revision_of(*pair.opener) == 0u, "a configuration that comes too late is not taken");
+        acceptor_stalls_ms = 0;
     }
 }
 

@@ -123,7 +123,8 @@ void MemberChannel::check_deadlines() {
     if (now - last_heard_ > config_.silence) {
         fail("the other computer has gone quiet");
     }
-    if (closing_ || !ready_ || !session_.own.has_group || !session_.peer.has_group || !newer(session_.peer.group, session_.own.group)) {
+    // A computer that joins is behind until it has its first configuration.
+    if (closing_ || !ready_ || !session_.peer.has_group || (session_.own.has_group && !newer(session_.peer.group, session_.own.group))) {
         behind_since_.reset();
     } else if (!behind_since_) {
         behind_since_ = now;
@@ -477,7 +478,7 @@ void MemberChannel::fetch_group() {
 }
 
 void MemberChannel::take_block(const gm_member_message &answer) {
-    if (!fetch_) {
+    if (!fetch_ || closing_) {
         return;
     }
     gm_group_reader &reader = fetch_->reader;
