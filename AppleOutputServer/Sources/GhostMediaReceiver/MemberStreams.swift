@@ -53,6 +53,9 @@ final class MemberStreams: MemberHandler {
     /// How long to wait before a lost connection is opened again.
     private static let retryInterval = Duration.seconds(2)
 
+    /// How often to see whether a device came, went, or may be used now.
+    private static let lookInterval = Duration.seconds(1)
+
     /// Tells the channel's thread which of the connections that this end opened are over.
     private final class Finished: @unchecked Sendable {
         private let lock = NSLock()
@@ -73,6 +76,9 @@ final class MemberStreams: MemberHandler {
     private let onEvent: (Event) -> Void
     private let mediaTiming: MemberMedia.Timing
     private var streams: [UInt32: Stream] = [:]
+    /// What the other end knows about the devices here. Nil until it asks.
+    private var listed: [MemberDevice]?
+    private var nextLook = ContinuousClock.now
 
     init(
         identity: AppleOutputIdentity, hub: MediaHub, devices: MemberDevices,
@@ -300,6 +306,7 @@ final class MemberStreams: MemberHandler {
             streams[id]!.startAgainAt = nil
             startShared(id)
         }
+        try tellAboutDevices()
         if let failure = media?.failureDescription { throw ReceiverError.mediaWorkerFailed(failure) }
         for event in media?.takeEvents() ?? [] {
             switch event {
@@ -319,6 +326,15 @@ final class MemberStreams: MemberHandler {
                 try lose(id, reason: microphone.isPermitted ? "capture_ended" : "permission_withdrawn")
             }
         }
+    }
+
+    private func tellAboutDevices() throws {
+        guard let known = listed, .now >= nextLook else { return }
+        nextLook = .now + Self.lookInterval
+        let now = devices.list()
+        guard now != known else { return }
+        listed = now
+        try channel.tell(.event(.deviceChanged))
     }
 
     /// Something that this end sends has stopped, and the other end has to know.
@@ -386,7 +402,10 @@ final class MemberStreams: MemberHandler {
         switch request.kind {
         case .deviceList:
             var answer = MemberMessage.result(.deviceList)
-            try answer.setDevices(from: devices.list(), after: request.after)
+            let list = devices.list()
+            // What the first part of a list began with is what the other end knows.
+            if request.after == 0 { (listed, nextLook) = (list, .now + Self.lookInterval) }
+            try answer.setDevices(from: list, after: request.after)
             try channel.answer(answer)
         case .streamOpen: try open(request)
         case .streamStart: try start(request)

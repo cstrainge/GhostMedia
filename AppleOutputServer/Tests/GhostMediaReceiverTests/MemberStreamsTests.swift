@@ -107,7 +107,8 @@ private final class Station: @unchecked Sendable {
     var acceptor: ConnectionAcceptor?
     /// Gets the first bytes of a video connection to this computer.
     var onVideo: @Sendable (SecureConnection) -> Void = { _ in }
-    private let devices: [MemberDevice]
+    private var devices: [MemberDevice]  // Guarded by lock.
+    func change(_ body: (inout [MemberDevice]) -> Void) { lock.withLock { body(&devices) } }
     private let socket: UDPSocket
     private let hub: MediaHub
     private let lock = NSLock()
@@ -135,7 +136,7 @@ private final class Station: @unchecked Sendable {
                 allowedSPKIDigests: [ProtocolCore.spkiDigest(forPublicKey: peer)], timeoutMilliseconds: 2_000)
         }
         let devices = MemberDevices(
-            list: { [devices] in devices }, microphone: microphone, camera: camera, clipboard: clipboard,
+            list: { [unowned self] in lock.withLock { self.devices } }, microphone: microphone, camera: camera, clipboard: clipboard,
             input: input, dial: isOpener ? dial : nil)
         Thread { [self] in
             do {
@@ -568,4 +569,32 @@ private let environment = ProcessInfo.processInfo.environment
 
 extension ContinuousClock.Instant {
     fileprivate static var distantFuture: Self { .now + .seconds(86_400) }
+}
+
+@Test func theOtherComputerHearsWhenADeviceMayBeUsed() throws {
+    let (first, second) = try pair { _, second in
+        second.change { $0[2].state = .notPermitted }
+    }
+    func read(_ from: Station) {
+        from.run { [unowned from] _, channel in
+            channel.request(.request(.deviceList)) { answer in
+                from.note("microphone \(answer.devices.first { $0.kind == .microphone }!.state)")
+            }
+        }
+    }
+    #expect(first.waits(for: "ready") && second.waits(for: "ready"))
+    // Nobody has asked yet, so nobody is told.
+    second.change { $0[3].state = .missing }
+    Thread.sleep(forTimeInterval: 1.2)
+    #expect(!first.notes.contains("devicesChanged"))
+    read(first)
+    #expect(first.waits(for: "microphone notPermitted"))
+    second.change { $0[2].state = .ready }
+    #expect(first.waits(for: "devicesChanged"))
+    read(first)
+    #expect(first.waits(for: "microphone ready"))
+    #expect(first.notes.filter { $0 == "devicesChanged" }.count == 1)
+    first.run { _, channel in try channel.close(reason: "test over") }
+    first.finish()
+    second.finish()
 }
