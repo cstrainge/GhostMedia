@@ -418,7 +418,7 @@ final class MemberChannel {
     }
 
     private func take(_ answer: MemberMessage) throws {
-        guard var reader else { return }
+        guard var reader, !isClosing else { return }
         self.reader = nil
         guard answer.form == .result else {
             // An earlier term may be gone there. The last one may just have been replaced.

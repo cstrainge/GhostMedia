@@ -80,7 +80,7 @@ struct TokenBucket {
 /// One session's media: it authenticates and buffers what arrives, and tops up the output.
 /// `MediaHub` runs it on its thread. The control thread only queues commands and reads
 /// snapshots.
-final class MediaWorker: @unchecked Sendable {
+final class MediaWorker: HubSession, @unchecked Sendable {
     enum Command {
         case open(streamID: UInt32, epoch: MediaEpoch, playoutTargetMilliseconds: UInt32)
         case rekey(MediaEpoch)

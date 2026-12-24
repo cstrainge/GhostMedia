@@ -13,7 +13,7 @@ final class MediaHub: @unchecked Sendable {
     let mixer: PlayoutMixer
     private let condition = NSCondition()
     // Guarded by condition.
-    private var workers: [MediaWorker] = []
+    private var workers: [any HubSession] = []
     private var isRunning = false
 
     init(socket: UDPSocket, sink: any PlayoutSink) {
@@ -21,7 +21,7 @@ final class MediaHub: @unchecked Sendable {
         mixer = PlayoutMixer(output: sink)
     }
 
-    func add(_ worker: MediaWorker) {
+    func add(_ worker: any HubSession) {
         condition.withLock {
             workers.append(worker)
             guard !isRunning else { return }
@@ -37,7 +37,7 @@ final class MediaHub: @unchecked Sendable {
     }
 
     /// Returns once the thread no longer uses the worker, or the output for it.
-    func remove(_ worker: MediaWorker) {
+    func remove(_ worker: any HubSession) {
         worker.requestExit()
         condition.withLock {
             while workers.contains(where: { $0 === worker }) { condition.wait() }
@@ -71,7 +71,7 @@ final class MediaHub: @unchecked Sendable {
 
     private func run() {
         while true {
-            let current = condition.withLock { () -> [MediaWorker] in
+            let current = condition.withLock { () -> [any HubSession] in
                 if workers.isEmpty { isRunning = false }
                 return workers
             }
@@ -84,15 +84,10 @@ final class MediaHub: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.001)
             }
             let datagram = received.flatMap { received in
-                (try? ProtocolCore.decodeMediaHeader(from: received.datagram)).map {
-                    ReceivedDatagram(
-                        bytes: received.datagram, header: $0, host: received.host,
-                        port: received.port
-                    )
-                }
+                ReceivedDatagram(received.datagram, host: received.host, port: received.port)
             }
             // The session ID only picks the worker. The worker checks that it is genuine.
-            var ended: [MediaWorker] = []
+            var ended: [any HubSession] = []
             for worker in current {
                 let isAddressee = datagram.map { $0.header.sessionID == worker.sessionID } ?? false
                 if !worker.step(isAddressee ? datagram : nil) { ended.append(worker) }
@@ -112,4 +107,10 @@ struct ReceivedDatagram {
     let header: MediaHeader
     let host: String
     let port: UInt16
+
+    /// Nil without a header that could belong to a stream.
+    init?(_ bytes: Data, host: String, port: UInt16) {
+        guard let header = try? ProtocolCore.decodeMediaHeader(from: bytes) else { return nil }
+        (self.bytes, self.header, self.host, self.port) = (bytes, header, host, port)
+    }
 }

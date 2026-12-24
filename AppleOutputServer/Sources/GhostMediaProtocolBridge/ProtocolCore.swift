@@ -463,6 +463,19 @@ public enum ProtocolCore {
         )
     }
 
+    /// The same between members, where sound and microphones run either way.
+    public static func checkMemberMedia(
+        _ header: MediaHeader, streamID: UInt32, kind: DeviceKind, audioDirection: MediaDirection
+    ) throws {
+        var rawHeader = try rawMediaHeader(from: header)
+        try requireOK(
+            gm_member_media_check(
+                &rawHeader, streamID, kind.rawValue, rawMediaDirection(from: audioDirection)
+            ),
+            operation: "gm_member_media_check"
+        )
+    }
+
     public static func buildMediaNonce(keyEpoch: UInt32, sequence: UInt64) throws -> Data {
         var output = Data(count: Int(GM_MEDIA_NONCE_BYTES))
         let status = output.withUnsafeMutableBytes { destination in
