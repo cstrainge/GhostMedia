@@ -9,6 +9,7 @@
 namespace {
 constexpr char kExporterLabel[] = "EXPORTER-GhostMedia-v1";
 constexpr char kExporterContextPrefix[] = "ghostmedia/1";
+constexpr char kMemberContextPrefix[] = "ghostmedia/2"; // Of the same length.
 constexpr char kPeerIdAlphabet[] = "abcdefghijklmnopqrstuvwxyz234567";
 
 constexpr uint32_t kSha256InitialState[8] = {
@@ -273,8 +274,8 @@ gm_status gm_tls_peer_policy_validate(const gm_tls_peer_policy_observation *obse
     return GM_OK;
 }
 
-gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output,
-                                           size_t *written) {
+static gm_status build_context(const char *prefix, const gm_crypto_exporter_context_input *input, gm_mut_bytes output,
+                               size_t *written) {
     if (input == nullptr || written == nullptr || !has_writable_data(output) ||
         input->struct_size < sizeof(gm_crypto_exporter_context_input) || input->abi_version != GM_ABI_VERSION) {
         return GM_BAD_ARGUMENT;
@@ -293,7 +294,7 @@ gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_inpu
 
     std::array<uint8_t, 101> preimage{};
     size_t offset = 0u;
-    append_bytes(preimage.data(), &offset, reinterpret_cast<const uint8_t *>(kExporterContextPrefix), GM_TLS_ALPN_BYTES);
+    append_bytes(preimage.data(), &offset, reinterpret_cast<const uint8_t *>(prefix), GM_TLS_ALPN_BYTES);
     append_bytes(preimage.data(), &offset, input->session_id, GM_SESSION_ID_BYTES);
     append_u32_be(preimage.data(), &offset, input->stream_id);
     preimage[offset++] = static_cast<uint8_t>(input->direction);
@@ -306,6 +307,15 @@ gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_inpu
     }
     sha256_fixed(gm_bytes{preimage.data(), preimage.size()}, output.data);
     return GM_OK;
+}
+
+gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output,
+                                           size_t *written) {
+    return build_context(kExporterContextPrefix, input, output, written);
+}
+
+gm_status gm_member_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written) {
+    return build_context(kMemberContextPrefix, input, output, written);
 }
 
 gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys) {

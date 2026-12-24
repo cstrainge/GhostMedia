@@ -87,6 +87,12 @@ says which it is. A reader that missed takeovers asks for the earlier terms in o
 during a session. When a member applies a configuration, it stops the streams that no route
 covers any more and closes the sessions with computers that are no longer members, at once.
 
+It also tells the other end about each stream that it stopped this way: with `stream.close`
+if it had opened the stream, and with `event.stream.stopped`, reason `no_route`, if not. The
+other end may skip this configuration and go to a later one that has the route again, and
+would otherwise keep a stream that nobody else knows. `NOT_FOUND` in answer to a request about
+a stream means the same: the asking end drops it and may open a new one.
+
 ## 5. Devices
 
 `device.list` returns what the other end has, in ascending order of ID and up to 8 at a time,
@@ -155,10 +161,19 @@ so neither is repeated.
 `status.get` and the events `stream.started`, `output.state` and `session.expiring` are gone:
 `device.list` says what works.
 
+**One request at a time.** Each end waits for an answer before its next request. Only `ping`
+and `session.close` may overtake, with at most four requests waiting. Answers keep the order
+of the requests, and a ping is answered as soon as it is the oldest. A session has at most 32
+streams, and opens that cross each count.
+
+The rules of sections 3, 4 and 6 are `gm_session_*` in shared code. Both ends ask it before
+they send and after they receive.
+
 ## 7. Media keys
 
 The exporter context begins with `ghostmedia/2`. Direction 1 is from the opener to the
-acceptor and 2 is the other way, in the context and in the packet header. Everything else
+acceptor and 2 is the other way, in the context and in the packet header.
+`gm_member_exporter_context` builds the context. Everything else
 in document 02 section 7 stays.
 
 ## 8. The clipboard of a group

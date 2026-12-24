@@ -1069,7 +1069,96 @@ typedef struct gm_member_message {
     char error_text[GM_MEMBER_ERROR_TEXT_BYTES + 1u];
 } gm_member_message;
 
+/* The rules of a session between two members, docs/14. Both ends keep one of these for each
+ * connection, and ask it before they send and after they receive. It holds no secrets and
+ * allocates nothing. Calls for one session must not overlap. */
+#define GM_SESSION_MAX_STREAMS 32u
+#define GM_SESSION_MAX_WAITING 4u
+
+typedef enum gm_session_phase {
+    GM_SESSION_HELLO = 0,
+    GM_SESSION_BIND = 1,
+    GM_SESSION_READY = 2,
+    GM_SESSION_CLOSED = 3
+} gm_session_phase;
+
+typedef enum gm_session_outcome {
+    GM_SESSION_ACT = 1,    /* Do what it says, and answer it if it is a request. */
+    GM_SESSION_REFUSE = 2, /* Send the answer that was filled in, and nothing else. */
+    GM_SESSION_IGNORE = 3, /* It concerns a stream that has ended here. */
+    GM_SESSION_CLOSE = 4   /* Close the connection. The problem says why. */
+} gm_session_outcome;
+
+typedef enum gm_session_problem {
+    GM_SESSION_FINE = 0,
+    GM_SESSION_BROKE_RULES = 1,
+    GM_SESSION_TOO_MANY_REQUESTS = 2,
+    GM_SESSION_NOT_A_MEMBER = 3,
+    GM_SESSION_OTHER_GROUP = 4,
+    GM_SESSION_TWO_VERSIONS = 5 /* The same term and revision, but not the same content. */
+} gm_session_problem;
+
+typedef struct gm_session_stream {
+    uint32_t id; /* 0 if this place is free. */
+    uint32_t kind; /* gm_group_kind */
+    uint32_t key_epoch;
+    uint8_t ours; /* This end asked for it. */
+    uint8_t started;
+    uint8_t reserved[2];
+    uint64_t from_device;
+    uint64_t to_device;
+} gm_session_stream;
+
+typedef struct gm_session_request {
+    uint32_t id;
+    uint32_t kind; /* gm_member_kind */
+    uint32_t stream_id;
+    uint32_t stream_kind;
+    uint32_t key_epoch;
+    uint32_t reserved;
+    uint64_t from_device;
+    uint64_t to_device;
+} gm_session_request;
+
+typedef struct gm_session_side {
+    uint32_t last_id;
+    uint32_t last_stream_id; /* Of those that this end hands out. */
+    uint32_t waiting_count;
+    uint32_t excesses;
+    gm_session_request waiting[GM_SESSION_MAX_WAITING]; /* Asked by this end, oldest first. */
+    uint64_t excess_ns;
+    uint64_t limits_ns[4];
+    uint8_t key[GM_GROUP_KEY_BYTES];
+    gm_member_group group;
+    uint8_t has_group;
+    uint8_t reserved[7];
+} gm_session_side;
+
+typedef struct gm_session {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t phase;   /* gm_session_phase */
+    uint32_t problem; /* gm_session_problem */
+    uint8_t opener;   /* This end opened the connection. */
+    uint8_t reserved[3];
+    gm_session_side own;
+    gm_session_side peer;
+    gm_session_stream streams[GM_SESSION_MAX_STREAMS];
+} gm_session;
+
+/* Collects a configuration that arrives in blocks. */
+typedef struct gm_group_reader {
+    size_t struct_size;
+    uint32_t term;
+    uint32_t revision; /* 0 until the first block, if the last of the term was asked for. */
+    uint32_t size;     /* 0 until the first block. */
+    uint32_t received;
+    uint8_t signature[GM_GROUP_SIGNATURE_BYTES];
+} gm_group_reader;
+
 GM_API gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written);
+/* The same for sessions between members. Direction 1 is from the opener to the acceptor. */
+GM_API gm_status gm_member_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys);
 /* Decoding a header cannot tell which way its stream runs, so every receiver also checks
  * it here. audio_direction is the direction in which this stream carries audio. */
@@ -1108,6 +1197,36 @@ GM_API gm_status gm_input_decode_message(gm_bytes input, gm_input_message *out_m
 /* The same for the kinds that describe the desk. */
 GM_API gm_status gm_desk_encode_message(const gm_desk_message *message, gm_mut_bytes output);
 GM_API gm_status gm_desk_decode_message(gm_bytes input, gm_desk_message *out_message);
+
+/* version is the configuration that this end has applied, or null for a computer that joins.
+ * The keys are the raw public keys; the peer's comes from the TLS connection. */
+GM_API gm_status gm_session_init(uint8_t opener, gm_bytes own_key, gm_bytes peer_key, const gm_member_group *version, gm_session *session);
+/* Call it before sending. It numbers a request, and the stream in the result of an open. Not
+ * GM_OK means that the message must not be sent: GM_STATE_CONFLICT at this moment,
+ * GM_UNAUTHORIZED without a route, GM_LIMIT_EXCEEDED too soon, GM_BAD_ARGUMENT never.
+ * group is the configuration that this end has applied, or null. */
+GM_API gm_status gm_session_send(gm_session *session, const gm_group_config *group, uint64_t now_ns, gm_member_message *message);
+/* What to pass to gm_member_decode for a result with this ID, or 0 if nothing waits for it. */
+GM_API uint32_t gm_session_answered(const gm_session *session, uint32_t id);
+/* Call it with every decoded message. answer is filled in for GM_SESSION_REFUSE.
+ * Answer in the order of the requests, and a ping as soon as it is the oldest. */
+GM_API uint32_t gm_session_receive(gm_session *session, const gm_group_config *group, uint64_t now_ns, const gm_member_message *message,
+                                   gm_member_message *answer);
+/* After this end has applied a configuration. Streams without a route are dropped and
+ * returned: end them at once. Then send event.group.changed and, for each of them, stream.close
+ * if it was ours and event.stream.stopped if not: the other end may skip this configuration. GM_UNAUTHORIZED means
+ * that one of the two is no longer a member, and the session is closed. */
+GM_API gm_status gm_session_apply_group(gm_session *session, const gm_group_config *group, const gm_member_group *version,
+                                        gm_session_stream ended[GM_SESSION_MAX_STREAMS], uint32_t *ended_count);
+/* 1 if both ends have the same configuration, so that streams may be opened and started. */
+GM_API uint8_t gm_session_in_step(const gm_session *session);
+GM_API const gm_session_stream *gm_session_find(const gm_session *session, uint32_t stream_id);
+/* 1 if a new connection to the same member replaces the present one, 0 if it is the duplicate. */
+GM_API uint8_t gm_session_replaces(uint8_t old_opener, uint8_t new_opener, uint8_t same_boot, gm_bytes own_key, gm_bytes peer_key);
+
+/* Checks the next block and copies it into output, which holds the whole configuration. It is
+ * complete when received is equal to size. Then check its signature and its right to follow. */
+GM_API gm_status gm_group_reader_take(gm_group_reader *reader, const gm_member_message *result, gm_mut_bytes output);
 
 /* The control messages between members, docs/14. gm_member_peek tells what a message is and,
  * of a result or an error, which request it answers: only that request says how to read the

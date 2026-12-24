@@ -110,10 +110,6 @@ bool is_state_token(const std::string &state) {
     return is_reason_string(state);
 }
 
-bool is_path_state(const std::string &state) {
-    return state == "bound" || state == "probing";
-}
-
 gm_status validate_required_decimal_string(const JsonValue &object, std::string_view name) {
     const std::string *value = nullptr;
     if (!get_required_string(object, name, &value) || !parse_decimal_u64_string(*value, nullptr)) {
