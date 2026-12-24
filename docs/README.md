@@ -40,6 +40,8 @@ support them and the owner of the Apple device permits each one.
     arrangement, relative movement and the clipboard.
 13. [Groups, devices and routes](13-groups-devices-and-routes.md): proposal for 0.3, not
     built. Several computers, with either end providing any device.
+14. [Sessions between members](14-sessions-between-members.md): a proposal for 0.3, sessions,
+  devices and streams without fixed roles.
 
 The repository-wide convention for inspectable final build artifacts is defined
 in the [repository and build strategy](10-implementation-plan.md#repository-and-build-strategy).
