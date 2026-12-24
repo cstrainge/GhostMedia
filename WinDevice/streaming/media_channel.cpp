@@ -134,6 +134,13 @@ void MediaChannel::send_challenge() {
     (void)send(*keys, GM_MEDIA_KIND_PATH_CHALLENGE, 0u, gm_bytes{value.data(), value.size()});
 }
 
+void MediaChannel::begin_path() {
+    const std::lock_guard lock(mutex_);
+    if (paths_validated_ == 0u && refresh_attempts_ == 0u) {
+        refresh_started_ = Clock::now();
+    }
+}
+
 bool MediaChannel::poll_path(Clock::time_point now) {
     if (!proves_path()) {
         return true; // The other end does it, and stops the stream if it fails.
