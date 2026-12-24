@@ -252,3 +252,22 @@ private func openSound(_ end: End) {
     ends.opener.run { _ in Thread.sleep(forTimeInterval: 1) }
     #expect(ends.acceptor.waits(for: "end failed: the other computer has gone quiet"))
 }
+
+@Test func anAnswerThatComesAfterTheCloseIsNotHeard() throws {
+    let hub = try Computer(), mac = try Computer()
+    let first = try group(of: hub, [mac])
+    for computer in [hub, mac] { try computer.knows(first, from: hub) }
+    let ends = try connect(hub, mac)
+    #expect(ends.opener.waits(for: "ready") && ends.acceptor.waits(for: "ready"))
+    // Busy, so that the answer cannot come before the close.
+    ends.acceptor.run { _ in Thread.sleep(forTimeInterval: 0.3) }
+    Thread.sleep(forTimeInterval: 0.1)
+    let opener = ends.opener
+    opener.run { channel in
+        channel.request(.request(.deviceList)) { _ in opener.note("late answer") }
+        _ = try? channel.work(waitingUpTo: 0)  // Sends it.
+        try? channel.close(reason: "test over")
+    }
+    #expect(opener.waits(for: "end test over") && ends.acceptor.waits(for: "end test over"))
+    #expect(!opener.notes.contains("late answer"))
+}
