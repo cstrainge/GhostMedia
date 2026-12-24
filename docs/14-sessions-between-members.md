@@ -154,11 +154,29 @@ in document 02 section 7 stays.
 
 "The client's wins" settles two copies at once only for a pair. For a group:
 
-- An `offer` carries a number, one higher than the highest that the computer has seen in any
-  offer, its own included. The higher number wins, then the lower raw key.
-- A computer offers only what was copied on it, never what it received from another. It sends
-  the offer to every member that takes part.
-- At a new session each end sends its own offer if it is still the newest one it knows.
+- A copy has a number, one higher than the highest that its computer knows from anyone, and
+  its owner. The higher number is newer, then the lower raw key. The newest copy counts, also
+  one without formats.
+- `change` is the number of the sender's own latest copy, or 0. `seen` is the highest number
+  that the sender knows from anyone. A receiver takes both into account for its next number.
+- The first message each way on a connection is an `offer`, so that a computer that restarted
+  learns how far the others are. It names formats only if that copy was offered before and is
+  still the newest that the sender knows. Otherwise it has none.
+- An offer whose `change` is lower than its own `seen` only reports numbers. It replaces nothing.
+- On one connection `change` never falls. It stays the same only in an offer that reports
+  numbers, and it may skip some. This replaces the rule that it goes up by 1.
+- A copy that can't be shared takes a number too, as an offer without formats, so that it
+  replaces the older copy everywhere.
+- A computer that stops sharing sends an offer without formats and with a new number, but only
+  if its own copy is the newest. Otherwise it would remove somebody else's.
+- A computer offers only what was copied on it, never what it received from another, and sends
+  the offer to every member that takes part. What was on the clipboard before it shared with
+  anyone is never offered.
+- `request`, `data`, `refuse` and `cancel` stay as they are, and so does the header.
+
+The numbers have 32 bits. A member that has been broken into could use them up, and the shared
+clipboard would then stop until the owner removes that member and the apps restart. It gets no
+content that way.
 
 ## 9. Placing a computer
 
