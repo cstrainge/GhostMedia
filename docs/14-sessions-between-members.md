@@ -162,7 +162,11 @@ in document 02 section 7 stays.
 - The first message each way on a connection is an `offer`, so that a computer that restarted
   learns how far the others are. It names formats only if that copy was offered before and is
   still the newest that the sender knows. Otherwise it has none.
-- An offer whose `change` is lower than its own `seen` only reports numbers. It replaces nothing.
+- An offer whose `change` is lower than its own `seen` only reports numbers. It replaces nothing,
+  and formats in it are ignored. `change` 0 is allowed only in an offer without formats.
+- The first offer on a connection does not replace something that was copied here and never
+  offered to anyone. Otherwise reconnecting would wipe what the user had just copied. Its
+  numbers still count.
 - On one connection `change` never falls. It stays the same only in an offer that reports
   numbers, and it may skip some. This replaces the rule that it goes up by 1.
 - A copy that can't be shared takes a number too, as an offer without formats, so that it
