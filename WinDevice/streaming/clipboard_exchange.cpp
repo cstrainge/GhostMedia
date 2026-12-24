@@ -31,14 +31,15 @@ bool valid_contents(uint32_t format, const std::vector<uint8_t> &contents) {
 
 }
 
-void ClipboardExchange::local_copy(uint64_t copy, uint32_t formats) {
+void ClipboardExchange::copied_here() {
     const std::lock_guard lock(mutex_);
-    unsent_ = Own{copy, formats};
-    // It has replaced what the other computer offered.
-    their_change_ = 0u;
-    their_formats_ = 0u;
-    prefetch_ = false;
-    text_.reset();
+    // An even newer offer may have arrived in the meantime.
+    if (!group_.is_newest(their_change_, peer_)) {
+        their_change_ = 0u;
+        their_formats_ = 0u;
+        prefetch_ = false;
+        text_.reset();
+    }
     wake();
 }
 
@@ -82,7 +83,7 @@ void ClipboardExchange::wait(const std::shared_ptr<ClipboardPaste> &paste) {
 
 bool ClipboardExchange::offers(uint32_t change) const {
     const std::lock_guard lock(mutex_);
-    return change != 0u && change == their_change_;
+    return change != 0u && change == their_change_ && group_.is_newest(change, peer_);
 }
 
 std::optional<std::vector<uint8_t>> ClipboardExchange::fetched_text(uint32_t change) const {
@@ -92,6 +93,12 @@ std::optional<std::vector<uint8_t>> ClipboardExchange::fetched_text(uint32_t cha
 
 void ClipboardExchange::received(const gm_clipboard_header &header, std::vector<uint8_t> payload, Clock::time_point now) {
     const Asked about{header.change, header.format, header.flags == GM_CLIPBOARD_ONLY_IF_SMALL};
+    if (header.type != GM_CLIPBOARD_OFFER) {
+        const std::lock_guard lock(mutex_);
+        if (!heard_) {
+            broken("it did not begin with an offer");
+        }
+    }
     switch (header.type) {
     case GM_CLIPBOARD_OFFER: {
         uint32_t formats = 0u;
@@ -106,10 +113,11 @@ void ClipboardExchange::received(const gm_clipboard_header &header, std::vector<
         if (to_read_ || serving_ || refusal_) {
             broken("it asked again before the last answer");
         }
-        if (header.change == 0u || header.change > own_change_) {
+        if (header.change == 0u || header.change > sent_.value_or(0u)) {
             broken("it asked for a copy that was never offered");
         }
-        if (header.change != own_change_ || (own_.formats & 1u << header.format) == 0u) {
+        const ClipboardGroup::Own own = group_.own();
+        if (header.change != own.number || (own.formats & 1u << header.format) == 0u) {
             refusal_ = {about, GM_CLIPBOARD_REFUSED_CHANGED};
         } else {
             to_read_ = about;
@@ -143,29 +151,27 @@ void ClipboardExchange::received(const gm_clipboard_header &header, std::vector<
 }
 
 void ClipboardExchange::take_offer(const gm_clipboard_header &header, uint32_t formats) {
+    bool first = false;
     {
         const std::lock_guard lock(mutex_);
-        if (header.change != seen_ + 1u) {
-            broken("an offer is missing");
+        if (header.change == 0u && formats != 0u) {
+            broken("it offered a copy without a number");
         }
-        if (header.seen > own_change_) {
-            broken("it saw an offer that was never sent");
+        // The same number again may only report how far others are.
+        if (heard_ && header.change <= *heard_ && (header.change != *heard_ || header.change >= header.seen)) {
+            broken("its offers are out of order");
         }
-        seen_ = header.change;
-        // Copied before the other computer knew of the newest copy here.
-        const bool crossed = unsent_ || header.seen < own_change_;
-        if (client_ && crossed) {
+        first = !heard_;
+        heard_ = header.change;
+        if (!group_.received({header.change, header.seen, formats}, peer_)) {
             return;
-        }
-        if (formats != 0u) {
-            unsent_.reset(); // The offer replaces it on this clipboard too.
         }
         their_change_ = formats != 0u ? header.change : 0u;
         their_formats_ = formats;
         prefetch_ = (formats & 1u << GM_CLIPBOARD_TEXT) != 0u;
         text_.reset();
     }
-    host_.offered(header.change, formats);
+    host_.offered(*this, header.change, formats, first);
 }
 
 void ClipboardExchange::take_part(const gm_clipboard_header &header, const std::vector<uint8_t> &payload, Clock::time_point now) {
@@ -216,16 +222,19 @@ void ClipboardExchange::settle(ClipboardPaste &paste, uint32_t refusal, bool ok)
 void ClipboardExchange::work() {
     Asked asked;
     uint64_t copy = 0u;
+    bool current = false;
     {
         const std::lock_guard lock(mutex_);
         if (!to_read_) {
             return;
         }
         asked = *to_read_;
-        copy = own_.copy;
+        const ClipboardGroup::Own own = group_.own();
+        copy = own.copy;
+        current = own.number == asked.change;
     }
     std::vector<uint8_t> contents;
-    uint32_t refusal = host_.read(copy, asked.format, contents);
+    uint32_t refusal = current ? host_.read(copy, asked.format, contents) : static_cast<uint32_t>(GM_CLIPBOARD_REFUSED_CHANGED);
     if (refusal == 0u && contents.size() > limit(asked.format, false)) {
         refusal = GM_CLIPBOARD_REFUSED_TOO_BIG;
     } else if (refusal == 0u && contents.size() > limit(asked.format, asked.only_if_small)) {
@@ -246,7 +255,7 @@ void ClipboardExchange::work() {
 }
 
 std::vector<uint8_t> ClipboardExchange::message(uint32_t type, const Asked &about, const std::vector<uint8_t> &payload, uint32_t flags,
-                                                uint32_t reason) const {
+                                                uint32_t reason, uint32_t seen) const {
     gm_clipboard_header header{};
     header.struct_size = sizeof(header);
     header.abi_version = GM_ABI_VERSION;
@@ -255,7 +264,7 @@ std::vector<uint8_t> ClipboardExchange::message(uint32_t type, const Asked &abou
     header.flags = flags;
     header.reason = reason;
     header.change = about.change;
-    header.seen = type == GM_CLIPBOARD_OFFER ? seen_ : 0u;
+    header.seen = seen;
     header.length = static_cast<uint32_t>(payload.size());
     std::vector<uint8_t> wire(GM_CLIPBOARD_HEADER_BYTES + payload.size());
     if (gm_clipboard_encode_header(&header, gm_mut_bytes{wire.data(), GM_CLIPBOARD_HEADER_BYTES}) != GM_OK) {
@@ -265,8 +274,24 @@ std::vector<uint8_t> ClipboardExchange::message(uint32_t type, const Asked &abou
     return wire;
 }
 
+// With the lock held.
+std::vector<uint8_t> ClipboardExchange::offer() {
+    const ClipboardOffer report = group_.report();
+    sent_ = report.change;
+    std::vector<uint8_t> formats;
+    for (const uint32_t format : {GM_CLIPBOARD_TEXT, GM_CLIPBOARD_PNG}) {
+        if ((report.formats & 1u << format) != 0u) {
+            formats.push_back(static_cast<uint8_t>(format));
+        }
+    }
+    return message(GM_CLIPBOARD_OFFER, Asked{report.change, 0u, false}, formats, 0u, 0u, report.seen);
+}
+
 std::vector<uint8_t> ClipboardExchange::next(Clock::time_point now) {
     const std::lock_guard lock(mutex_);
+    if (!sent_) {
+        return offer(); // Before anything else.
+    }
     if (paste_ && now >= paste_due_) {
         settle(*paste_, 0u, false);
         paste_.reset();
@@ -288,17 +313,8 @@ std::vector<uint8_t> ClipboardExchange::next(Clock::time_point now) {
         fetching_->cancel_sent = true;
         return message(GM_CLIPBOARD_CANCEL, fetching_->asked);
     }
-    if (unsent_) {
-        own_ = *unsent_;
-        unsent_.reset();
-        ++own_change_;
-        std::vector<uint8_t> formats;
-        for (const uint32_t format : {GM_CLIPBOARD_TEXT, GM_CLIPBOARD_PNG}) {
-            if ((own_.formats & 1u << format) != 0u) {
-                formats.push_back(static_cast<uint8_t>(format));
-            }
-        }
-        return message(GM_CLIPBOARD_OFFER, Asked{own_change_, 0u, false}, formats);
+    if (group_.own().number > *sent_) {
+        return offer();
     }
     if (!fetching_ && (paste_ || prefetch_)) {
         const Asked asked = paste_ ? Asked{paste_->change, paste_->format, false} : Asked{their_change_, GM_CLIPBOARD_TEXT, true};

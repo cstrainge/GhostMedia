@@ -4,6 +4,7 @@ add_library(GhostMediaWinStreaming STATIC
     capture_queue.cpp
     clipboard_connection.cpp
     clipboard_exchange.cpp
+    clipboard_group.cpp
     input_connection.cpp
     loopback_source.cpp
     media_channel.cpp

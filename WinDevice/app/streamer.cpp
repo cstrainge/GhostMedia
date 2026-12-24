@@ -184,7 +184,7 @@ void Streamer::stream_while_paired() {
     config.input = &mouse;
     std::unique_ptr<WindowsClipboard> clipboard;
     try {
-        clipboard = std::make_unique<WindowsClipboard>(share_clipboard_, log);
+        clipboard = std::make_unique<WindowsClipboard>(share_clipboard_, identity_digest(client.get()), log);
         config.clipboard = clipboard.get();
     } catch (const std::exception &error) {
         log(std::string("continuing without the clipboard: ") + error.what());

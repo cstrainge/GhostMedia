@@ -110,13 +110,16 @@ HBITMAP picture(int width, int height) {
 // The other computer: a clipboard that is only a variable.
 class Other final : public ClipboardHost {
 public:
+    explicit Other(uint8_t number) : key{number}, group(key) {}
+    const ClipboardKey key;
+    ClipboardGroup group;
     uint32_t read(uint64_t, uint32_t format, Bytes &data) override {
         const std::lock_guard lock(mutex);
         data = has[format];
         ++reads;
         return 0u;
     }
-    void offered(uint32_t number, uint32_t kinds) override {
+    void offered(const ClipboardExchange &, uint32_t number, uint32_t kinds, bool) override {
         formats = kinds;
         change = number;
     }
@@ -127,10 +130,12 @@ public:
     std::atomic<uint32_t> formats{0u};
 };
 
+const ClipboardKey kOurKey{5u};
+
 // Both computers, connected without a network.
 class Pair {
 public:
-    Pair() : clipboard(enabled, [this](const std::string &line) {
+    Pair() : clipboard(enabled, kOurKey, [this](const std::string &line) {
         const std::lock_guard lock(other.mutex);
         if (line.find("could not") != std::string::npos || line.find("missed") != std::string::npos) {
             std::cout << "log: " << line << std::endl;
@@ -141,8 +146,8 @@ public:
     ~Pair() { disconnect(); }
 
     void connect() {
-        ours = std::make_shared<ClipboardExchange>(clipboard, true);
-        theirs = std::make_shared<ClipboardExchange>(other, false);
+        ours = std::make_shared<ClipboardExchange>(clipboard, clipboard.group(), other.key);
+        theirs = std::make_shared<ClipboardExchange>(other, other.group, kOurKey);
         other.change = 0u;
         stop = false;
         clipboard.begin(ours);
@@ -166,7 +171,7 @@ public:
             carrier.join();
             ours->end();
             theirs->end();
-            clipboard.end();
+            clipboard.end(ours);
         }
     }
     static bool carry(ClipboardExchange &from, ClipboardExchange &to) {
@@ -193,7 +198,8 @@ public:
             }
             other.has = std::move(contents);
         }
-        theirs->local_copy(++copies, kinds);
+        other.group.copied(++copies, kinds);
+        theirs->copied_here();
     }
     Bytes other_pastes(uint32_t format) {
         const auto pasted = theirs->paste(other.change, format, ClipboardExchange::Clock::now());
@@ -211,7 +217,7 @@ public:
     std::atomic<uint32_t> logged{0u};
     std::atomic<bool> broken{false};
     std::atomic<bool> leaked{false};
-    Other other;
+    Other other{9u};
     WindowsClipboard clipboard;
     std::shared_ptr<ClipboardExchange> ours, theirs;
     std::atomic<bool> stop{false};
@@ -333,6 +339,47 @@ void test_connection_ends() {
     check(!pair.broken, "without trouble");
 }
 
+// Two other computers share this one's clipboard.
+void test_three() {
+    Pair pair;
+    Other third{2u};
+    const auto ours = std::make_shared<ClipboardExchange>(pair.clipboard, pair.clipboard.group(), third.key);
+    const auto theirs = std::make_shared<ClipboardExchange>(third, third.group, kOurKey);
+    pair.clipboard.begin(ours);
+    std::atomic<bool> stop{false};
+    std::thread carrier([&] {
+        while (!stop) {
+            if (!(Pair::carry(*ours, *theirs) | Pair::carry(*theirs, *ours))) {
+                std::this_thread::sleep_for(1ms);
+            }
+        }
+    });
+    check(pair.announced({{CF_UNICODETEXT, wide(L"for both")}}, kText) && eventually([&] { return third.change == 1u; }), "both get to know a copy");
+    const auto pasted = theirs->paste(third.change, GM_CLIPBOARD_TEXT, ClipboardExchange::Clock::now());
+    theirs->wait(pasted);
+    check(pasted->contents == utf8("for both") && pair.other_pastes(GM_CLIPBOARD_TEXT) == utf8("for both"), "and can paste it");
+    third.has[GM_CLIPBOARD_TEXT] = Bytes(100'000u, 't');
+    third.group.copied(1u, kText);
+    theirs->copied_here();
+    check(eventually([] { return here(named(L"CanUploadToCloudClipboard")); }), "a copy of the third arrives");
+    pair.disconnect();
+    std::this_thread::sleep_for(100ms);
+    check(app_pastes_text().size() == 100'000u, "it stays when the other one leaves");
+    pair.connect();
+    std::this_thread::sleep_for(100ms);
+    check(pair.other.change == 0u && app_pastes_text().size() == 100'000u, "it is not passed on, and stays when that one returns");
+    pair.other_copies({{GM_CLIPBOARD_TEXT, utf8("newer")}});
+    check(eventually([] { return app_pastes_text() == L"newer"; }), "the newest counts");
+    stop = true;
+    carrier.join();
+    ours->end();
+    theirs->end();
+    pair.clipboard.end(ours);
+    std::this_thread::sleep_for(100ms);
+    check(app_pastes_text() == L"newer", "also when the third leaves");
+    check(!pair.broken && pair.logged == 0u, "without trouble");
+}
+
 // Both sides copy and paste in quick turns. Nothing may hang, or mix up two copies.
 void test_turns() {
     Pair pair;
@@ -401,6 +448,7 @@ int main(int count, char **) {
     test_private();
     test_images();
     test_connection_ends();
+    test_three();
     test_turns();
     std::cout << (failures == 0 ? "all clipboard tests passed" : "clipboard tests failed") << std::endl;
     return failures == 0 ? 0 : 1;

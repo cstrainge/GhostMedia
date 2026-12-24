@@ -75,13 +75,16 @@ class TestClipboard final : public ClipboardEndpoint {
 public:
     using Bytes = std::vector<uint8_t>;
 
+    explicit TestClipboard(uint8_t key = 1u) : group_(ClipboardKey{key}) {}
+    ClipboardGroup &group() override { return group_; }
+
     bool enabled() const override { return on; }
     void begin(std::shared_ptr<ClipboardExchange> exchange) override {
         const std::lock_guard lock(mutex_);
         exchange_ = std::move(exchange);
         ++begins;
     }
-    void end() override {
+    void end(const std::shared_ptr<ClipboardExchange> &) override {
         const std::lock_guard lock(mutex_);
         if (exchange_) {
             exchange_->end();
@@ -94,7 +97,7 @@ public:
         contents = here_;
         return copy == copy_ ? 0u : GM_CLIPBOARD_REFUSED_CHANGED;
     }
-    void offered(uint32_t change, uint32_t) override { promise = change; }
+    void offered(const ClipboardExchange &, uint32_t change, uint32_t, bool) override { promise = change; }
 
     void copy(Bytes contents, uint32_t format) {
         std::shared_ptr<ClipboardExchange> exchange;
@@ -107,7 +110,8 @@ public:
         }
         promise = 0u;
         if (exchange) {
-            exchange->local_copy(copy, 1u << format);
+            group_.copied(copy, 1u << format);
+            exchange->copied_here();
         }
     }
     // As an app would, so it blocks.
@@ -132,6 +136,7 @@ public:
     std::atomic<uint32_t> promise{0u};
 
 private:
+    ClipboardGroup group_;
     std::mutex mutex_;
     std::shared_ptr<ClipboardExchange> exchange_;
     Bytes here_;
@@ -207,7 +212,7 @@ public:
     std::atomic<bool> drop_clipboard{false};      // Closes the current clipboard connection once.
     std::atomic<bool> malformed_clipboard{false}; // Sends an unknown message once.
     std::atomic<bool> clipboard_wrong{false};
-    TestClipboard clipboard;
+    TestClipboard clipboard{2u};
     std::atomic<bool> unknown_input{false};    // Behaves like 0.1.0.
     std::atomic<uint32_t> rejected_hellos{0u};
     std::atomic<uint32_t> input_starts{0u};
@@ -763,7 +768,7 @@ private:
                 } catch (const std::exception &error) {
                     std::cout << "test clipboard ended: " << error.what() << '\n';
                 }
-                clipboard.end();
+                clipboard.end(nullptr);
             });
             return "\"state\":\"started\",\"attach_token\":\"" + std::string(62u, 'd') + "a5\"";
         case GM_CONTROL_ACTION_SEND_STREAM_STOP_RESULT:
@@ -809,7 +814,7 @@ private:
             attach.token[0] != 0xddu || attach.token[31] != 0xa5u) {
             clipboard_wrong = true;
         }
-        const auto exchange = std::make_shared<ClipboardExchange>(clipboard, false);
+        const auto exchange = std::make_shared<ClipboardExchange>(clipboard, clipboard.group(), ClipboardKey{1u});
         clipboard.begin(exchange);
         ++clipboard_attached;
         while (!stopping_clipboard_ && !drop_clipboard.exchange(false)) {
@@ -2022,7 +2027,7 @@ void test_clipboard_failure() {
             here.promise = 0u;
         }
         here.copy({'x'}, GM_CLIPBOARD_TEXT);
-        check(eventually([&] { return server.clipboard.promise == 1u; }) && server.clipboard.paste(GM_CLIPBOARD_TEXT)->ok, "and works again");
+        check(eventually([&] { return server.clipboard.promise != 0u; }) && server.clipboard.paste(GM_CLIPBOARD_TEXT)->ok, "and works again");
     });
 }
 
