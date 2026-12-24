@@ -203,6 +203,8 @@ public:
             return;
         }
         gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+        result.input_state = GM_MEMBER_DEVICE_READY;
+        result.clipboard_state = GM_MEMBER_DEVICE_READY;
         if (message.kind == GM_MEMBER_STREAM_OPEN && (message.stream_kind == GM_GROUP_CAMERA || refuse_sound)) {
             channel_->refuse("DEVICE_UNAVAILABLE", true, "no camera");
             refused = true;
@@ -845,7 +847,9 @@ void test_network_late_answer() {
         Slow(MemberChannel &on, std::atomic<bool> &done) : channel(on), answered(done) {}
         void request(const gm_member_message &message) override {
             std::this_thread::sleep_for(200ms);
-            channel.answer(member_message(GM_MEMBER_RESULT, message.kind));
+            gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+            result.input_state = result.clipboard_state = GM_MEMBER_DEVICE_READY;
+            channel.answer(result);
             answered = true;
         }
         MemberChannel &channel;
@@ -1570,6 +1574,8 @@ void test_hub() {
                 return;
             }
             gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+            result.input_state = GM_MEMBER_DEVICE_READY;
+            result.clipboard_state = GM_MEMBER_DEVICE_READY;
             for (uint64_t id = first_device; id < first_device + 20u; ++id) {
                 if (id <= message.after) {
                     continue;

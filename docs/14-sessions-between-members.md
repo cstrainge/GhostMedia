@@ -103,13 +103,30 @@ which is the parser's limit for a list. `after` is the last ID already read:
 
 ```json
 {"v":2,"id":3,"type":"device.list","after":"0"}
-{"v":2,"id":3,"type":"result","result":{"more":false,"devices":[
+{"v":2,"id":3,"type":"result","result":{"input":"ready","clipboard":"ready","more":false,"devices":[
   {"id":"8412907731","kind":"sound","part":"provide","label":"GhostMedia Speakers","state":"ready"}]}}
 ```
 
 `id` is a random nonzero u64 in decimal, stable across restarts. `part` is `provide` or `use`.
-`state` is `ready`, `missing` or `not_permitted`, the last for a permission of the operating
-system. `event.device.changed` says that the list should be read again.
+`state` is `ready`, `missing`, `not_permitted` for a permission of the operating system, or
+`stopped`. `event.device.changed` says that the list should be read again.
+
+`input` and `clipboard` have no devices, so every result gives their states: whether the other
+end can be controlled, and whether its clipboard can take part.
+
+**Stopped** means that the user of that computer stopped it there. Only that computer can undo
+it, and it remembers it across restarts. The hub shows it on the route, which stays. It is
+not a permission that has to be given first: on a computer that has just been paired nothing
+is stopped, so a route works as soon as it is drawn. A request for something that is stopped
+is answered with `DEVICE_UNAVAILABLE`.
+
+**From 0.2.** The hub draws the routes for what the two computers shared, once. What the other
+computer did not allow in 0.2 starts as stopped there, and the saved 0.2 choices are then
+deleted. So nothing in use stops working, and nothing that was off turns itself on.
+
+**The rules of the routing screen** are in shared code, so that every app allows the same:
+`gm_route_join` tells what joining two ports would do, and `gm_route_state` why a route does
+nothing, and on which computer.
 
 ## 6. Streams
 

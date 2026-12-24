@@ -1007,7 +1007,8 @@ typedef enum gm_member_part {
 typedef enum gm_member_device_state {
     GM_MEMBER_DEVICE_READY = 1,
     GM_MEMBER_DEVICE_MISSING = 2,
-    GM_MEMBER_DEVICE_NOT_PERMITTED = 3
+    GM_MEMBER_DEVICE_NOT_PERMITTED = 3, /* By the operating system there. */
+    GM_MEMBER_DEVICE_STOPPED = 4        /* By the user of that computer, who alone can undo it. */
 } gm_member_device_state;
 
 typedef struct gm_member_group {
@@ -1043,6 +1044,8 @@ typedef struct gm_member_message {
     uint32_t size; /* Of the whole configuration. */
     uint32_t block_size;
     uint32_t device_count;
+    uint32_t input_state;     /* With a list of devices: being controlled, */
+    uint32_t clipboard_state; /* and the shared clipboard. Both gm_member_device_state. */
     uint8_t has_group;
     uint8_t has_token;     /* A secret in attach_token. Never log it. */
     uint8_t has_timestamp; /* In first_media_timestamp. */
@@ -1068,6 +1071,52 @@ typedef struct gm_member_message {
     char error_code[GM_CONTROL_REASON_MAX_BYTES + 1u];
     char error_text[GM_MEMBER_ERROR_TEXT_BYTES + 1u];
 } gm_member_message;
+
+/* What an app knows of one member, in the order of the configuration's member list. The app
+ * itself is always reached and listed. The last list of a computer that is away may stay. */
+typedef struct gm_route_member {
+    uint32_t reached; /* 1 while a session with it is in step. */
+    uint32_t listed;  /* 1 if the rest is known. */
+    uint32_t input_state;
+    uint32_t clipboard_state;
+    const gm_member_device *devices;
+    size_t device_count;
+} gm_route_member;
+
+/* In the order in which they count, if the two ends of a route differ. */
+typedef enum gm_route_condition {
+    GM_ROUTE_READY = 1, /* Nothing is in the way. Whether it runs, only its stream can tell. */
+    GM_ROUTE_STOPPED = 2,
+    GM_ROUTE_NOT_PERMITTED = 3,
+    GM_ROUTE_MISSING = 4,
+    GM_ROUTE_UNKNOWN = 5, /* Until the devices there have been read. */
+    GM_ROUTE_AWAY = 6
+} gm_route_condition;
+
+/* One end of a line. For input, the part says who controls. A clipboard has no part. */
+typedef struct gm_route_port {
+    uint32_t member;
+    uint32_t kind; /* gm_group_kind */
+    uint32_t part; /* gm_member_part */
+    uint64_t device; /* 0 for input and the clipboard. */
+} gm_route_port;
+
+typedef enum gm_route_verdict {
+    GM_ROUTE_FITS = 1,
+    GM_ROUTE_REPLACES = 2, /* It fits, and takes the place of the route in remove. */
+    GM_ROUTE_EXISTS = 3,
+    GM_ROUTE_OTHER_KIND = 4,
+    GM_ROUTE_SAME_SIDE = 5, /* Both provide, or both use. */
+    GM_ROUTE_SAME_COMPUTER = 6,
+    GM_ROUTE_FULL = 7
+} gm_route_verdict;
+
+typedef struct gm_route_edit {
+    uint32_t verdict; /* gm_route_verdict */
+    uint32_t add_count; /* 0 unless it fits. */
+    gm_group_route add[2]; /* Two only if neither computer shared its clipboard before. */
+    gm_group_route remove;
+} gm_route_edit;
 
 /* The rules of a session between two members, docs/14. Both ends keep one of these for each
  * connection, and ask it before they send and after they receive. It holds no secrets and
@@ -1261,6 +1310,14 @@ GM_API uint32_t gm_group_allows(const gm_group_config *config, const gm_group_ro
  * GM_OK, GM_STATE_CONFLICT if it is not newer, or GM_UNAUTHORIZED if its hub had no right to
  * change this group. */
 GM_API gm_status gm_group_check_next(const gm_group_config *current, const gm_group_config *next);
+/* For the routing screen: why a route of this configuration does nothing, and on which member
+ * (GM_GROUP_NOBODY if nothing is in the way). */
+GM_API gm_status gm_route_state(const gm_group_config *config, const gm_route_member *known, size_t count, const gm_group_route *route,
+                                uint32_t *state, uint32_t *member);
+/* What joining two ports would do, in either order. It changes nothing: the hub makes the edit.
+ * GM_BAD_ARGUMENT if a port does not exist. */
+GM_API gm_status gm_route_join(const gm_group_config *config, const gm_route_member *known, size_t count, const gm_route_port *a,
+                               const gm_route_port *b, gm_route_edit *edit);
 /* The public key in the form that identities and TLS pins are made from. */
 GM_API gm_status gm_group_key_spki(gm_bytes public_key, gm_mut_bytes output);
 /* The SHA-256 of that, GM_SPKI_DIGEST_BYTES: what TLS is told to accept for the member. */

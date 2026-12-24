@@ -170,8 +170,8 @@ Both apps show the group as a picture. It is the main window, not a settings pag
   wrong kind, stopped by the user of that computer, or already in use.
 - A line shows its state: running, waiting because a computer is away, or failed, with the
   reason in words. Sound lines show a level, so it is clear which one is making the noise.
-- The hub's screen changes the routes. The others show the same picture, and say on which
-  computer to change it.
+- Both apps have the whole screen, since either computer can be the hub. On the hub it changes
+  the routes. The others show the same picture, and say on which computer to change it.
 - A computer that is away stays in the picture, greyed out, with its routes.
 - The mouse, keyboard and screen follow the monitor arrangement (document 12 section 5),
   which stays a view of its own: it shows where things stand, and this one what is connected.

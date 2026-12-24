@@ -348,6 +348,8 @@ void DeviceSession::request(const gm_member_message &message) {
 
 void DeviceSession::list_devices(const gm_member_message &message) {
     gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+    result.input_state = GM_MEMBER_DEVICE_READY;
+    result.clipboard_state = GM_MEMBER_DEVICE_READY;
     std::map<uint64_t, gm_member_device> all; // In the order of their IDs.
     const auto add = [&](uint64_t id, uint32_t kind, uint32_t part, const std::string &label) {
         if (id > message.after) {

@@ -8,6 +8,7 @@ add_library(gm_core STATIC
     core/gm_core.cpp
     core/gm_group.cpp
     core/gm_member.cpp
+    core/gm_route.cpp
     core/gm_session.cpp
     core/gm_input.cpp
     core/gm_jitter.cpp
@@ -120,6 +121,15 @@ if(GM_BUILD_TESTS)
         target_compile_options(gm_group_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME gm_group_tests COMMAND gm_group_tests)
+
+    add_executable(gm_route_tests tests/gm_route_tests.cpp)
+    target_link_libraries(gm_route_tests PRIVATE GhostMedia::Core)
+    if(MSVC)
+        target_compile_options(gm_route_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(gm_route_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME gm_route_tests COMMAND gm_route_tests)
 
     add_executable(gm_member_tests tests/gm_member_tests.cpp)
     target_link_libraries(gm_member_tests PRIVATE GhostMedia::Core)

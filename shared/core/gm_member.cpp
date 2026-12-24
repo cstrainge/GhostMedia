@@ -41,7 +41,7 @@ constexpr std::array kDevices{
 constexpr std::array kParts{Name{GM_MEMBER_PROVIDES, "provide"}, Name{GM_MEMBER_USES, "use"}};
 constexpr std::array kDeviceStates{
     Name{GM_MEMBER_DEVICE_READY, "ready"}, Name{GM_MEMBER_DEVICE_MISSING, "missing"},
-    Name{GM_MEMBER_DEVICE_NOT_PERMITTED, "not_permitted"},
+    Name{GM_MEMBER_DEVICE_NOT_PERMITTED, "not_permitted"}, Name{GM_MEMBER_DEVICE_STOPPED, "stopped"},
 };
 // The state in the result of a request about a stream.
 constexpr std::array kStreamStates{
@@ -120,7 +120,8 @@ bool valid_open(const Message &m) {
 }
 
 bool valid_devices(const Message &m) {
-    if (m.device_count > GM_MEMBER_MAX_DEVICES || (m.more != 0u && m.device_count == 0u)) {
+    if (m.device_count > GM_MEMBER_MAX_DEVICES || (m.more != 0u && m.device_count == 0u) ||
+        name_of(kDeviceStates, m.input_state).empty() || name_of(kDeviceStates, m.clipboard_state).empty()) {
         return false;
     }
     uint64_t last = 0u;
@@ -323,7 +324,8 @@ void write_result(Writer &to, const Message &m) {
             .base64("signature", m.signature, sizeof(m.signature));
         break;
     case GM_MEMBER_DEVICE_LIST:
-        to.flag("more", m.more != 0u).open("devices", '[');
+        to.text("input", name_of(kDeviceStates, m.input_state)).text("clipboard", name_of(kDeviceStates, m.clipboard_state))
+            .flag("more", m.more != 0u).open("devices", '[');
         for (uint32_t index = 0u; index < m.device_count; ++index) {
             const gm_member_device &device = m.devices[index];
             to.open("", '{').decimal("id", device.id).text("kind", name_of(kDevices, device.kind)).text("part", name_of(kParts, device.part))
@@ -520,7 +522,8 @@ bool read_request(const JsonValue &from, Message &m) {
 bool read_devices(const JsonValue &from, Message &m) {
     const JsonValue *devices = nullptr;
     bool more = false;
-    if (!get_required_bool(from, "more", &more) || !get_required_array(from, "devices", &devices) ||
+    if (!read_name(from, "input", kDeviceStates, m.input_state) || !read_name(from, "clipboard", kDeviceStates, m.clipboard_state) ||
+        !get_required_bool(from, "more", &more) || !get_required_array(from, "devices", &devices) ||
         devices->array_values.size() > GM_MEMBER_MAX_DEVICES) {
         return false;
     }
@@ -562,7 +565,7 @@ bool read_result(const JsonValue &root, Message &m) {
         m.block_size = static_cast<uint32_t>(block);
         return read;
     }
-    case GM_MEMBER_DEVICE_LIST: return object_has_exact_keys(from, {"more", "devices"}) && read_devices(from, m);
+    case GM_MEMBER_DEVICE_LIST: return object_has_exact_keys(from, {"input", "clipboard", "more", "devices"}) && read_devices(from, m);
     case GM_MEMBER_PING:
         return object_has_exact_keys(from, {"token", "monotonic_ns"}) && read_text(from, "token", m.token) &&
                read_u64(from, "monotonic_ns", m.monotonic_ns);
