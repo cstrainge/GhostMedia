@@ -30,10 +30,11 @@ final class MemberNetwork: @unchecked Sendable {
         var poll: @Sendable (Link, MemberStreams) throws -> Void = { _, _ in }
         /// Where members may be. Only hints: this computer's own address may be among them.
         var find: @Sendable () -> [Address]
-        /// Keys outside the group that the user has just approved. On a hub, the computers that
-        /// may join. On a computer without a group, the hub that it joins.
+        /// The SPKI digests of computers outside the group that the user has just approved: that is
+        /// what the compared codes hold. On a hub, the computers that may join. On a computer
+        /// without a group, the hub that it joins.
         var approved: @Sendable () -> [Data] = { [] }
-        /// On a hub: puts an approved computer into the configuration.
+        /// On a hub: puts an approved computer, by its raw key, into the configuration.
         var admit: (@Sendable (Data) throws -> Bool)?
         var onVideo: @Sendable (SecureConnection) -> Void = { _ in }
         var onInput: @Sendable (SecureConnection) -> Void = { _ in }
@@ -48,7 +49,7 @@ final class MemberNetwork: @unchecked Sendable {
 
     /// One connection, on a thread of its own from the hello to the end of its session.
     private final class Connection: MemberHandler, @unchecked Sendable {
-        let peer: Data
+        let peer: Data  // Its raw key.
         let isOpener: Bool
         unowned let network: MemberNetwork
         // This thread only.
@@ -117,7 +118,7 @@ final class MemberNetwork: @unchecked Sendable {
             allowedSPKIDigests: { [weak self] in
                 // A computer without a group can only join, and it does that by connecting.
                 guard let self, self.groups.current != nil else { return [] }
-                return Array(self.known().keys)
+                return Array(self.known())
             },
             timeoutMilliseconds: configuration.ioMilliseconds, onVideo: configuration.onVideo,
             onInput: configuration.onInput, onClipboard: configuration.onClipboard)
@@ -165,23 +166,20 @@ final class MemberNetwork: @unchecked Sendable {
 
     // MARK: Who may connect
 
-    /// Everybody who may have a session with this computer at the moment, by the digest that TLS
-    /// proves.
-    private func known() -> [Data: Data] {
-        var keys = configuration.approved()
+    /// The SPKI digests of everybody who may have a session with this computer at the moment.
+    private func known() -> Set<Data> {
+        var known = Set(configuration.approved())
         if let group = groups.current?.configuration, group.position(ofPublicKey: ownKey) != nil {
-            keys += group.members.map(\.publicKey)
+            known.formUnion(group.members.compactMap { try? ProtocolCore.spkiDigest(forPublicKey: $0.publicKey) })
         }
-        var known: [Data: Data] = [:]
-        for key in keys where key != ownKey {
-            if let digest = try? ProtocolCore.spkiDigest(forPublicKey: key) { known[digest] = key }
-        }
+        known.remove(configuration.identity.spkiDigest)
         return known
     }
 
-    private func missing() -> [Data: Data] {
+    private func missing() -> Set<Data> {
         let all = known()
-        return condition.withLock { all.filter { places[$0.value] == nil } }
+        let present = connected.compactMap { try? ProtocolCore.spkiDigest(forPublicKey: $0) }
+        return all.subtracting(present)
     }
 
     private var hasStopped: Bool { condition.withLock { isStopping } }
@@ -193,8 +191,8 @@ final class MemberNetwork: @unchecked Sendable {
             guard let connection = acceptor.nextSession(waitingUpTo: .seconds(1)) else { continue }
             // Which session stays is decided after the hello, so the next one need not wait.
             acceptor.finish(connection)
-            guard let peer = known()[connection.peerSPKIDigest] else { continue }
-            spawn("session") { $0.serve(connection, peer: peer, address: nil) }
+            guard known().contains(connection.peerSPKIDigest) else { continue }
+            spawn("session") { $0.serve(connection, address: nil) }
         }
     }
 
@@ -202,7 +200,7 @@ final class MemberNetwork: @unchecked Sendable {
         var pause = configuration.firstPause
         var before = Set<Data>()
         while !hasStopped {
-            let wanted = Set(missing().values)
+            let wanted = missing()
             // Somebody new to look for: start again with short pauses.
             if !wanted.isSubset(of: before) { pause = configuration.firstPause }
             before = wanted
@@ -224,11 +222,11 @@ final class MemberNetwork: @unchecked Sendable {
 
     /// Nobody can say who is at an address before the handshake.
     private func open(_ address: Address) {
-        guard let connection = try? connect(to: address, allowing: Array(known().keys)),
+        guard let connection = try? connect(to: address, allowing: Array(known())),
             // Otherwise there is a session with it already.
-            let peer = missing()[connection.peerSPKIDigest]
+            missing().contains(connection.peerSPKIDigest)
         else { return }
-        spawn("session") { $0.serve(connection, peer: peer, address: address) }
+        spawn("session") { $0.serve(connection, address: address) }
     }
 
     private func connect(to address: Address, allowing digests: [Data]) throws -> SecureConnection {
@@ -239,7 +237,8 @@ final class MemberNetwork: @unchecked Sendable {
 
     // MARK: One session
 
-    private func serve(_ connection: SecureConnection, peer: Data, address: Address?) {
+    private func serve(_ connection: SecureConnection, address: Address?) {
+        guard let peer = try? connection.tls.peerPublicKey() else { return }
         let mine = Connection(self, peer: peer, isOpener: address != nil)
         var why = ""
         do {
@@ -249,7 +248,7 @@ final class MemberNetwork: @unchecked Sendable {
                     ownKey: ownKey, peerKey: peer, isOpener: address != nil, bootID: configuration.bootID,
                     udpPort: configuration.udpPort,
                     admit: { [configuration] key in
-                        guard configuration.approved().contains(key) else { return false }
+                        guard try configuration.approved().contains(ProtocolCore.spkiDigest(forPublicKey: key)) else { return false }
                         return try configuration.admit?(key) ?? false
                     }),
                 groups: groups, handler: mine)

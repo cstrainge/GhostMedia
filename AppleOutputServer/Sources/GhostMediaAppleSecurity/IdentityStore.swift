@@ -473,6 +473,17 @@ public final class AppleRuntimeTLSSession: @unchecked Sendable {
         return digest
     }
 
+    /// The raw key of the other end, whose digest the handshake has checked.
+    public func peerPublicKey() throws -> Data {
+        var key = Data(count: Int(GM_GROUP_KEY_BYTES))
+        let status = key.withUnsafeMutableBytes {
+            gm_runtime_tls_peer_public_key(
+                pointer, gm_mut_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count))
+        }
+        try requireRuntimeOK(status, operation: "gm_runtime_tls_peer_public_key")
+        return key
+    }
+
     public func handshake() throws {
         try requireRuntimeOK(
             gm_runtime_tls_handshake(pointer),

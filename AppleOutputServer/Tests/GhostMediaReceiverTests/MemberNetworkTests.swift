@@ -24,7 +24,7 @@ private final class House: @unchecked Sendable {
     private var log: [String] = []
     private var running = 0
     private var most = 0
-    private var approvedKeys: [Data] = []
+    private var approvedDigests: [Data] = []
     var network: MemberNetwork?
 
     init(_ town: Town) throws {
@@ -40,7 +40,7 @@ private final class House: @unchecked Sendable {
     var notes: [String] { lock.withLock { log } }
     /// The most sessions that ran at once with one member. Counted by those that began.
     var mostAtOnce: Int { lock.withLock { most } }
-    func approve(_ key: Data) { lock.withLock { approvedKeys.append(key) } }
+    func approve(_ other: House) { lock.withLock { approvedDigests.append(other.identity.spkiDigest) } }
 
     func start(finds: Bool = true) throws {
         let made = try MemberNetwork(
@@ -51,7 +51,7 @@ private final class House: @unchecked Sendable {
                     MemberStreams(identity: identity, hub: hub, devices: MemberDevices())
                 },
                 find: { [town] in finds ? town.addresses : [] },
-                approved: { [unowned self] in lock.withLock { approvedKeys } },
+                approved: { [unowned self] in lock.withLock { approvedDigests } },
                 admit: { [unowned self] key in
                     try change { $0.append(GroupMember(publicKey: key, label: "New")) }
                     return true
@@ -177,14 +177,16 @@ private final class Quiet: MemberHandler {
     try found([hub])
     try hub.start()
     // Each approved the hub, but the hub approved only one of them.
-    new.approve(hub.key)
-    stranger.approve(hub.key)
+    new.approve(hub)
+    stranger.approve(hub)
     try new.start()
     try stranger.start()
     Thread.sleep(forTimeInterval: 0.5)
     #expect(hub.network!.connected.isEmpty && new.groups.current == nil)
-    hub.approve(new.key)
+    hub.approve(new)
     #expect(eventually { new.groups.current?.configuration.members.count == 2 && areJoined([hub, new]) })
+    // The hub has its real key now, not only the digest that its user compared.
+    #expect(hub.groups.current?.configuration.position(ofPublicKey: new.key) != nil)
     #expect(stranger.groups.current == nil && stranger.network!.connected.isEmpty)
     [hub, new, stranger].forEach { $0.stop() }
 }
