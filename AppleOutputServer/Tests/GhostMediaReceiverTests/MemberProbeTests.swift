@@ -184,7 +184,7 @@ private final class Probe: MemberHandler {
 }
 
 /// Keeps values in a folder that only its owner can read, or in memory without one.
-private final class ProbeStore: SecureValueStore, @unchecked Sendable {
+final class ProbeStore: SecureValueStore, @unchecked Sendable {
     private let lock = NSLock()
     private var values = [String: Data]()
     private let folder: URL?

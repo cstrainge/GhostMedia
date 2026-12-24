@@ -174,7 +174,7 @@ private final class Source {
 
 @Test func aPathThatNeverAnswersIsGivenUpAfterThreeChallenges() throws {
     let link = try Link()
-    link.ends[0].send(.transmit(streamID: 4, kind: .microphone, epoch: try Link.epoch(1)))
+    link.ends[0].send(.transmit(streamID: 4, kind: .sound, epoch: try Link.epoch(1)))
     link.run(milliseconds: 4_900, step: 50)
     #expect(link.events[0].isEmpty)
     link.run(milliseconds: 200, step: 50)

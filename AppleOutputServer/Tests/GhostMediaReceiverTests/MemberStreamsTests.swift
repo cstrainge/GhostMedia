@@ -1,0 +1,367 @@
+import Foundation
+import GhostMediaAppleSecurity
+@testable import GhostMediaAudio
+import GhostMediaProtocolBridge
+import Testing
+
+@testable import GhostMediaReceiver
+
+private final class MemoryStore: SecureValueStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values = [String: Data]()
+    func data(for key: String) throws -> Data? { lock.withLock { values[key] } }
+    func set(_ data: Data, for key: String) throws { lock.withLock { values[key] = data } }
+}
+
+/// Plays into nothing at the real 48 kHz. Used on the hub's thread only.
+private final class SilentSpeakers: PlayoutSink, @unchecked Sendable {
+    let route: AudioOutputRoute? = AudioOutputRoute(
+        epoch: 1, sampleRate: 48_000, deviceBufferFrames: 256, deviceLatencyFrames: nil)
+    let underflowEvents: UInt64 = 0
+    private var written = 0
+    private var began: UInt64?
+    var bufferedFrames: Int {
+        guard let began else { return written }
+        return max(0, written - Int((DispatchTime.now().uptimeNanoseconds - began) * 48 / 1_000_000))
+    }
+    func write(_ samples: UnsafeBufferPointer<Float>, epoch: UInt64) -> AudioWriteResult {
+        written += samples.count / 2
+        return .written
+    }
+    func beginPlayout(epoch: UInt64) -> Bool {
+        if began == nil { began = DispatchTime.now().uptimeNanoseconds }
+        return true
+    }
+    func endPlayout(epoch: UInt64) { (began, written) = (nil, 0) }
+}
+
+/// A microphone that hears nothing, whose permission the test can take away.
+private final class QuietMicrophone: MicrophoneSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = Set<Data>()
+    private var permitted = true
+    private var tones = [Data: Tone]()
+    let grantCount = 0
+    var isPermitted: Bool { lock.withLock { permitted } }
+    var isInUse: Bool { lock.withLock { !running.isEmpty } }
+    func isRunning(for sessionID: Data) -> Bool { lock.withLock { running.contains(sessionID) } }
+    func start(for sessionID: Data, deliver: @escaping @Sendable (MicrophonePacket) -> Void) throws -> UInt64 {
+        lock.withLock {
+            guard running.insert(sessionID).inserted else { return }
+            tones[sessionID] = Tone(from: 480, bytes: 480, deliver)
+        }
+        return 480
+    }
+    func stop(for sessionID: Data) {
+        lock.withLock {
+            running.remove(sessionID)
+            return tones.removeValue(forKey: sessionID)
+        }?.stop()
+    }
+    func stop() { lock.withLock { running = [] } }
+    func withdraw() { lock.withLock { (permitted, running) = (false, []) } }
+}
+
+/// Sends a packet of silence every 5 ms while a stream wants it.
+private final class Tone: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: UInt64 = 0
+    private var isEnding = false
+    private let done = DispatchSemaphore(value: 0)
+    var sent: UInt64 { lock.withLock { count } }
+
+    init(from first: UInt64 = 0, bytes: Int = 960, _ deliver: @escaping @Sendable (MicrophonePacket) -> Void) {
+        Thread { [self] in
+            let began = DispatchTime.now().uptimeNanoseconds
+            while !lock.withLock({ isEnding }) {
+                let due = (DispatchTime.now().uptimeNanoseconds - began) / 5_000_000
+                while sent < due {
+                    deliver(MicrophonePacket(timestamp: first + sent * 240, payload: Data(count: bytes)))
+                    lock.withLock { count += 1 }
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+            done.signal()
+        }.start()
+    }
+    func stop() {
+        lock.withLock { isEnding = true }
+        done.wait()
+    }
+}
+
+/// One computer with one session, on a thread of its own.
+private final class Station: @unchecked Sendable {
+    let identity: AppleOutputIdentity
+    let groups: GroupHolder
+    let microphone = QuietMicrophone()
+    private let devices: [MemberDevice]
+    private let socket: UDPSocket
+    private let hub: MediaHub
+    private let lock = NSLock()
+    private var log = [String]()
+    private var jobs: [(MemberStreams, MemberChannel) throws -> Void] = []
+    private var result = ReceiverMetrics()
+    private let done = DispatchSemaphore(value: 0)
+
+    init(devices: [MemberDevice], identity: AppleOutputIdentity? = nil, udpPort: UInt16 = 0) throws {
+        self.identity = try identity ?? .ephemeral()
+        self.devices = devices
+        groups = try GroupHolder(store: GroupStore(store: MemoryStore()))
+        socket = try UDPSocket(port: udpPort, timeoutMilliseconds: MediaHub.pollMilliseconds)
+        hub = MediaHub(socket: socket, sink: SilentSpeakers())
+    }
+
+    func serve(
+        _ connection: SecureConnection, peer: Data, isOpener: Bool, timing: MemberMedia.Timing
+    ) {
+        let started = Handover(connection)
+        Thread { [self] in
+            do {
+                let streams = MemberStreams(
+                    identity: identity, socket: socket, hub: hub,
+                    devices: MemberDevices(list: { [devices] in devices }, microphone: microphone),
+                    mediaTiming: timing, onEvent: { [unowned self] in note("\($0)") })
+                let channel = try MemberChannel(
+                    started.connection,
+                    configuration: .init(
+                        ownKey: identity.publicKey, peerKey: peer, isOpener: isOpener,
+                        bootID: UUID(), udpPort: socket.localPort()),
+                    groups: groups, handler: streams)
+                let why = try streams.run(channel) { channel in
+                    if let media = streams.media { lock.withLock { result = media.latestMetrics } }
+                    for job in lock.withLock({ defer { jobs = [] }; return jobs }) { try job(streams, channel) }
+                }
+                note("end \(why)")
+            } catch { note("failed \(error)") }
+            done.signal()
+        }.start()
+    }
+
+    var metrics: ReceiverMetrics { lock.withLock { result } }
+    var notes: [String] { lock.withLock { log } }
+    func note(_ line: String) { lock.withLock { log.append(line) } }
+    func run(_ job: @escaping (MemberStreams, MemberChannel) throws -> Void) { lock.withLock { jobs.append(job) } }
+    func finish() { done.wait() }
+    func waits(for line: String) -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if notes.contains(where: { $0.hasPrefix(line) }) { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        Issue.record("no \"\(line)\" in \(notes)")
+        return false
+    }
+
+    /// Runs something on the session's thread and waits for what it returns.
+    func ask<Value>(_ body: @escaping (MemberStreams) -> Value) -> Value {
+        let answer = Answer<Value>()
+        run { streams, _ in
+            answer.value = body(streams)
+            answer.done.signal()
+        }
+        answer.done.wait()
+        return answer.value!
+    }
+}
+
+private final class Answer<Value>: @unchecked Sendable {
+    var value: Value?
+    let done = DispatchSemaphore(value: 0)
+}
+
+/// Hands a connection to the only thread that uses it from then on.
+private final class Handover: @unchecked Sendable {
+    let connection: SecureConnection
+    init(_ connection: SecureConnection) { self.connection = connection }
+}
+
+private func group(_ first: Station, _ second: Station, revision: UInt32 = 1, routes: [GroupRoute]) throws -> SignedGroup {
+    try SignedGroup(
+        signing: GroupConfiguration(
+            groupID: Data(repeating: 9, count: 16), term: 1, revision: revision,
+            members: [
+                GroupMember(publicKey: first.identity.publicKey, role: .hub, label: "First"),
+                GroupMember(publicKey: second.identity.publicKey, label: "Second"),
+            ], routes: routes), by: first.identity)
+}
+
+/// The first computer connects to the second.
+private func pair(timing: MemberMedia.Timing = .init()) throws -> (Station, Station) {
+    let first = try Station(devices: [
+        .init(id: 11, kind: .sound, part: .provides, state: .ready, label: "Sound"),
+        .init(id: 12, kind: .sound, part: .uses, state: .ready, label: "Speakers"),
+        .init(id: 13, kind: .microphone, part: .uses, state: .ready, label: "Virtual microphone"),
+    ])
+    let second = try Station(devices: [
+        .init(id: 22, kind: .sound, part: .uses, state: .ready, label: "Speakers"),
+        .init(id: 23, kind: .sound, part: .provides, state: .ready, label: "Sound"),
+        .init(id: 24, kind: .microphone, part: .provides, state: .ready, label: "Microphone"),
+    ])
+    let signed = try group(first, second, routes: [
+        GroupRoute(kind: .sound, from: 0, to: 1, fromDevice: 11, toDevice: 22),
+        GroupRoute(kind: .sound, from: 1, to: 0, fromDevice: 23, toDevice: 12),
+        GroupRoute(kind: .microphone, from: 1, to: 0, fromDevice: 24, toDevice: 13),
+    ])
+    for station in [first, second] {
+        try station.groups.accept(signed, from: first.identity.publicKey, ownKey: station.identity.publicKey)
+    }
+    let listener = try TCPSocket.listen(port: 0, timeoutMilliseconds: 2_000)
+    let port = try listener.localPort()
+    let allowed = first.identity.spkiDigest
+    let waiting = ConnectionAcceptor(
+        listener: listener, identity: second.identity, allowedSPKIDigests: { [allowed] }, timeoutMilliseconds: 2_000)
+    defer { waiting.cancel() }
+    Thread {
+        do {
+            let connection = try SecureConnection(
+                connectingTo: "127.0.0.1", port: port, identity: first.identity,
+                allowedSPKIDigests: [second.identity.spkiDigest], timeoutMilliseconds: 2_000)
+            first.serve(connection, peer: second.identity.publicKey, isOpener: true, timing: timing)
+        } catch { Issue.record(error) }
+    }.start()
+    second.serve(
+        try #require(waiting.nextSession(waitingUpTo: .seconds(3))), peer: first.identity.publicKey, isOpener: false, timing: timing)
+    #expect(first.waits(for: "ready") && second.waits(for: "ready"))
+    return (first, second)
+}
+
+@Test func soundRunsBothWaysAtOnceThroughNewKeys() throws {
+    var timing = MemberMedia.Timing()
+    timing.rekeyAfter = 700_000_000
+    let (first, second) = try pair(timing: timing)
+    first.run { streams, _ in
+        streams.openSound(from: 11, to: 22, playoutTargetMilliseconds: 60, firstMediaTimestamp: 0)
+    }
+    second.run { streams, _ in
+        streams.openSound(from: 23, to: 12, playoutTargetMilliseconds: 60, firstMediaTimestamp: 0)
+    }
+    // The opener's streams have odd numbers here, the acceptor's even ones.
+    #expect(first.waits(for: "sending(streamID: 1") && second.waits(for: "sending(streamID: 2"))
+    #expect(first.waits(for: "playing(streamID: 2)") && second.waits(for: "playing(streamID: 1)"))
+    let tones = [(first, UInt32(1)), (second, 2)].map { station, id in
+        let media = station.ask { $0.media! }
+        return Tone { media.transmit($0, on: id) }
+    }
+    Thread.sleep(forTimeInterval: 2)
+    tones.forEach { $0.stop() }
+    Thread.sleep(forTimeInterval: 0.5)  // The counts are published five times a second.
+    let epochs = Answer<[UInt32]>()
+    first.run { _, channel in
+        epochs.value = [1, 2].map { channel.stream($0)?.keyEpoch ?? 0 }
+        epochs.done.signal()
+    }
+    epochs.done.wait()
+    #expect(epochs.value!.allSatisfy { $0 >= 2 }, "\(epochs.value!)")
+    for (station, tone) in [(first, tones[1]), (second, tones[0])] {
+        let metrics = station.metrics
+        #expect(metrics.audioPackets == tone.sent && tone.sent > 300, "\(metrics) of \(tone.sent)")
+        #expect(metrics.missingPackets == 0 && metrics.droppedDatagrams == 0, "\(metrics)")
+    }
+    first.run { streams, _ in streams.closeStream(1) }
+    #expect(second.waits(for: "silent(streamID: 1)"))
+    // Without its route the other one ends too, at both ends.
+    try first.groups.accept(
+        group(first, second, revision: 2, routes: []), from: first.identity.publicKey, ownKey: first.identity.publicKey)
+    #expect(first.waits(for: "silent(streamID: 2)") && second.waits(for: "stoppedSending(streamID: 2)"))
+    second.run { _, channel in try channel.close(reason: "test over") }
+    first.finish()
+    second.finish()
+    #expect(first.notes.last == "end test over" && second.notes.last == "end test over")
+}
+
+@Test func theMicrophoneRunsOnlyWhileItsStreamDoes() throws {
+    let (first, second) = try pair()
+    func open() {
+        first.run { _, channel in
+            var open = MemberMessage.request(.streamOpen)
+            (open.streamKind, open.fromDevice, open.toDevice) = (.microphone, 24, 13)
+            open.setAudioProfile(MemberStreams.microphoneProfile)
+            open.playoutTargetMilliseconds = 60
+            channel.request(open) { opened in
+                guard opened.form == .result else { return first.note("refused \(opened.errorCode)") }
+                first.note("opened \(opened.streamID)")
+                var start = MemberMessage.request(.streamStart)
+                start.streamID = opened.streamID
+                channel.request(start) { first.note("began \(opened.streamID) at \($0.firstMediaTimestamp ?? 0)") }
+            }
+        }
+    }
+    open()
+    #expect(first.waits(for: "began 1 at 480") && second.waits(for: "sending(streamID: 1"))
+    #expect(second.microphone.isInUse)
+    second.microphone.withdraw()
+    #expect(second.waits(for: "stoppedSending(streamID: 1)"))
+    #expect(!second.microphone.isInUse)
+    first.run { _, channel in try channel.close(reason: "test over") }
+    first.finish()
+    second.finish()
+    #expect(first.notes.last == "end test over")
+}
+
+private let environment = ProcessInfo.processInfo.environment
+
+/// Joins the made-up group of the other platform's probe, and runs sound both ways and a
+/// microphone for as long as that keeps the session open. Nothing is played or recorded.
+///
+///     GM_PROBE_IDENTITY=<folder> GM_PROBE_PEER=<hex key> GM_PROBE_TONES=<ipv4:port>
+@Test(.enabled(if: environment["GM_PROBE_TONES"] != nil)) func probeTonesWithAnotherComputer() throws {
+    let store = try ProbeStore(folder: URL(filePath: #require(environment["GM_PROBE_IDENTITY"])))
+    let identity = try AppleIdentityManager(store: store).loadOrCreate()
+    let digits = Array(try #require(environment["GM_PROBE_PEER"]))
+    let peer = Data(stride(from: 0, to: digits.count - 1, by: 2).compactMap { UInt8(String(digits[$0...$0 + 1]), radix: 16) })
+    let address = environment["GM_PROBE_TONES"]!.split(separator: ":")
+    let station = try Station(devices: [
+        .init(id: 22, kind: .sound, part: .uses, state: .ready, label: "Speakers"),
+        .init(id: 23, kind: .sound, part: .provides, state: .ready, label: "Sound"),
+        .init(id: 24, kind: .microphone, part: .provides, state: .ready, label: "Microphone"),
+    ], identity: identity, udpPort: 51_848)
+    var timing = MemberMedia.Timing()
+    timing.rekeyAfter = 20_000_000_000
+    let connection = try SecureConnection(
+        connectingTo: String(address[0]), port: #require(UInt16(address[1])), identity: identity,
+        allowedSPKIDigests: [ProtocolCore.spkiDigest(forPublicKey: peer)], timeoutMilliseconds: 6_000)
+    station.serve(connection, peer: peer, isOpener: true, timing: timing)
+
+    let began = ContinuousClock.now
+    var (seen, reported, tone) = (0, 0, Tone?.none)
+    var openAt: ContinuousClock.Instant?
+    while ContinuousClock.now < began + .seconds(120) {
+        let notes = station.notes
+        for note in notes[seen...] {
+            print("probe \(ContinuousClock.now - began): \(note)")
+            if note.hasPrefix("groupChanged"), openAt == nil { openAt = .now }
+            if note.contains(".sound)"), let id = UInt32(note.drop { !$0.isNumber }.prefix { $0.isNumber }) {
+                let media = station.ask { $0.media! }
+                tone = Tone { media.transmit($0, on: id) }
+            }
+            if note.hasPrefix("refused") || (note.hasPrefix("stoppedSending") && tone != nil) {
+                openAt = .now + .seconds(2)
+            }
+        }
+        seen = notes.count
+        if let last = notes.last, last.hasPrefix("end") || last.hasPrefix("failed") { break }
+        if let time = openAt, .now >= time {
+            openAt = .distantFuture
+            station.run { streams, _ in
+                streams.openSound(from: 23, to: 12, playoutTargetMilliseconds: 40, firstMediaTimestamp: 0)
+            }
+        }
+        let tens = Int((ContinuousClock.now - began).components.seconds) / 10
+        if tens > reported {
+            reported = tens
+            print("probe \(tens * 10) s: tone \(tone?.sent ?? 0), \(station.metrics)")
+        }
+        fflush(stdout)
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    tone?.stop()
+    let metrics = station.metrics
+    print("probe total: tone \(tone?.sent ?? 0), \(metrics)")
+    #expect(station.notes.last == "end probe done")
+    #expect(metrics.audioPackets > 11_000 && metrics.missingPackets == 0 && metrics.droppedDatagrams == 0)
+}
+
+extension ContinuousClock.Instant {
+    fileprivate static var distantFuture: Self { .now + .seconds(86_400) }
+}

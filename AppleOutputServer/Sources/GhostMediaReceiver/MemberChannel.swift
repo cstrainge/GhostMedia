@@ -123,11 +123,13 @@ final class MemberChannel {
         queue.insert((message, answer), at: message.kind == .ping ? 0 : queue.count)
     }
 
-    /// Answers the oldest request that the handler has got.
-    func answer(_ result: MemberMessage) throws {
+    /// Answers the oldest request that the handler has got. `prepare` runs just before the
+    /// answer leaves and gets the number of the stream, which an open has only then: the other
+    /// end may use the stream as soon as it has the answer.
+    func answer(_ result: MemberMessage, prepare: (UInt32) throws -> Void = { _ in }) throws {
         guard !hasEnded, session.phase != .closed else { return }
         do {
-            try send(result)
+            try send(result, prepare: prepare)
         } catch MemberSession.SendError.noRoute {
             // The route or the stream went away while the handler was busy.
             try refuse(result.kind == .streamOpen ? "FORBIDDEN" : "NOT_FOUND")
@@ -211,9 +213,10 @@ final class MemberChannel {
         }
     }
 
-    private func send(_ message: MemberMessage) throws {
+    private func send(_ message: MemberMessage, prepare: (UInt32) throws -> Void = { _ in }) throws {
         var message = message
         let json = try session.send(&message, group: group?.configuration, nowNanoseconds: Self.now)
+        try prepare(message.streamID)
         try connection.tls.sendAll(ProtocolCore.encodeControlFrame(json))
     }
 

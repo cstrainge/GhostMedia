@@ -22,7 +22,9 @@ final class MemberMedia: HubSession, @unchecked Sendable {
     enum Command {
         /// This end plays what arrives.
         case receive(streamID: UInt32, epoch: MediaEpoch, playoutTargetMilliseconds: UInt32)
-        /// This end sends. `kind` is sound or microphone. Its path is proved at once.
+        /// This end sends sound or a microphone. The path of sound is proved at once, because its
+        /// start waits for that. A microphone's waits for the start: before it, the other end may
+        /// not have read the answer that tells it to expect the challenge.
         case transmit(streamID: UInt32, kind: DeviceKind, epoch: MediaEpoch)
         /// New keys, which come into use once the sender has proved the path with them.
         case install(streamID: UInt32, epoch: MediaEpoch)
@@ -267,7 +269,7 @@ final class MemberMedia: HubSession, @unchecked Sendable {
             }
         case .transmit(let id, let kind, let epoch):
             senders[id] = Sender(kind: kind, keys: Keys(epoch), installedAt: now)
-            senders[id]!.probe = Probe(epoch: epoch.epoch, began: now)
+            if kind == .sound { senders[id]!.probe = Probe(epoch: epoch.epoch, began: now) }
             lock.withLock { queues[id] = [] }
         case .install(let id, let epoch):
             receivers[id]?.keys.install(epoch)
