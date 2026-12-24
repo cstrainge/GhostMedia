@@ -39,7 +39,6 @@ public:
     const std::vector<Port> &ports() const { return ports_; }
     const std::vector<Line> &lines() const { return lines_; }
     std::wstring name(uint32_t member) const;
-    std::wstring describe(const Port &port) const; // With its computer, for the lists.
 
     // With a moved line, as if that were gone already.
     gm_route_edit join(size_t a, size_t b, std::optional<size_t> moved = {}) const;

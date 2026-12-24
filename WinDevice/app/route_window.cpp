@@ -81,11 +81,6 @@ public:
         canvas_ = add(kCanvasClass, L"Picture of the connections", WS_TABSTOP | WS_VSCROLL, kRouteCanvas);
         hint_ = add(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kRouteHint);
         disconnect_ = add(L"BUTTON", L"Disconnect", WS_TABSTOP, kRouteDisconnect);
-        from_name_ = add(L"STATIC", L"From", SS_LEFT, -1);
-        from_ = add(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kRouteFrom);
-        to_name_ = add(L"STATIC", L"To", SS_LEFT, -1);
-        to_ = add(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kRouteTo);
-        connect_ = add(L"BUTTON", L"Connect", WS_TABSTOP, kRouteConnect);
         pair_ = add(L"BUTTON", L"Pair with a computer...", WS_TABSTOP, kRoutePair);
         arrange_ = add(L"BUTTON", L"Arrange monitors...", WS_TABSTOP, kRouteArrange);
         set_fonts();
@@ -118,7 +113,7 @@ private:
                                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         };
         const HFONT text = make(14, FW_NORMAL), heading = make(15, FW_SEMIBOLD);
-        for (const HWND each : {hint_, disconnect_, from_name_, from_, to_name_, to_, connect_, pair_, arrange_}) {
+        for (const HWND each : {hint_, disconnect_, pair_, arrange_}) {
             SendMessageW(each, WM_SETFONT, reinterpret_cast<WPARAM>(text), TRUE);
         }
         DeleteObject(std::exchange(font_, text));
@@ -130,21 +125,13 @@ private:
         RECT area{};
         GetClientRect(window_, &area);
         const int margin = scaled(16), width = area.right - 2 * margin, line = scaled(30);
-        const int bottom = area.bottom - margin - line;                  // Pair and Arrange.
-        const int connect = bottom - scaled(12) - line;                  // From, To and Connect.
-        const int names = connect - scaled(24);
-        const int hint = (editable() ? names : bottom) - scaled(34);
+        const int bottom = area.bottom - margin - line;
+        const int hint = bottom - scaled(34);
         const auto put = [](HWND control, int x, int y, int w, int h) { MoveWindow(control, x, y, std::max(0, w), std::max(0, h), TRUE); };
         put(canvas_, 0, scaled(8), area.right, hint - scaled(12));
         put(hint_, margin, hint, width, scaled(22));
         const int button = scaled(120), gap = scaled(10);
         put(disconnect_, margin + width - button, bottom, button, line);
-        const int box = (width - button - 2 * gap) / 2;
-        put(from_name_, margin, names, box, scaled(20));
-        put(to_name_, margin + box + gap, names, box, scaled(20));
-        put(from_, margin, connect, box, scaled(320)); // With its open list.
-        put(to_, margin + box + gap, connect, box, scaled(320));
-        put(connect_, margin + width - button, connect, button, line);
         put(pair_, margin, bottom, scaled(190), line);
         put(arrange_, margin + scaled(190) + gap, bottom, scaled(190), line);
         arrange_picture();
@@ -189,10 +176,7 @@ private:
             }
         }
         select(selected_);
-        fill_from();
-        for (const HWND each : {disconnect_, from_name_, from_, to_name_, to_, connect_}) {
-            ShowWindow(each, editable() ? SW_SHOWNA : SW_HIDE);
-        }
+        ShowWindow(disconnect_, editable() ? SW_SHOWNA : SW_HIDE);
         lay_out();
         problem_.clear();
         show_hint();
@@ -235,44 +219,6 @@ private:
         EnableWindow(disconnect_, line && editable());
         InvalidateRect(canvas_, nullptr, FALSE);
         show_hint();
-    }
-
-    static std::optional<size_t> chosen(HWND box) {
-        const LRESULT at = SendMessageW(box, CB_GETCURSEL, 0, 0);
-        return at == CB_ERR ? std::nullopt : std::optional(static_cast<size_t>(SendMessageW(box, CB_GETITEMDATA, static_cast<WPARAM>(at), 0)));
-    }
-
-    void add_choice(HWND box, size_t port) {
-        const LRESULT at = SendMessageW(box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(picture_->describe(picture_->ports()[port]).c_str()));
-        SendMessageW(box, CB_SETITEMDATA, static_cast<WPARAM>(at), static_cast<LPARAM>(port));
-    }
-
-    void fill_from() {
-        const LRESULT before = SendMessageW(from_, CB_GETCURSEL, 0, 0);
-        SendMessageW(from_, CB_RESETCONTENT, 0, 0);
-        for (size_t index = 0u; index < picture_->ports().size(); ++index) {
-            if (picture_->ports()[index].left) {
-                add_choice(from_, index);
-            }
-        }
-        SendMessageW(from_, CB_SETCURSEL, static_cast<WPARAM>(before), 0);
-        fill_to();
-    }
-
-    void fill_to() {
-        SendMessageW(to_, CB_RESETCONTENT, 0, 0);
-        if (const std::optional<size_t> from = chosen(from_)) {
-            for (size_t index = 0u; index < picture_->ports().size(); ++index) {
-                const RoutePicture::Port &port = picture_->ports()[index];
-                if ((!port.left || port.port.kind == GM_GROUP_CLIPBOARD) && picture_->join(*from, index).add_count != 0u) {
-                    add_choice(to_, index);
-                }
-            }
-        }
-        const bool any = SendMessageW(to_, CB_GETCOUNT, 0, 0) > 0;
-        SendMessageW(to_, CB_SETCURSEL, any ? 0u : static_cast<WPARAM>(-1), 0);
-        EnableWindow(to_, any);
-        EnableWindow(connect_, any && editable());
     }
 
     void tell(gm_status status) {
@@ -502,8 +448,8 @@ private:
             return 0;
         }
         case WM_TIMER:
-            // What the user is choosing from must not change underneath.
-            if (!dragged_ && !grip_ && SendMessageW(from_, CB_GETDROPPEDSTATE, 0, 0) == 0 && SendMessageW(to_, CB_GETDROPPEDSTATE, 0, 0) == 0) {
+            // What the user is dragging must not change underneath.
+            if (!dragged_ && !grip_) {
                 refresh();
             }
             return 0;
@@ -514,16 +460,6 @@ private:
             return reinterpret_cast<LRESULT>(background_);
         case WM_COMMAND:
             switch (LOWORD(first)) {
-            case kRouteFrom:
-                if (HIWORD(first) == CBN_SELCHANGE) {
-                    fill_to();
-                }
-                return 0;
-            case kRouteConnect:
-                if (const auto from = chosen(from_), to = chosen(to_); from && to) {
-                    connect(*from, *to);
-                }
-                return 0;
             case kRouteDisconnect: disconnect(); return 0;
             case kRoutePair: actions_.pair(); return 0;
             case kRouteArrange: actions_.arrange(); return 0;
@@ -547,8 +483,7 @@ private:
     const RouteWindowActions actions_;
     ULONG_PTR gdiplus_ = 0u;
     HWND window_ = nullptr;
-    HWND canvas_ = nullptr, hint_ = nullptr, disconnect_ = nullptr, from_name_ = nullptr, from_ = nullptr,
-         to_name_ = nullptr, to_ = nullptr, connect_ = nullptr, pair_ = nullptr, arrange_ = nullptr;
+    HWND canvas_ = nullptr, hint_ = nullptr, disconnect_ = nullptr, pair_ = nullptr, arrange_ = nullptr;
     HFONT font_ = nullptr;
     HFONT heading_ = nullptr;
     HBRUSH background_ = CreateSolidBrush(kBackground);

@@ -199,14 +199,6 @@ void RoutePicture::add_lines() {
     }
 }
 
-std::wstring RoutePicture::describe(const Port &port) const {
-    const std::wstring computer = name(port.port.member);
-    if (port.port.kind == GM_GROUP_INPUT || port.port.kind == GM_GROUP_CLIPBOARD) {
-        return computer + L": " + kind_name(port.port.kind);
-    }
-    return computer + L": " + port.label + L" (" + kind_name(port.port.kind) + L")";
-}
-
 gm_route_edit RoutePicture::join(size_t a, size_t b, std::optional<size_t> moved) const {
     gm_route_edit edit{};
     if (!view_.group) {
