@@ -29,8 +29,15 @@ That takes three computers with three operating systems, and three routes:
 - A PC stores exactly one server.
 - Sound goes only from Windows to macOS, and the microphone and camera only the other way.
 
-The input and clipboard connections already work in both directions, and the arrangement
-screen is drawn for several computers. They carry over with the least change.
+- The Mac app holds one client, one session and one playout, and has no mixer. It never
+  browses for other computers.
+- The arrangement is for two computers: the shared geometry takes one's own monitors, the
+  other's, and one place.
+
+The input and clipboard connections already work in both directions, so their messages carry
+over. The shared runtime can already open connections as well as accept them. What tells the
+two ends apart, such as odd control numbers for the client, needs another rule: the member
+with the lower identity takes the client's part.
 
 ## 3. The group
 
@@ -91,10 +98,16 @@ A device has a stable random ID, a kind, a label and its formats. A member may h
 of one kind, or none. A headless computer has no real speakers, and that is normal.
 
 Being in the group does not share anything by itself. Each computer has one switch for each
-thing it gives away or allows, such as its microphone or being controlled. The switch covers
-the whole group and is set once. An exception for one computer is possible but not
-required. Members see each other's labels and kinds of device, but not hardware serial
-numbers or what apps are running.
+thing it gives away or allows.
+
+- Sound, the clipboard and the screen have one switch for the whole group.
+- The microphone, the camera and being controlled are allowed for chosen computers, from a
+  list. With one switch for all, a single member that someone has broken into, such as a
+  Raspberry Pi, could listen to the Mac's microphone or type on the PC. A computer added
+  to the group later is not chosen. This is proposed, and the owner decides (section 10).
+
+Members see each other's labels and kinds of device, but not hardware serial numbers or what
+apps are running.
 
 ## 5. Routes
 
@@ -115,8 +128,7 @@ name or address, and wait when a computer is away.
 Any member can change any route, because the routing screen shows the whole group and a
 headless computer has no screen of its own. The member that keeps the route makes the
 change and tells the others. This needs no further permission: a route can only use what is
-switched on for the group at both ends (section 4), and changing a route never turns a
-switch on.
+allowed between those two computers (section 4), and changing a route never allows more.
 
 Rules for sharing one thing:
 
@@ -132,10 +144,13 @@ Rules for sharing one thing:
 **Sound never loops.** Received sound plays on a real device, never on a GhostMedia
 virtual one, even when that is the system's default. Otherwise a PC whose default output is
 GhostMedia would send the Mac's sound back to the Mac. If there is no real device, the
-route says so and stays silent. Sound is never passed on to a third computer.
+route says so and stays silent. Sound is never passed on to a third computer. On macOS an
+aggregate device can contain a virtual one, so its parts have to be checked too.
 
 **Echo.** A computer that provides its microphone removes the sound that it is playing
-itself, as the Mac does today.
+itself, as the Mac does today. The Mac leaves that to Apple's voice processing, which follows
+the system's default devices. If the default output becomes our virtual speakers, or a route
+plays elsewhere, it may remove the wrong sound. This needs a test.
 
 ### The routing screen
 
@@ -152,6 +167,9 @@ Both apps show the group as a picture. It is the main window, not a settings pag
 - The mouse, keyboard and screen follow the monitor arrangement (document 12 section 5),
   which stays a view of its own: it shows where things stand, and this one what is connected.
   This view shows those connections too, but they are changed by moving monitors.
+- The arrangement becomes one map for the whole group. Every member keeps a copy, with a
+  revision for the place of each computer. A drag uses the highest revision seen plus 1; the
+  higher one wins, and the lower identity's wins a tie.
 - Everything can also be done with the keyboard and a screen reader, from a plain list of
   the same routes.
 - With many computers a picture of every line becomes a tangle. Choosing a computer or a kind
@@ -188,15 +206,26 @@ whether and how to go on.
 
 | | Windows | macOS | Linux (Raspberry Pi) |
 | --- | --- | --- | --- |
-| Virtual speakers, microphone | have both | to build: audio server plug-in | to build: PipeWire |
+| Virtual speakers | have it | to build: process tap, or a plug-in | to build: PipeWire |
+| Virtual microphone | have it | to build: audio server plug-in | to build: PipeWire |
 | Virtual camera | have it | to build: camera extension | later |
 | Being controlled | have it | have it | to build: `uinput` |
 | Virtual display | needs a display driver | no public way known | depends on the desktop |
 
 - **Windows drivers** are only test-signed. A display driver adds to that, and the release
   stays a developer preview until Microsoft signs them.
-- **The macOS camera extension** needs a restricted entitlement, authorised by a profile
-  from Apple. Whether the owner's present account can have one is to be checked first.
+- **Sound from macOS** may need no plug-in. A Core Audio process tap (macOS 14.2 or later)
+  captures what apps play, can leave out GhostMedia itself and can mute the local sound. It
+  needs the user's permission to record system audio. Try it first.
+- **The virtual microphone on macOS** needs an audio server plug-in in
+  `/Library/Audio/Plug-Ins/HAL`. That takes an administrator password and an installer, not
+  only a DMG. It runs in a sandbox of its own. Whether one signed with the owner's present
+  key loads is not known; reports differ, so it needs a test.
+- **The virtual camera on macOS** is a camera extension. Apple's table of capabilities gives
+  System Extension only to paid accounts, and the owner's is a free one (checked by the Mac
+  session on 2026-12-23). The same membership would allow notarising the app.
+- **A virtual display on macOS** has no supported way. A private class exists, which Apple can
+  change at any time. Showing a real screen of a Mac is supported, with permission.
 - **Linux** is a new platform for the shared code, the runtime and an app without
   windows. Where it stores its private key has to be decided, because a headless computer
   often has no unlocked keyring.
@@ -208,7 +237,8 @@ whether and how to go on.
 
 - The owner makes one computer the hub. Every computer that it is already paired with
   is asked once to join, because joining also means trusting computers added later. No IDs
-  are typed again, and what was switched on stays on for that pair only.
+  are typed again. The microphone, the camera and being controlled stay allowed for exactly
+  the computers that had them.
 - 0.2 checks the roles `win-client` and `apple-output-server`, so a session without roles
   needs a new protocol version. Whether 0.3 also talks to 0.2 is to be decided. The cheaper
   answer is no, with a clear message to update.
@@ -233,4 +263,6 @@ old roles would have to be built twice.
 2. Which Raspberry Pi is it, and does it run a desktop?
 3. Does crossing to a headless screen change one monitor or all of them?
 4. Does 0.3 have to work with 0.2?
-5. Can the owner's Apple account sign a camera extension?
+5. Are the microphone, the camera and being controlled allowed for each computer
+   separately, as proposed in section 4, or by one switch for the group?
+6. Does the owner want a paid Apple membership? The virtual camera needs it.
