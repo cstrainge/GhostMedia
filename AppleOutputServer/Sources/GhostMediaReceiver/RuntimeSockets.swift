@@ -5,6 +5,9 @@ public enum ReceiverError: Error, Equatable, Sendable {
     case runtime(operation: String, detail: String)
     case noConnection
     case cancelled
+    /// The other computer is no longer paired with this one.
+    case removed
+    case timedOut
     case unexpectedRequest(String)
     case mediaWorkerFailed(String)
 }

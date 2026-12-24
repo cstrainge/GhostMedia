@@ -202,7 +202,7 @@ enum GhostMediaAppleHarness {
             let tls = try AppleRuntimeTLSSession.accept(
                 connection: connection.pointer,
                 identity: serverIdentity,
-                expectedClientSPKIDigest: clientIdentity.spkiDigest
+                allowedSPKIDigests: [clientIdentity.spkiDigest]
             )
             try tls.handshake()
             transport = .tls(tls)

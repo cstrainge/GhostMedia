@@ -4,25 +4,44 @@ import GhostMediaAudio
 import GhostMediaProtocolBridge
 import GhostMediaVideo
 
+/// A computer that may connect.
+public struct ReceiverClient: Equatable, Sendable {
+    public var spkiDigest: Data
+    /// The user's name for it. Nil shows the name it gives itself.
+    public var label: String?
+
+    public init(spkiDigest: Data, label: String? = nil) {
+        (self.spkiDigest, self.label) = (spkiDigest, label)
+    }
+}
+
 public struct ReceiverConfiguration: Sendable {
     public var identity: AppleOutputIdentity
-    /// The one Windows client allowed to connect.
-    public var clientSPKIDigest: Data
-    /// The user's name for that client. Nil shows the name it gives itself.
-    public var clientLabel: String?
+    /// Nobody else can connect.
+    public var clients: [ReceiverClient]
     /// Zero picks a free port.
     public var tcpPort: UInt16
     public var udpPort: UInt16
 
     public init(
+        identity: AppleOutputIdentity, clients: [ReceiverClient], tcpPort: UInt16, udpPort: UInt16
+    ) {
+        self.identity = identity
+        self.clients = clients
+        self.tcpPort = tcpPort
+        self.udpPort = udpPort
+    }
+
+    /// For a single client.
+    public init(
         identity: AppleOutputIdentity, clientSPKIDigest: Data, clientLabel: String? = nil,
         tcpPort: UInt16, udpPort: UInt16
     ) {
-        self.identity = identity
-        self.clientSPKIDigest = clientSPKIDigest
-        self.clientLabel = clientLabel
-        self.tcpPort = tcpPort
-        self.udpPort = udpPort
+        self.init(
+            identity: identity,
+            clients: [ReceiverClient(spkiDigest: clientSPKIDigest, label: clientLabel)],
+            tcpPort: tcpPort, udpPort: udpPort
+        )
     }
 }
 
@@ -36,13 +55,17 @@ public enum ReceiverEvent: Equatable, Sendable {
     case closed
 }
 
-/// Accepts one pinned Windows client at a time and plays its stream through a sink.
+/// Accepts sessions from the paired computers and plays what they send through a sink. Each
+/// computer can have one session. Until sounds are mixed, a device serves the first session
+/// that asks, and the others are told that it is busy.
 ///
 /// It listens on every IPv4 interface and does not yet react to interface loss or enforce
 /// the 12-hour session limit.
 public final class ReceiverServer: @unchecked Sendable {
     /// A connection with no control message for this long is dropped (docs/03 section 6).
     private static let controlTimeoutMilliseconds: UInt32 = 6_000
+    /// How soon a session notices that it must end.
+    private static let checkMilliseconds: UInt32 = 200
 
     private let configuration: ReceiverConfiguration
     private let sink: any PlayoutSink
@@ -54,9 +77,12 @@ public final class ReceiverServer: @unchecked Sendable {
     private let listener: TCPSocket
     private let acceptor: ConnectionAcceptor
     private let udp: UDPSocket
+    private let hub: MediaHub
+    private let leases = DeviceLeases()
+    private let clients: ClientList
     private let bootID = UUID().uuidString.lowercased()
     private let lock = NSLock()
-    private var worker: MediaWorker?  // Guarded by lock.
+    private var workers: [MediaWorker] = []  // One for each session. Guarded by lock.
     private var lastMetrics = ReceiverMetrics()  // Guarded by lock.
     private var cancelled = false  // Guarded by lock.
 
@@ -100,11 +126,14 @@ public final class ReceiverServer: @unchecked Sendable {
             port: configuration.tcpPort, timeoutMilliseconds: Self.controlTimeoutMilliseconds
         )
         udp = try UDPSocket(
-            port: configuration.udpPort, timeoutMilliseconds: MediaWorker.pollMilliseconds
+            port: configuration.udpPort, timeoutMilliseconds: MediaHub.pollMilliseconds
         )
+        hub = MediaHub(socket: udp)
+        let clients = ClientList(configuration.clients)
+        self.clients = clients
         acceptor = ConnectionAcceptor(
             listener: listener, identity: configuration.identity,
-            clientSPKIDigest: configuration.clientSPKIDigest,
+            allowedSPKIDigests: { clients.current.map(\.spkiDigest) },
             timeoutMilliseconds: Self.controlTimeoutMilliseconds, onVideo: onVideo,
             onInput: { [weak input] in input?.attach($0) },
             onClipboard: { [weak clipboard] in clipboard?.attach($0) }
@@ -115,19 +144,21 @@ public final class ReceiverServer: @unchecked Sendable {
 
     public func tcpPort() throws -> UInt16 { try listener.localPort() }
 
-    /// Safe to call from any thread.
+    /// Of the newest session. Safe to call from any thread.
     public var metrics: ReceiverMetrics {
-        lock.withLock { worker?.latestMetrics ?? lastMetrics }
+        lock.withLock { workers.last?.latestMetrics ?? lastMetrics }
     }
+
+    /// Replaces the computers that may connect. Sessions of any that are missing end at once.
+    public func setClients(_ new: [ReceiverClient]) { clients.current = new }
 
     public var isCancelled: Bool { lock.withLock { cancelled } }
 
-    /// Stops media at once, and makes `serveOne` throw `ReceiverError.cancelled` within
-    /// the control timeout.
+    /// Stops media at once, and makes every `serveOne` throw `ReceiverError.cancelled` soon.
     public func cancel() {
         lock.withLock {
             cancelled = true
-            worker?.requestExit()
+            workers.forEach { $0.requestExit() }
         }
         acceptor.cancel()
         microphone?.stop()
@@ -136,12 +167,14 @@ public final class ReceiverServer: @unchecked Sendable {
         clipboard?.stop()
     }
 
-    /// Waits for one connection and blocks until it closes. Returns normally only if
-    /// the client closed the session properly.
+    /// Waits for a computer without a session and blocks until its session ends. Returns
+    /// normally only if that computer closed it properly. Call it from several threads to
+    /// serve several computers at once.
     public func serveOne(waitingUpTo wait: Duration) throws {
         guard let connection = acceptor.nextSession(waitingUpTo: wait) else {
             throw isCancelled ? ReceiverError.cancelled : ReceiverError.noConnection
         }
+        defer { acceptor.finish(connection) }
         onEvent(.connected(host: connection.host))
         try withExtendedLifetime(connection) { try serve(connection) }
     }
@@ -161,6 +194,7 @@ public final class ReceiverServer: @unchecked Sendable {
         ))
         var decoder = ControlFrameDecoder()
         decoder.append(connection.received)
+        var worker: MediaWorker?  // Nil until the client says hello.
         var pathEpoch: UInt32?
         var rekeyedEpoch: UInt32?
         var streamID: UInt32 = 0  // Zero while no stream is open.
@@ -176,21 +210,22 @@ public final class ReceiverServer: @unchecked Sendable {
         var cameraNotices: MicrophoneNotices?  // The same rules apply.
 
         defer {
-            microphone?.stop()
-            camera?.stop()
-            input?.stop()
-            clipboard?.stop()
-            let ending = lock.withLock { worker }
-            ending?.shutDown()
-            lock.withLock {
-                if let ending { lastMetrics = ending.latestMetrics }
-                worker = nil
+            for device in LeasedDevice.allCases where device != .speakers {
+                stop(device, for: sessionID)
             }
+            if let worker {
+                hub.remove(worker)
+                lock.withLock {
+                    lastMetrics = worker.latestMetrics
+                    workers.removeAll { $0 === worker }
+                }
+            }
+            // Only now is nothing written to the output for this session.
+            leases.release(.speakers, by: sessionID)
         }
 
         while true {
-            let payload = try receive(tls, decoder: &decoder)
-            guard !isCancelled else { throw ReceiverError.cancelled }
+            let payload = try receive(connection, decoder: &decoder)
             let message = try ProtocolCore.parseControlMessage(payload)
             guard let id = message.id else {
                 throw ReceiverError.unexpectedRequest(message.type)
@@ -218,6 +253,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     switch notice {
                     case .stopped(let reason):
                         isMicrophoneStarted = false
+                        stop(.microphone, for: sessionID)
                         worker?.send(.stopMicrophone)
                         try send(tls, [
                             "v": 1, "type": "event.stream.stopped",
@@ -236,6 +272,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     switch notice {
                     case .stopped(let reason):
                         isCameraStarted = false
+                        stop(.camera, for: sessionID)
                         try send(tls, [
                             "v": 1, "type": "event.stream.stopped",
                             "stream_id": Int(cameraID), "reason": reason,
@@ -268,6 +305,10 @@ public final class ReceiverServer: @unchecked Sendable {
                     inputID = action.streamID
                     try sendResult(tls, id: id, ["stream_id": stream, "state": "open"])
                 case .streamStartResult:
+                    guard leases.take(.input, for: sessionID) else {
+                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
+                        continue
+                    }
                     // Needs no permission: the client asks for that each time it takes control.
                     let token = input.start(
                         sessionID: Data(sessionID), streamID: action.streamID
@@ -280,7 +321,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     let isClose = action.kind == .streamCloseResult
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == inputID {
-                        input.stop()
+                        stop(.input, for: sessionID)
                         if isClose { inputID = 0 }
                     }
                     try sendResult(tls, id: id, [
@@ -299,6 +340,10 @@ public final class ReceiverServer: @unchecked Sendable {
                     clipboardID = action.streamID
                     try sendResult(tls, id: id, ["stream_id": stream, "state": "open"])
                 case .streamStartResult:
+                    guard leases.take(.clipboard, for: sessionID) else {
+                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
+                        continue
+                    }
                     // Needs no permission: each computer checks its own for every message.
                     let token = clipboard.start(
                         sessionID: Data(sessionID), streamID: action.streamID
@@ -311,7 +356,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     let isClose = action.kind == .streamCloseResult
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == clipboardID {
-                        clipboard.stop()
+                        stop(.clipboard, for: sessionID)
                         if isClose { clipboardID = 0 }
                     }
                     try sendResult(tls, id: id, [
@@ -336,6 +381,10 @@ public final class ReceiverServer: @unchecked Sendable {
                         ],
                     ])
                 case .streamStartResult:
+                    guard leases.take(.camera, for: sessionID) else {
+                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
+                        continue
+                    }
                     let token: Data
                     do {
                         token = try camera.start(
@@ -344,7 +393,7 @@ public final class ReceiverServer: @unchecked Sendable {
                         )
                     } catch {
                         isCameraStarted = false
-                        camera.stop()
+                        stop(.camera, for: sessionID)
                         try sendError(tls, id: id, code: "DEVICE_UNAVAILABLE")
                         continue
                     }
@@ -360,7 +409,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     let isClose = action.kind == .streamCloseResult
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == cameraID {
-                        camera.stop()
+                        stop(.camera, for: sessionID)
                         isCameraStarted = false
                         if isClose { cameraID = 0 }
                     }
@@ -381,7 +430,7 @@ public final class ReceiverServer: @unchecked Sendable {
                         microphonePathEpoch = nil
                         microphoneRekeyedEpoch = nil
                         worker?.send(.openMicrophone(streamID: microphoneID, epoch: try deriveEpoch(
-                            tls, sessionID: sessionID, streamID: microphoneID, epoch: action.keyEpoch
+                            connection, sessionID: sessionID, streamID: microphoneID, epoch: action.keyEpoch
                         )))
                     }
                     try sendResult(tls, id: id, [
@@ -390,13 +439,18 @@ public final class ReceiverServer: @unchecked Sendable {
                         "path_state": "probing",
                     ])
                 case .streamStartResult:
-                    guard let microphone, let current = lock.withLock({ worker }) else {
+                    guard let microphone, let current = worker else {
                         throw ReceiverError.unexpectedRequest(message.type)
+                    }
+                    guard leases.take(.microphone, for: sessionID) else {
+                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
+                        continue
                     }
                     let first: UInt64
                     do {
                         first = try microphone.start { [weak current] in current?.sendMicrophone($0) }
                     } catch {
+                        leases.release(.microphone, by: sessionID)
                         try sendError(tls, id: id, code: "DEVICE_UNAVAILABLE")
                         continue
                     }
@@ -406,7 +460,7 @@ public final class ReceiverServer: @unchecked Sendable {
                         "state": "started", "first_media_timestamp": String(first),
                     ])
                 case .streamStopResult:
-                    microphone?.stop()
+                    stop(.microphone, for: sessionID)
                     worker?.send(.stopMicrophone)
                     isMicrophoneStarted = false
                     try sendResult(tls, id: id, [
@@ -415,7 +469,7 @@ public final class ReceiverServer: @unchecked Sendable {
                 case .streamCloseResult:
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == microphoneID {
-                        microphone?.stop()
+                        stop(.microphone, for: sessionID)
                         worker?.send(.closeMicrophone)
                         isMicrophoneStarted = false
                         microphoneID = 0
@@ -427,7 +481,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     if microphoneRekeyedEpoch != action.keyEpoch {
                         microphoneRekeyedEpoch = action.keyEpoch
                         worker?.send(.rekeyMicrophone(try deriveEpoch(
-                            tls, sessionID: sessionID, streamID: microphoneID, epoch: action.keyEpoch
+                            connection, sessionID: sessionID, streamID: microphoneID, epoch: action.keyEpoch
                         )))
                     }
                     try sendResult(tls, id: id, [
@@ -446,13 +500,15 @@ public final class ReceiverServer: @unchecked Sendable {
                 else { throw ReceiverError.unexpectedRequest(message.type) }
                 let created = MediaWorker(
                     socket: udp, sink: sink, peerHost: host, peerPort: port, sessionID: sessionID,
+                    // Runs only while the microphone is started for this session.
                     onMicrophoneExpired: { [microphone] in microphone?.stop() }
                 )
+                worker = created
                 lock.withLock {
-                    worker = created
+                    workers.append(created)
                     if cancelled { created.requestExit() }
                 }
-                created.start()
+                hub.add(created)
                 if action.microphoneCapability, let microphone {
                     microphoneNotices = MicrophoneNotices(grantCount: microphone.grantCount)
                 }
@@ -460,7 +516,8 @@ public final class ReceiverServer: @unchecked Sendable {
                     cameraNotices = MicrophoneNotices(grantCount: camera.grantCount)
                 }
                 onEvent(.identified(
-                    clientName: configuration.clientLabel ?? message.clientName ?? ""
+                    clientName: clients.label(of: connection.peerSPKIDigest)
+                        ?? message.clientName ?? ""
                 ))
                 var capabilities: [String: Any] = [
                     "audio_send": false, "audio_receive": true,
@@ -496,10 +553,12 @@ public final class ReceiverServer: @unchecked Sendable {
                     worker?.send(.open(
                         streamID: streamID,
                         epoch: try deriveEpoch(
-                            tls, sessionID: sessionID, streamID: streamID, epoch: action.keyEpoch
+                            connection, sessionID: sessionID, streamID: streamID, epoch: action.keyEpoch
                         ),
                         playoutTargetMilliseconds: target
                     ))
+                    // Early, so that the output is ready when the sound starts.
+                    worker?.send(.play(leases.take(.speakers, for: sessionID)))
                 }
                 try sendResult(tls, id: id, [
                     "stream_id": Int(action.streamID), "key_epoch": Int(action.keyEpoch),
@@ -510,6 +569,11 @@ public final class ReceiverServer: @unchecked Sendable {
                 guard let first = message.firstMediaTimestamp.flatMap({ UInt64($0) }) else {
                     throw ReceiverError.unexpectedRequest(message.type)
                 }
+                guard leases.take(.speakers, for: sessionID) else {
+                    try sendError(tls, id: id, code: "RESOURCE_BUSY")
+                    continue
+                }
+                worker?.send(.play(true))
                 worker?.send(.start(firstMediaTimestamp: first))
                 try sendResult(tls, id: id, ["state": "started"])
                 onEvent(.started(firstMediaTimestamp: first))
@@ -519,13 +583,15 @@ public final class ReceiverServer: @unchecked Sendable {
                 onEvent(.stopped)
             case .streamCloseResult:
                 worker?.send(.close)
+                worker?.send(.play(false))
+                leases.release(.speakers, by: sessionID)
                 streamID = 0
                 try sendResult(tls, id: id, ["stream_id": Int(action.streamID), "state": "closed"])
             case .streamRekeyResult:
                 if rekeyedEpoch != action.keyEpoch {
                     rekeyedEpoch = action.keyEpoch
                     worker?.send(.rekey(try deriveEpoch(
-                        tls, sessionID: sessionID, streamID: streamID, epoch: action.keyEpoch
+                        connection, sessionID: sessionID, streamID: streamID, epoch: action.keyEpoch
                     )))
                 }
                 try sendResult(tls, id: id, [
@@ -565,13 +631,26 @@ public final class ReceiverServer: @unchecked Sendable {
         ]
     }
 
+    /// Stops a device that this session is using, and lets others have it.
+    private func stop(_ device: LeasedDevice, for sessionID: [UInt8]) {
+        guard leases.holds(device, sessionID) else { return }
+        switch device {
+        case .speakers: break  // The hub's thread has to let go of them first.
+        case .microphone: microphone?.stop()
+        case .camera: camera?.stop()
+        case .input: input?.stop()
+        case .clipboard: clipboard?.stop()
+        }
+        if device != .speakers { leases.release(device, by: sessionID) }
+    }
+
     private func deriveEpoch(
-        _ tls: AppleRuntimeTLSSession, sessionID: [UInt8], streamID: UInt32, epoch: UInt32
+        _ connection: SecureConnection, sessionID: [UInt8], streamID: UInt32, epoch: UInt32
     ) throws -> MediaEpoch {
         let server = configuration.identity.spkiDigest
-        let client = configuration.clientSPKIDigest
+        let client = connection.peerSPKIDigest
         func keys(_ direction: MediaDirection, from: Data, to: Data) throws -> DirectionalKeys {
-            try ProtocolCore.splitExporterOutput(tls.exporter(context: ProtocolCore.exporterContext(
+            try ProtocolCore.splitExporterOutput(connection.tls.exporter(context: ProtocolCore.exporterContext(
                 ExporterContextInput(
                     sessionID: Data(sessionID), streamID: streamID, direction: direction,
                     keyEpoch: epoch, senderSPKIDigest: from, receiverSPKIDigest: to
@@ -585,14 +664,25 @@ public final class ReceiverServer: @unchecked Sendable {
         )
     }
 
+    /// Waits for the next message, for as long as the session may go on.
     private func receive(
-        _ tls: AppleRuntimeTLSSession, decoder: inout ControlFrameDecoder
+        _ connection: SecureConnection, decoder: inout ControlFrameDecoder
     ) throws -> Data {
         var bytes = [UInt8](repeating: 0, count: 4_096)
+        var deadline = ContinuousClock.now + .milliseconds(Self.controlTimeoutMilliseconds)
         while true {
+            guard !isCancelled else { throw ReceiverError.cancelled }
+            guard clients.contains(connection.peerSPKIDigest) else { throw ReceiverError.removed }
             if let payload = try decoder.nextPayload() { return payload }
-            let count = try tls.receive(into: &bytes)
-            decoder.append(Data(bytes.prefix(count)))
+            let count = try connection.tls.receive(
+                into: &bytes, waitingUpTo: Self.checkMilliseconds
+            )
+            if count > 0 {
+                decoder.append(Data(bytes.prefix(count)))
+                deadline = .now + .milliseconds(Self.controlTimeoutMilliseconds)
+            } else if ContinuousClock.now >= deadline {
+                throw ReceiverError.timedOut
+            }
         }
     }
 
@@ -601,9 +691,10 @@ public final class ReceiverServer: @unchecked Sendable {
     }
 
     private func sendError(_ tls: AppleRuntimeTLSSession, id: UInt32, code: String) throws {
+        let isRetryable = ["RESOURCE_BUSY", "DEVICE_UNAVAILABLE"].contains(code)
         try send(tls, [
             "v": 1, "id": Int(id), "type": "error",
-            "error": ["code": code, "message": "request refused", "retryable": false],
+            "error": ["code": code, "message": "request refused", "retryable": isRetryable],
         ])
     }
 
@@ -615,4 +706,19 @@ public final class ReceiverServer: @unchecked Sendable {
         _ = try ProtocolCore.parseControlMessage(json)  // Never emit an invalid message.
         try tls.sendAll(ProtocolCore.encodeControlFrame(json))
     }
+}
+
+/// The computers that may connect now. Safe to use from any thread.
+private final class ClientList: @unchecked Sendable {
+    private let lock = NSLock()
+    private var clients: [ReceiverClient]  // Guarded by lock.
+
+    init(_ clients: [ReceiverClient]) { self.clients = clients }
+
+    var current: [ReceiverClient] {
+        get { lock.withLock { clients } }
+        set { lock.withLock { clients = newValue } }
+    }
+    func contains(_ digest: Data) -> Bool { current.contains { $0.spkiDigest == digest } }
+    func label(of digest: Data) -> String? { current.first { $0.spkiDigest == digest }?.label }
 }

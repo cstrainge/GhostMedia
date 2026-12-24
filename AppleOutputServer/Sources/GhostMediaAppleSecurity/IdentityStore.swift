@@ -386,59 +386,64 @@ public final class AppleRuntimeTLSSession: @unchecked Sendable {
         gm_runtime_tls_session_destroy(pointer)
     }
 
+    /// The end that accepted the connection. The other end may have any of the keys, of which
+    /// there must be at least one. `connection` must outlive the session.
     public static func accept(
-        connection: OpaquePointer,
-        identity: AppleOutputIdentity,
-        expectedClientSPKIDigest: Data
+        connection: OpaquePointer, identity: AppleOutputIdentity, allowedSPKIDigests: [Data]
     ) throws -> AppleRuntimeTLSSession {
+        try create(
+            gm_runtime_tls_server_create_any, "gm_runtime_tls_server_create_any",
+            connection: connection, identity: identity, allowedSPKIDigests: allowedSPKIDigests
+        )
+    }
+
+    /// The same for the end that opened the connection.
+    public static func connect(
+        connection: OpaquePointer, identity: AppleOutputIdentity, allowedSPKIDigests: [Data]
+    ) throws -> AppleRuntimeTLSSession {
+        try create(
+            gm_runtime_tls_client_create_any, "gm_runtime_tls_client_create_any",
+            connection: connection, identity: identity, allowedSPKIDigests: allowedSPKIDigests
+        )
+    }
+
+    private static func create(
+        _ body: (
+            OpaquePointer?, OpaquePointer?, gm_bytes, UnsafeMutablePointer<OpaquePointer?>?
+        ) -> gm_status,
+        _ operation: String, connection: OpaquePointer, identity: AppleOutputIdentity,
+        allowedSPKIDigests: [Data]
+    ) throws -> AppleRuntimeTLSSession {
+        // Joined digests of the wrong size could look like other, valid ones.
+        guard allowedSPKIDigests.allSatisfy({ $0.count == Int(GM_SPKI_DIGEST_BYTES) }) else {
+            throw AppleCryptoError.runtimeFailure(operation: operation, status: "digest size")
+        }
         var pointer: OpaquePointer?
-        let status = expectedClientSPKIDigest.withUnsafeBytes { digestBytes in
-            gm_runtime_tls_server_create(
-                connection,
-                identity.runtimeIdentity.pointer,
-                gm_bytes(
-                    data: digestBytes.bindMemory(to: UInt8.self).baseAddress,
-                    size: digestBytes.count
-                ),
+        let status = Data(allowedSPKIDigests.joined()).withUnsafeBytes {
+            body(
+                connection, identity.runtimeIdentity.pointer,
+                gm_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count),
                 &pointer
             )
         }
-        try requireRuntimeOK(status, operation: "gm_runtime_tls_server_create")
+        try requireRuntimeOK(status, operation: operation)
         guard let pointer else {
-            throw AppleCryptoError.runtimeFailure(
-                operation: "gm_runtime_tls_server_create",
-                status: "missing session"
-            )
+            throw AppleCryptoError.runtimeFailure(operation: operation, status: "missing session")
         }
         return AppleRuntimeTLSSession(pointer: pointer)
     }
 
-    /// The end that opened the connection. `connection` must outlive the session.
-    public static func connect(
-        connection: OpaquePointer,
-        identity: AppleOutputIdentity,
-        expectedServerSPKIDigest: Data
-    ) throws -> AppleRuntimeTLSSession {
-        var pointer: OpaquePointer?
-        let status = expectedServerSPKIDigest.withUnsafeBytes { digestBytes in
-            gm_runtime_tls_client_create(
-                connection,
-                identity.runtimeIdentity.pointer,
-                gm_bytes(
-                    data: digestBytes.bindMemory(to: UInt8.self).baseAddress,
-                    size: digestBytes.count
-                ),
-                &pointer
+    /// The key at the other end. Throws before the handshake is done.
+    public func peerSPKIDigest() throws -> Data {
+        var digest = Data(count: Int(GM_SPKI_DIGEST_BYTES))
+        let status = digest.withUnsafeMutableBytes {
+            gm_runtime_tls_peer_spki(
+                pointer,
+                gm_mut_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count)
             )
         }
-        try requireRuntimeOK(status, operation: "gm_runtime_tls_client_create")
-        guard let pointer else {
-            throw AppleCryptoError.runtimeFailure(
-                operation: "gm_runtime_tls_client_create",
-                status: "missing session"
-            )
-        }
-        return AppleRuntimeTLSSession(pointer: pointer)
+        try requireRuntimeOK(status, operation: "gm_runtime_tls_peer_spki")
+        return digest
     }
 
     public func handshake() throws {

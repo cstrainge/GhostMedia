@@ -21,6 +21,7 @@ private final class NoOutput: PlayoutSink {
 private final class Client {
     let socket: UDPSocket
     let worker: MediaWorker
+    let hub: MediaHub
     let workerPort: UInt16
 
     init(
@@ -28,7 +29,7 @@ private final class Client {
         clock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) throws {
         socket = try UDPSocket(port: 0, timeoutMilliseconds: 1_000)
-        let receiving = try UDPSocket(port: 0, timeoutMilliseconds: MediaWorker.pollMilliseconds)
+        let receiving = try UDPSocket(port: 0, timeoutMilliseconds: MediaHub.pollMilliseconds)
         workerPort = try receiving.localPort()
         let port = try socket.localPort()
         worker = MediaWorker(
@@ -36,7 +37,9 @@ private final class Client {
             peerPort: clientIsPeer ? port : port &+ 1, sessionID: sessionID,
             onMicrophoneExpired: onMicrophoneExpired, clock: clock
         )
-        worker.start()
+        hub = MediaHub(socket: receiving)
+        hub.add(worker)
+        worker.send(.play(true))
         worker.send(.open(streamID: 7, epoch: try Self.epoch(1), playoutTargetMilliseconds: 120))
     }
 
@@ -92,7 +95,7 @@ private final class Client {
     }
 
     func finish() -> ReceiverMetrics {
-        worker.shutDown()
+        hub.remove(worker)
         #expect(worker.failureDescription == nil)
         return worker.latestMetrics
     }

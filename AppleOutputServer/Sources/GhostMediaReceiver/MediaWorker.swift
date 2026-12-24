@@ -77,10 +77,13 @@ struct TokenBucket {
     }
 }
 
-/// Owns the UDP socket and playout on one thread: receive, authenticate, buffer, and
-/// top up the output. The control thread only queues commands and reads snapshots.
+/// One session's media: it authenticates and buffers what arrives, and tops up the output.
+/// `MediaHub` runs it on its thread. The control thread only queues commands and reads
+/// snapshots.
 final class MediaWorker: @unchecked Sendable {
     enum Command {
+        /// Whether this session may write to the output. Off at first.
+        case play(Bool)
         case open(streamID: UInt32, epoch: MediaEpoch, playoutTargetMilliseconds: UInt32)
         case rekey(MediaEpoch)
         case start(firstMediaTimestamp: UInt64)
@@ -93,8 +96,6 @@ final class MediaWorker: @unchecked Sendable {
         case closeMicrophone
     }
 
-    /// Also the longest gap between playout top-ups.
-    static let pollMilliseconds: UInt32 = 2
     private static let feedbackInterval: UInt64 = 500_000_000
     private static let rekeyGrace: UInt64 = 5_000_000_000
     /// How long one authenticated challenge lets us send microphone audio.
@@ -106,10 +107,9 @@ final class MediaWorker: @unchecked Sendable {
     private let sink: any PlayoutSink
     private let peerHost: String
     private let peerPort: UInt16
-    private let sessionID: [UInt8]
+    let sessionID: [UInt8]
     private let onMicrophoneExpired: @Sendable () -> Void
     private let clock: @Sendable () -> UInt64
-    private let finished = DispatchSemaphore(value: 0)
 
     private let lock = NSLock()
     // Guarded by lock.
@@ -121,7 +121,8 @@ final class MediaWorker: @unchecked Sendable {
     private var published = ReceiverMetrics()
     private var failure: String?
 
-    // Confined to the worker thread.
+    // Confined to the hub's thread.
+    private var mayPlay = false
     private var engine: PlayoutEngine?
     private var speakers: MediaStream?
     private var microphone: MediaStream?
@@ -149,25 +150,8 @@ final class MediaWorker: @unchecked Sendable {
         self.clock = clock
     }
 
-    func start() {
-        let thread = Thread { [self] in
-            Self.requestRealTimeScheduling()
-            do { try run() } catch { lock.withLock { failure = "\(error)" } }
-            finished.signal()
-        }
-        thread.name = "GhostMedia media"
-        thread.qualityOfService = .userInteractive
-        thread.start()
-    }
-
-    /// Stops accepting media without waiting for the thread.
+    /// Stops accepting media without waiting for the hub's thread.
     func requestExit() { lock.withLock { isExiting = true } }
-
-    /// Waits for the thread to end, so the socket and sink are free afterwards.
-    func shutDown() {
-        requestExit()
-        finished.wait()
-    }
 
     /// Applied before any datagram that arrives after this call.
     func send(_ command: Command) { lock.withLock { commands.append(command) } }
@@ -188,75 +172,53 @@ final class MediaWorker: @unchecked Sendable {
     var latestMetrics: ReceiverMetrics { lock.withLock { published } }
     var failureDescription: String? { lock.withLock { failure } }
 
-    // MARK: - Worker thread
+    // MARK: - The hub's thread
 
-    /// The output runs dry if this thread is late, so ask for the scheduling class that
-    /// audio threads use. If refused, it keeps its user-interactive priority.
-    private static func requestRealTimeScheduling() {
-        var timebase = mach_timebase_info_data_t()
-        guard mach_timebase_info(&timebase) == KERN_SUCCESS else { return }
-        func ticks(milliseconds: Double) -> UInt32 {
-            UInt32(milliseconds * 1e6 * Double(timebase.denom) / Double(timebase.numer))
-        }
-        var policy = thread_time_constraint_policy_data_t(
-            period: ticks(milliseconds: 5), computation: ticks(milliseconds: 1),
-            constraint: ticks(milliseconds: 4), preemptible: 1
-        )
-        let count = MemoryLayout<thread_time_constraint_policy_data_t>.size
-            / MemoryLayout<integer_t>.size
-        withUnsafeMutablePointer(to: &policy) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: count) {
-                _ = thread_policy_set(
-                    pthread_mach_thread_np(pthread_self()),
-                    thread_policy_flavor_t(THREAD_TIME_CONSTRAINT_POLICY),
-                    $0, mach_msg_type_number_t(count)
-                )
-            }
+    /// Does what is due now, with the datagram for this session if one arrived. Returns false
+    /// once it is over. The hub calls it every few milliseconds.
+    func step(_ received: ReceivedDatagram?) -> Bool {
+        do { return try advance(received) } catch {
+            lock.withLock { failure = "\(error)" }
+            return false
         }
     }
 
-    private func now() -> UInt64 { clock() }
+    private func advance(_ received: ReceivedDatagram?) throws -> Bool {
+        let time = clock()
+        let (pending, captured, exiting) = lock.withLock {
+            defer {
+                commands.removeAll()
+                microphoneQueue.removeAll(keepingCapacity: true)
+            }
+            return (commands, microphoneQueue, isExiting)
+        }
+        for command in pending { try apply(command, now: time) }
+        if exiting {
+            try publish()
+            return false
+        }
 
-    private func run() throws {
-        while true {
-            let began = now()
-            let received = socket.receive()
-            let time = now()
-            if received == nil, time - began < 500_000 {
-                // A socket error rather than the poll timeout; don't spin on it.
-                Thread.sleep(forTimeInterval: 0.001)
-            }
-            let (pending, captured, exiting) = lock.withLock {
-                defer {
-                    commands.removeAll()
-                    microphoneQueue.removeAll(keepingCapacity: true)
-                }
-                return (commands, microphoneQueue, isExiting)
-            }
-            for command in pending { try apply(command, now: time) }
-            if exiting { break }
-
-            if let received {
-                let isPeer = received.host == peerHost && received.port == peerPort
-                if !isPeer || !budget.take(nowNanoseconds: time)
-                    || !accept(received.datagram, now: time) {
-                    metrics.droppedDatagrams += 1
-                }
-            }
-            speakers?.expire(now: time)
-            microphone?.expire(now: time)
-            serviceMicrophone(captured, now: time)
-            try engine?.service(nowNanoseconds: time)
-            if firstTimestamp != nil, time >= nextFeedback {
-                nextFeedback = time + Self.feedbackInterval
-                try sendFeedback()
-            }
-            if time >= nextPublish {
-                nextPublish = time + 200_000_000
-                try publish()
+        if let received {
+            let isPeer = received.host == peerHost && received.port == peerPort
+            if !isPeer || !budget.take(nowNanoseconds: time)
+                || !accept(received.bytes, header: received.header, now: time) {
+                metrics.droppedDatagrams += 1
             }
         }
-        try publish()
+        speakers?.expire(now: time)
+        microphone?.expire(now: time)
+        serviceMicrophone(captured, now: time)
+        // Even a stopped engine writes silence, so only one may service the output.
+        if mayPlay { try engine?.service(nowNanoseconds: time) }
+        if firstTimestamp != nil, time >= nextFeedback {
+            nextFeedback = time + Self.feedbackInterval
+            try sendFeedback()
+        }
+        if time >= nextPublish {
+            nextPublish = time + 200_000_000
+            try publish()
+        }
+        return true
     }
 
     private func publish() throws {
@@ -267,6 +229,8 @@ final class MediaWorker: @unchecked Sendable {
 
     private func apply(_ command: Command, now: UInt64) throws {
         switch command {
+        case .play(let isAllowed):
+            mayPlay = isAllowed
         case .open(let id, let epoch, let target):
             engine = try PlayoutEngine(sink: sink, playoutTargetMilliseconds: target)
             speakers = MediaStream(id: id, audioDirection: .windowsToApple, epochs: [epoch])
@@ -328,9 +292,8 @@ final class MediaWorker: @unchecked Sendable {
     }
 
     /// Returns false if the datagram was dropped. Nothing changes unless it authenticates.
-    private func accept(_ datagram: Data, now: UInt64) -> Bool {
-        guard let header = try? ProtocolCore.decodeMediaHeader(from: datagram),
-              header.direction == .windowsToApple, header.sessionID == sessionID
+    private func accept(_ datagram: Data, header: MediaHeader, now: UInt64) -> Bool {
+        guard header.direction == .windowsToApple, header.sessionID == sessionID
         else { return false }
         guard var stream = header.streamID == microphone?.id ? microphone : speakers,
               (try? ProtocolCore.checkStream(

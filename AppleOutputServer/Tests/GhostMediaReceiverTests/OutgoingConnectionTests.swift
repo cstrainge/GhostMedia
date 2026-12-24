@@ -20,20 +20,20 @@ private final class Arrival: @unchecked Sendable {
 
 @Test func thisMacCanOpenAConnectionToo() throws {
     let here = try AppleOutputIdentity.ephemeral(), there = try AppleOutputIdentity.ephemeral()
-    let stranger = try AppleOutputIdentity.ephemeral()
+    let stranger = try AppleOutputIdentity.ephemeral(), spare = try AppleOutputIdentity.ephemeral()
     let listener = try TCPSocket.listen(port: 0, timeoutMilliseconds: 2_000)
     let port = try listener.localPort()
     let arrival = Arrival()
     let acceptor = ConnectionAcceptor(
-        listener: listener, identity: there, clientSPKIDigest: here.spkiDigest,
+        listener: listener, identity: there, allowedSPKIDigests: { [here.spkiDigest, spare.spkiDigest] },
         timeoutMilliseconds: 2_000, onInput: { arrival.set($0) }
     )
     Thread { _ = acceptor.nextSession(waitingUpTo: .seconds(10)) }.start()
     defer { acceptor.cancel() }
 
-    func open(as identity: AppleOutputIdentity, expecting digest: Data) throws -> SecureConnection {
+    func open(as identity: AppleOutputIdentity, expecting digests: Data...) throws -> SecureConnection {
         try SecureConnection(
-            connectingTo: "127.0.0.1", port: port, identity: identity, expectedSPKIDigest: digest,
+            connectingTo: "127.0.0.1", port: port, identity: identity, allowedSPKIDigests: digests,
             timeoutMilliseconds: 2_000
         )
     }
@@ -41,10 +41,12 @@ private final class Arrival: @unchecked Sendable {
     // Another computer answers at that address: nothing is sent to it.
     #expect(throws: (any Error).self) { try open(as: here, expecting: stranger.spkiDigest) }
 
-    let mine = try open(as: here, expecting: there.spkiDigest)
-    #expect(mine.host == "127.0.0.1")
+    // It may be any of several computers, and then we learn which.
+    let mine = try open(as: here, expecting: spare.spkiDigest, there.spkiDigest)
+    #expect(mine.host == "127.0.0.1" && mine.peerSPKIDigest == there.spkiDigest)
     try mine.tls.sendAll(ConnectionAcceptor.inputMagic + Data("hello".utf8))
     let theirs = try #require(arrival.wait())
+    #expect(theirs.peerSPKIDigest == here.spkiDigest)
     #expect(try theirs.read(count: 9) == ConnectionAcceptor.inputMagic + Data("hello".utf8))
     try theirs.tls.sendAll(Data("answer".utf8))
     #expect(try mine.read(count: 6) == Data("answer".utf8))
@@ -67,7 +69,7 @@ private final class Arrival: @unchecked Sendable {
     #expect(throws: (any Error).self) {
         try SecureConnection(
             connectingTo: "127.0.0.1", port: port, identity: identity,
-            expectedSPKIDigest: identity.spkiDigest, timeoutMilliseconds: 500
+            allowedSPKIDigests: [identity.spkiDigest], timeoutMilliseconds: 500
         )
     }
 }

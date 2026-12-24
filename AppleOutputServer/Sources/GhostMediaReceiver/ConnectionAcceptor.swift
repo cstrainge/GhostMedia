@@ -7,6 +7,8 @@ import GhostMediaRuntime
 /// one thread at a time.
 final class SecureConnection: @unchecked Sendable {
     let host: String
+    /// The key that the other computer proved to have.
+    let peerSPKIDigest: Data
     /// Bytes already read from the other computer.
     fileprivate(set) var received = Data()
 
@@ -14,22 +16,23 @@ final class SecureConnection: @unchecked Sendable {
     private var session: AppleRuntimeTLSSession?
     var tls: AppleRuntimeTLSSession { session! }
 
-    fileprivate init(socket: TCPSocket, identity: AppleOutputIdentity, clientSPKIDigest: Data) throws {
+    fileprivate init(socket: TCPSocket, identity: AppleOutputIdentity, allowedSPKIDigests: [Data]) throws {
         self.socket = socket
         host = try socket.peerHost()
         let session = try AppleRuntimeTLSSession.accept(
             connection: socket.pointer, identity: identity,
-            expectedClientSPKIDigest: clientSPKIDigest
+            allowedSPKIDigests: allowedSPKIDigests
         )
         try session.handshake()
+        peerSPKIDigest = try session.peerSPKIDigest()
         self.session = session
     }
 
     /// Opens a connection. Blocks for at most the timeout for each step, and fails if the
-    /// computer there does not hold the expected key.
+    /// computer there holds none of the keys.
     init(
         connectingTo host: String, port: UInt16, identity: AppleOutputIdentity,
-        expectedSPKIDigest: Data, timeoutMilliseconds: UInt32
+        allowedSPKIDigests: [Data], timeoutMilliseconds: UInt32
     ) throws {
         let socket = try TCPSocket.connect(
             host: host, port: port, timeoutMilliseconds: timeoutMilliseconds
@@ -38,9 +41,10 @@ final class SecureConnection: @unchecked Sendable {
         self.host = host
         let session = try AppleRuntimeTLSSession.connect(
             connection: socket.pointer, identity: identity,
-            expectedServerSPKIDigest: expectedSPKIDigest
+            allowedSPKIDigests: allowedSPKIDigests
         )
         try session.handshake()
+        peerSPKIDigest = try session.peerSPKIDigest()
         self.session = session
     }
 
@@ -80,9 +84,9 @@ final class SecureConnection: @unchecked Sendable {
     }
 }
 
-/// Accepts connections on its own threads, so that a second one from the paired client can
-/// arrive during a session. The first bytes say what a connection is for: a control session
-/// waits for its turn, and a video or input connection goes to its handler at once.
+/// Accepts connections on its own threads, so that more can arrive during a session. The
+/// first bytes say what a connection is for: a control session waits until the same computer
+/// has no other, and a video, input or clipboard connection goes to its handler at once.
 final class ConnectionAcceptor: @unchecked Sendable {
     /// Starts a video connection. A control frame starts with a length below 2^24, so its
     /// first byte is zero.
@@ -90,11 +94,11 @@ final class ConnectionAcceptor: @unchecked Sendable {
     static let inputMagic = Data("GMI2".utf8)
     static let clipboardMagic = Data("GMC1".utf8)
     /// Unauthenticated peers can hold no more than this many threads.
-    private static let maximumHandshakes = 4
+    private static let maximumHandshakes = 16
 
     private let listener: TCPSocket
     private let identity: AppleOutputIdentity
-    private let clientSPKIDigest: Data
+    private let allowedSPKIDigests: @Sendable () -> [Data]
     private let timeoutMilliseconds: UInt32
     private let onVideo: @Sendable (SecureConnection) -> Void
     private let onInput: @Sendable (SecureConnection) -> Void
@@ -105,42 +109,59 @@ final class ConnectionAcceptor: @unchecked Sendable {
     private var isStarted = false
     private var isCancelled = false
     private var handshakes = 0
-    private var waiting: SecureConnection?
+    private var waiting: [SecureConnection] = []  // At most one from each computer.
+    private var serving: Set<Data> = []  // Keys of the computers that have a session.
 
+    /// `allowedSPKIDigests` is asked for every connection, from any thread.
     /// `onVideo`, `onInput` and `onClipboard` run on a private thread and may block it. By default such a
     /// connection is closed.
     init(
-        listener: TCPSocket, identity: AppleOutputIdentity, clientSPKIDigest: Data,
+        listener: TCPSocket, identity: AppleOutputIdentity,
+        allowedSPKIDigests: @escaping @Sendable () -> [Data],
         timeoutMilliseconds: UInt32, onVideo: @escaping @Sendable (SecureConnection) -> Void = { _ in },
         onInput: @escaping @Sendable (SecureConnection) -> Void = { _ in },
         onClipboard: @escaping @Sendable (SecureConnection) -> Void = { _ in }
     ) {
         self.listener = listener
         self.identity = identity
-        self.clientSPKIDigest = clientSPKIDigest
+        self.allowedSPKIDigests = allowedSPKIDigests
         self.timeoutMilliseconds = timeoutMilliseconds
         self.onVideo = onVideo
         self.onInput = onInput
         self.onClipboard = onClipboard
     }
 
-    /// Waits for a client that wants a control session. Returns nil at the deadline or once
-    /// cancelled.
+    /// Waits for a computer that wants a control session and has none. Returns nil at the
+    /// deadline or once cancelled. Several threads may wait. Call `finish` after the session.
     func nextSession(waitingUpTo wait: Duration) -> SecureConnection? {
         let (seconds, attoseconds) = wait.components
         let deadline = Date(timeIntervalSinceNow: Double(seconds) + Double(attoseconds) / 1e18)
         condition.lock()
         defer { condition.unlock() }
         startWhileLocked()
-        while waiting == nil, !isCancelled, condition.wait(until: deadline) {}
-        defer { waiting = nil }
-        return isCancelled ? nil : waiting
+        while true {
+            if isCancelled { return nil }
+            if let index = waiting.firstIndex(where: { !serving.contains($0.peerSPKIDigest) }) {
+                let connection = waiting.remove(at: index)
+                serving.insert(connection.peerSPKIDigest)
+                return connection
+            }
+            guard condition.wait(until: deadline) else { return nil }
+        }
+    }
+
+    /// Lets the same computer have its next session.
+    func finish(_ connection: SecureConnection) {
+        condition.withLock {
+            serving.remove(connection.peerSPKIDigest)
+            condition.broadcast()
+        }
     }
 
     func cancel() {
         condition.lock()
         isCancelled = true
-        waiting = nil
+        waiting = []
         condition.broadcast()
         condition.unlock()
     }
@@ -172,10 +193,10 @@ final class ConnectionAcceptor: @unchecked Sendable {
         }
         guard isAllowed else { return }  // Closes the socket.
         let pending = Pending(socket)
-        let thread = Thread { [weak self, identity, clientSPKIDigest] in
-            // Fails for anyone without the paired client's key.
+        let thread = Thread { [weak self, identity, allowedSPKIDigests] in
+            // Fails for anyone without the key of a paired computer.
             let connection = try? Self.open(
-                pending.take(), identity: identity, clientSPKIDigest: clientSPKIDigest
+                pending.take(), identity: identity, allowedSPKIDigests: allowedSPKIDigests
             )
             self?.finishHandshake(connection)
         }
@@ -185,12 +206,17 @@ final class ConnectionAcceptor: @unchecked Sendable {
 
     /// Returns the connection once enough has arrived to tell what it is for.
     private static func open(
-        _ socket: TCPSocket, identity: AppleOutputIdentity, clientSPKIDigest: Data
+        _ socket: TCPSocket, identity: AppleOutputIdentity,
+        allowedSPKIDigests: () -> [Data]
     ) throws -> SecureConnection {
         let connection = try SecureConnection(
-            socket: socket, identity: identity, clientSPKIDigest: clientSPKIDigest
+            socket: socket, identity: identity, allowedSPKIDigests: allowedSPKIDigests()
         )
         while connection.received.count < videoMagic.count { try connection.receive() }
+        // It may have been removed meanwhile.
+        guard allowedSPKIDigests().contains(connection.peerSPKIDigest) else {
+            throw ReceiverError.removed
+        }
         return connection
     }
 
@@ -204,8 +230,10 @@ final class ConnectionAcceptor: @unchecked Sendable {
         condition.withLock {
             handshakes -= 1
             guard let connection, handler == nil, !isCancelled else { return }
-            waiting = connection  // The newest wins; an older one waiting is likely dead.
-            condition.signal()
+            // The newest wins; an older one waiting is likely dead.
+            waiting.removeAll { $0.peerSPKIDigest == connection.peerSPKIDigest }
+            waiting.append(connection)
+            condition.broadcast()
         }
         if let connection { handler?(connection) }
     }

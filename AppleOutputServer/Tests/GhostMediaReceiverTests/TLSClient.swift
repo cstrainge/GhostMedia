@@ -60,8 +60,8 @@ final class TLSClient {
         }, "send")
     }
     func request(_ json: String) throws { try send(ProtocolCore.encodeControlFrame(json)) }
-    func hello() throws {
-        try request(#"{"v":1,"id":1,"type":"session.hello","role":"win-client","client_name":"PC","versions":[1],"udp_port":49152}"#)
+    func hello(udpPort: UInt16 = 49_152) throws {
+        try request(#"{"v":1,"id":1,"type":"session.hello","role":"win-client","client_name":"PC","versions":[1],"udp_port":\#(udpPort)}"#)
     }
     func ping(id: Int) throws { try request(#"{"v":1,"id":\#(id),"type":"ping","token":"abc"}"#) }
     func reply() throws -> ControlMessageKind {
@@ -72,6 +72,18 @@ final class TLSClient {
         let message = try nextMessage()
         _ = try ProtocolCore.parseControlMessage(message)
         return try JSONSerialization.jsonObject(with: message) as! [String: Any]
+    }
+    /// The secret that the media keys come from.
+    func exporter(context: Data) throws -> Data {
+        var context = [UInt8](context), output = [UInt8](repeating: 0, count: 64)
+        try requireRuntime(context.withUnsafeMutableBufferPointer { context in
+            output.withUnsafeMutableBufferPointer {
+                gm_runtime_tls_export(
+                    tls, gm_bytes(data: context.baseAddress, size: context.count),
+                    gm_mut_bytes(data: $0.baseAddress, size: $0.count))
+            }
+        }, "export")
+        return Data(output)
     }
     /// Raw bytes from a video connection.
     func read(_ size: Int) throws -> [UInt8] {
