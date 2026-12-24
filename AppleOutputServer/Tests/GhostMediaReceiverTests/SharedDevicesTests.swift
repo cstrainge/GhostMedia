@@ -227,7 +227,7 @@ private func readFrame(_ video: TLSClient) throws {
     _ = try video.read(header[8..<12].reduce(0) { $0 << 8 | Int($1) })
 }
 
-@Test func twoComputersShareOneCamera() throws {
+@Test(.needsEncoder) func twoComputersShareOneCamera() throws {
     let mac = try SharingMac()
     let one = try Computer(mac, 0), two = try Computer(mac, 1)
     let small = try one.camera(1_280, 720)
@@ -254,7 +254,7 @@ private func readFrame(_ video: TLSClient) throws {
     #expect(!mac.camera.status.isLive)
 }
 
-@Test func whoControlsThisMacIsDecidedAtEachEntry() throws {
+@Test(.needsEncoder) func whoControlsThisMacIsDecidedAtEachEntry() throws {
     let mac = try SharingMac()
     let one = try Computer(mac, 0), two = try Computer(mac, 1)
     let first = try one.mouse(), second = try two.mouse()  // Both stay connected.
@@ -285,7 +285,7 @@ private func readFrame(_ video: TLSClient) throws {
     #expect(try first.enter(5) == .accept)
 }
 
-@Test func severalComputersShareOneClipboard() throws {
+@Test(.needsEncoder) func severalComputersShareOneClipboard() throws {
     let mac = try SharingMac()
     let one = try Computer(mac, 0), two = try Computer(mac, 1)
     let first = try one.clipboard(), second = try two.clipboard()

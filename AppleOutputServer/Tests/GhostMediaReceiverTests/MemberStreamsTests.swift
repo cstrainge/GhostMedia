@@ -351,7 +351,7 @@ private func eventually(_ condition: () -> Bool) -> Bool {
 
 /// The camera is on the computer that opened the session, or on the other one. Whoever has it,
 /// the connection for the pictures comes from the opener.
-@Test(arguments: [true, false]) func theCameraServesEitherEndOfASession(openerHasCamera: Bool) throws {
+@Test(.needsEncoder, arguments: [true, false]) func theCameraServesEitherEndOfASession(openerHasCamera: Bool) throws {
     let capture = SharedCamera(), camera = LiveCamera(capture: capture)
     camera.setPermitted(true)
     LiveCamera.warmUp

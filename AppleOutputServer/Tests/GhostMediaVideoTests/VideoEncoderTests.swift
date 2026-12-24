@@ -125,7 +125,7 @@ private final class Decoder {
     }
 }
 
-@Test(arguments: [VideoProfile.hd720, .hd1080])
+@Test(.needsEncoder, arguments: [VideoProfile.hd720, .hd1080])
 func framesDecodeFromTheirBytesAlone(_ profile: VideoProfile) throws {
     let frames = Frames()
     let encoder = try VideoEncoder(profile: profile) { frames.add($0) }
@@ -150,7 +150,7 @@ func framesDecodeFromTheirBytesAlone(_ profile: VideoProfile) throws {
     }
 }
 
-@Test
+@Test(.needsEncoder)
 func aRequestedKeyframeStartsAFreshDecoder() throws {
     let frames = Frames()
     let encoder = try VideoEncoder(profile: .hd720) { frames.add($0) }
@@ -169,7 +169,7 @@ func aRequestedKeyframeStartsAFreshDecoder() throws {
     }
 }
 
-@Test
+@Test(.needsEncoder)
 func anotherShapeIsLetterboxedToTheFixedSize() throws {
     let frames = Frames()
     let encoder = try VideoEncoder(profile: .hd720) { frames.add($0) }
@@ -221,7 +221,7 @@ private func bars(_ values: [[Int]], matrix: CFString) -> CVPixelBuffer {
     return buffer
 }
 
-@Test
+@Test(.needsEncoder)
 func colorsArriveAsBT709() throws {
     let expected = barValues(kr: 0.2126, kb: 0.0722)
     #expect(expected[5] == [51, 109, 212] && expected[6] == [28, 212, 120])  // Red and blue.

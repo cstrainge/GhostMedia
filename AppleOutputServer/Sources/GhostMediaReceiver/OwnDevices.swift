@@ -20,6 +20,13 @@ final class OwnDevices: @unchecked Sendable {
 
     private let ids: [String: UInt64]
     private let look: Look
+    /// The first look for cameras in a process can take 0.6 s, and never ends while all of Swift's
+    /// shared worker threads wait for it. A session must not wait for that, so this queue does.
+    private let queue = DispatchQueue(label: "GhostMedia.OwnDevices", qos: .utility)
+    private let lock = NSLock()
+    // Guarded by lock.
+    private var camera = MemberDevice.State.missing
+    private var isLooking = false
 
     init(defaults: UserDefaults = .standard, look: @escaping Look = OwnDevices.system) {
         self.look = look
@@ -36,11 +43,23 @@ final class OwnDevices: @unchecked Sendable {
             }
         }
         self.ids = ids
+        lookForCamera()
     }
 
+    /// Never waits for the camera: it shows what the last look found, and starts the next one.
     func list() -> [MemberDevice] {
-        Self.all.map {
-            MemberDevice(id: ids[$0.name]!, kind: $0.kind, part: $0.part, state: look($0.kind), label: $0.label)
+        lookForCamera()
+        return Self.all.map {
+            let state = $0.kind == .camera ? lock.withLock { camera } : look($0.kind)
+            return MemberDevice(id: ids[$0.name]!, kind: $0.kind, part: $0.part, state: state, label: $0.label)
+        }
+    }
+
+    private func lookForCamera() {
+        guard lock.withLock({ defer { isLooking = true }; return !isLooking }) else { return }
+        queue.async { [self] in
+            let found = look(.camera)
+            lock.withLock { (camera, isLooking) = (found, false) }
         }
     }
 

@@ -125,7 +125,7 @@ private func readFrame(_ video: TLSClient) throws -> (isKeyframe: Bool, time: UI
     return (number(4..<8) == 1, number(16..<24), try video.read(Int(number(8..<12))))
 }
 
-@Test
+@Test(.needsEncoder)
 func cameraStreamsOnItsOwnConnection() throws {
     let rig = try Rig()
     #expect(try (rig.open()["profile"] as? [String: Any])?["width"] as? Int == 1_280)
@@ -155,7 +155,7 @@ func cameraStreamsOnItsOwnConnection() throws {
     #expect(try rig.ask("ping", #","token":"x""#).events.isEmpty)
 }
 
-@Test
+@Test(.needsEncoder)
 func aTokenWorksOnceAndOnlyForItsStream() throws {
     let rig = try Rig()
     _ = try rig.open()
@@ -181,7 +181,7 @@ func aTokenWorksOnceAndOnlyForItsStream() throws {
     #expect(throws: (any Error).self) { while true { _ = try readFrame(video) } }
 }
 
-@Test
+@Test(.needsEncoder)
 func onlyTheOwnerDecidesAboutTheCamera() throws {
     let rig = try Rig(permitted: false)
     #expect(try rig.open()["code"] as? String == "FORBIDDEN")
@@ -200,7 +200,7 @@ func onlyTheOwnerDecidesAboutTheCamera() throws {
     #expect(refused.reply["code"] as? String == "FORBIDDEN")
 }
 
-@Test
+@Test(.needsEncoder)
 func aCameraThatEndsIsReported() throws {
     let rig = try Rig()
     _ = try rig.open()
@@ -217,7 +217,7 @@ func aCameraThatEndsIsReported() throws {
     #expect(try readFrame(rig.attach()).isKeyframe)
 }
 
-@Test
+@Test(.needsEncoder)
 func aSlowNetworkSkipsPicturesInsteadOfQueueingThem() throws {
     final class Network: @unchecked Sendable {
         let gate = DispatchSemaphore(value: 0)
