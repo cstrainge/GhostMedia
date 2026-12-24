@@ -1,7 +1,7 @@
 // Two members talk over loopback TLS, each on its own thread.
 
 #include "device_session.h"
-#include "hub.h"
+#include "membership.h"
 #include "audio_streams.h"
 #include "member_channel.h"
 #include "member_network.h"
@@ -1492,62 +1492,71 @@ gm_member_device device(uint64_t id, uint32_t kind, uint32_t part) {
     return made;
 }
 
-void test_routes() {
+void test_starting_routes() {
     const Computer pc("pc"), mac("mac"), other("other");
-    GroupDraft draft(*make_group(1u, 1u, {&pc, &mac, &other}));
     LocalDevices own;
     own.speakers = 11u;
     own.microphone = 12u;
     own.camera = 13u;
     using Route = GroupDraft::Route;
-    using List = std::vector<gm_member_device>;
-    const auto set = [&](const std::optional<List> &list, const HubChoices &choices) { set_routes(draft, pc.key, own, mac.key, list, choices); };
-    const auto has = [&](const std::vector<Route> &wanted) {
-        return draft.routes.size() == wanted.size() &&
-               std::all_of(wanted.begin(), wanted.end(), [&](const Route &each) { return std::count(draft.routes.begin(), draft.routes.end(), each) == 1; });
-    };
-    const Route there{GM_GROUP_INPUT, pc.key, mac.key}, back{GM_GROUP_INPUT, mac.key, pc.key}, own_text{GM_GROUP_CLIPBOARD, pc.key}, its_text{GM_GROUP_CLIPBOARD, mac.key};
-    set(std::nullopt, {true, false, true});
-    check(has({there, own_text, its_text}), "what needs no device comes first");
-    const List list{device(21u, GM_GROUP_MICROPHONE, GM_MEMBER_USES), device(22u, GM_GROUP_SOUND, GM_MEMBER_PROVIDES), device(23u, GM_GROUP_SOUND, GM_MEMBER_USES),
+    const std::vector<gm_member_device> list{device(21u, GM_GROUP_MICROPHONE, GM_MEMBER_USES), device(22u, GM_GROUP_SOUND, GM_MEMBER_PROVIDES), device(23u, GM_GROUP_SOUND, GM_MEMBER_USES),
                     device(24u, GM_GROUP_SOUND, GM_MEMBER_USES), device(25u, GM_GROUP_MICROPHONE, GM_MEMBER_PROVIDES), device(26u, GM_GROUP_CAMERA, GM_MEMBER_PROVIDES)};
     const Route sound{GM_GROUP_SOUND, pc.key, mac.key, 11u, 23u}, voice{GM_GROUP_MICROPHONE, mac.key, pc.key, 25u, 12u}, picture{GM_GROUP_CAMERA, mac.key, pc.key, 26u, 13u};
-    set(list, {false, true, false});
-    check(has({back, sound, voice, picture}), "the right end of every device");
-    Route moved = sound;
-    moved.to_device = 24u;
-    std::replace(draft.routes.begin(), draft.routes.end(), sound, moved);
-    set(list, {});
-    check(has({moved, voice, picture}), "a device that is still there keeps its route");
-    set(std::nullopt, {});
-    check(has({moved, voice, picture}), "and without a list all of them do");
-    set(List{}, {});
-    check(has({moved, voice, picture}), "also when nothing could take their place");
-    set(List{device(31u, GM_GROUP_SOUND, GM_MEMBER_USES)}, {});
-    Route replaced = sound;
-    replaced.to_device = 31u;
-    check(has({replaced, voice, picture}), "a device that is gone is replaced");
-    own.microphone = 0u;
-    own.camera = 14u;
-    Route new_picture = picture;
-    new_picture.to_device = 14u;
-    set(list, {});
-    check(has({sound, new_picture}), "a device of this computer can go, or be another one");
+    const auto start = [&](const std::vector<Route> &before, const Approval &approval, const std::vector<Route> &wanted, const char *what) {
+        GroupDraft draft(*make_group(1u, 1u, {&pc, &mac, &other}));
+        draft.routes = before;
+        add_starting_routes(draft, pc.key, own, mac.key, list, approval);
+        check(draft.routes.size() == wanted.size() && std::all_of(wanted.begin(), wanted.end(), [&](const Route &each) {
+                  return std::count(draft.routes.begin(), draft.routes.end(), each) == 1;
+              }), what);
+    };
+    start({}, {}, {sound}, "a new computer gets the sound");
+    start({}, {{}, "", true, true, true, true},
+          {sound, voice, picture, {GM_GROUP_INPUT, pc.key, mac.key}, {GM_GROUP_INPUT, mac.key, pc.key}, {GM_GROUP_CLIPBOARD, pc.key}, {GM_GROUP_CLIPBOARD, mac.key}},
+          "one from 0.2 keeps what it had");
+    const Route moved{GM_GROUP_SOUND, pc.key, mac.key, 11u, 24u}, taken{GM_GROUP_MICROPHONE, other.key, pc.key, 31u, 12u};
+    start({moved, taken}, {{}, "", true}, {moved, taken, picture}, "what is there stays");
+    own.speakers = own.camera = 0u;
+    start({}, {{}, "", true}, {voice}, "a device that is not there gets nothing");
 }
 
 // Pairing, joining, the first routes, and leaving.
-void test_hub() {
-    const Computer pc("pc"), mac("mac"), next("next");
-    const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("ghostmedia-hub-" + std::to_string(Clock::now().time_since_epoch().count()));
-    std::filesystem::remove_all(folder);
-    struct Clean {
-        const std::filesystem::path &path;
-        ~Clean() {
-            std::error_code ignored;
-            std::filesystem::remove_all(path, ignored);
+// A folder of its own for each computer that is a whole program in a test.
+struct Folder {
+    Folder() : path(std::filesystem::temp_directory_path() / ("ghostmedia-group-" + std::to_string(Clock::now().time_since_epoch().count()))) { std::filesystem::remove_all(path); }
+    ~Folder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+    const std::filesystem::path path;
+};
+
+std::unique_ptr<Membership> open_member(const Computer &self, const std::string &label, const GroupStore &store, const LocalDevices &devices, Node::Shared &shared, bool create) {
+    MembershipConfig config;
+    config.identity = self.identity.get();
+    config.label = label;
+    config.create = create;
+    config.log = [label](const std::string &line) { std::cout << label + ": " + line + "\n"; };
+    config.find = [&shared, name = self.name](const std::atomic<bool> &) {
+        const std::lock_guard lock(shared.mutex);
+        std::vector<ServerAddress> all;
+        for (const auto &[each, address] : shared.addresses) {
+            if (each != name) {
+                all.push_back(address);
+            }
         }
-    } const clean{folder};
-    const GroupStore store(folder);
+        return all;
+    };
+    auto made = std::make_unique<Membership>(config, store, devices);
+    const std::lock_guard lock(shared.mutex);
+    shared.addresses[self.name] = {"127.0.0.1", made->port()};
+    return made;
+}
+
+void test_membership() {
+    const Computer pc("pc"), mac("mac"), next("next");
+    const Folder folder;
+    const GroupStore store(folder.path);
 
     struct Far final : MemberPeer { // Has more devices than fit in one answer.
         Far(const MemberLink &link, std::atomic<uint64_t> &first, Listener &plays) : channel(link.channel), first_device(first), last(first), streams(link.channel, config(link, plays)) {}
@@ -1607,77 +1616,135 @@ void test_hub() {
             config.start = [&](const MemberLink &link) { return std::make_unique<Far>(link, first_device, listener); };
         });
     };
-    const auto open = [&](const HubChoices &choices) {
-        HubConfig config;
-        config.identity = pc.identity.get();
-        config.label = "The PC";
-        config.log = [](const std::string &line) { std::cout << "hub: " + line + "\n"; };
-        config.find = [&](const std::atomic<bool> &) {
-            const std::lock_guard lock(shared.mutex);
-            std::vector<ServerAddress> all;
-            for (const auto &[name, address] : shared.addresses) {
-                if (name != "pc") {
-                    all.push_back(address);
-                }
-            }
-            return all;
-        };
-        auto made = std::make_unique<Hub>(config, store, devices, choices);
-        const std::lock_guard lock(shared.mutex);
-        shared.addresses["pc"] = {"127.0.0.1", made->port()};
-        return made;
+    const auto open = [&] { return open_member(pc, "The PC", store, devices, shared, true); };
+    const auto routes = [](const Membership &hub) { return GroupDraft(*hub.group()).routes; };
+    const auto reaches = [](const Membership &hub, const Computer &other) {
+        const std::vector<MemberKey> all = hub.connected();
+        return std::find(all.begin(), all.end(), other.key) != all.end();
     };
-    const auto routes = [](const Hub &hub) { return GroupDraft(*hub.group()).routes; };
+    const auto sound_to = [&](const Computer &other, uint64_t device) { return GroupDraft::Route{GM_GROUP_SOUND, pc.key, other.key, devices.speakers, device}; };
 
-    std::unique_ptr<Hub> hub = open({true, false, false});
+    std::unique_ptr<Membership> hub = open();
     std::unique_ptr<Node> on_mac = computer(mac, 2u, plays), on_next = computer(next, 3u, next_plays);
     std::this_thread::sleep_for(500ms);
-    check(!hub->connected() && hub->group()->config().member_count == 1u && hub->group()->version().revision == 1u, "nobody joins without a pairing");
-    hub->pair(Hub::Paired{mac.digest, "The Mac"});
+    check(hub->connected().empty() && hub->group()->config().member_count == 1u && hub->view().hub, "nobody joins without an approval");
+    hub->approve({mac.digest, "The Mac"});
     on_mac->network->look_now();
-    check(eventually([&] { return hub->connected() && plays.packets > 20; }, 12s), "a paired computer joins and plays the sound");
-    check(on_mac->groups.current() != nullptr && on_next->groups.current() == nullptr && next_plays.packets == 0, "and only that one");
-    const GroupDraft draft(*hub->group());
-    check(draft.members.size() == 2u && GroupDraft(*hub->group()).find(mac.key)->label == "The Mac" && GroupDraft(*hub->group()).find(pc.key)->label == "The PC", "with both names");
-    check(draft.routes.size() == 2u && std::count(draft.routes.begin(), draft.routes.end(), GroupDraft::Route{GM_GROUP_SOUND, pc.key, mac.key, devices.speakers, 119u}) == 1,
-          "the device was on the last page");
+    check(eventually([&] { return reaches(*hub, mac) && plays.packets > 20; }, 12s), "an approved computer joins and plays the sound");
+    check(on_next->groups.current() == nullptr && next_plays.packets == 0, "and only that one");
+    check(GroupDraft(*hub->group()).find(mac.key)->label == "The Mac" && GroupDraft(*hub->group()).find(pc.key)->label == "The PC", "with both names");
+    check(routes(*hub) == std::vector<GroupDraft::Route>{sound_to(mac, 119u)}, "it starts with the sound alone, on the device of the last page");
+    check(store.approvals().empty(), "the approval is used up");
 
-    const uint32_t revision = hub->group()->version().revision;
-    hub->pair(Hub::Paired{mac.digest, "The Mac"});
-    hub->choose({true, false, false});
-    check(hub->group()->version().revision == revision, "saying the same again changes nothing");
-    const int packets = plays.packets;
-    hub->choose({true, true, true});
-    check(routes(*hub).size() == 5u, "a choice is a route");
-    check(eventually([&] { return on_mac->groups.current()->version().revision == revision + 1u; }), "and reaches the other computer");
-    check(eventually([&] { return plays.packets > packets + 50; }) && plays.begins == 1, "while the sound goes on");
+    hub->approve({next.digest, "The next one"});
+    on_next->network->look_now();
+    check(eventually([&] { return reaches(*hub, next) && next_plays.packets > 20; }, 12s), "a third computer joins");
+    int packets = plays.packets;
+    check(reaches(*hub, mac) && eventually([&] { return plays.packets > packets + 50; }) && plays.begins == 1, "and the second one plays on");
+
+    // As the screen does it: from what the user sees to an edit.
+    Membership::View seen = hub->view();
+    const uint32_t pc_place = seen.group->place_of(pc.key), mac_place = seen.group->place_of(mac.key);
+    const gm_route_port own_text{pc_place, GM_GROUP_CLIPBOARD, 0u, 0u}, its_text{mac_place, GM_GROUP_CLIPBOARD, 0u, 0u};
+    gm_route_edit edit{};
+    std::vector<gm_route_member> known = seen.known();
+    check(known.size() == 3u && gm_route_join(&seen.group->config(), known.data(), known.size(), &own_text, &its_text, &edit) == GM_OK && edit.add_count == 2u, "the view fits the shared rules");
+    check(hub->apply(seen.group, edit) == GM_OK && routes(*hub).size() == 4u, "a line that is drawn is a route");
+    check(hub->apply(seen.group, edit) == GM_STATE_CONFLICT, "an edit of an old view is refused");
+    check(eventually([&] { return on_mac->groups.current()->bytes() == hub->group()->bytes(); }), "it reaches the other computer");
+    seen = hub->view();
+    const gm_group_route to_mac{GM_GROUP_SOUND, pc_place, mac_place, devices.speakers, 119u};
+    known = seen.known();
+    uint32_t state = 0u, who = 0u;
+    check(gm_route_state(&seen.group->config(), known.data(), known.size(), &to_mac, &state, &who) == GM_OK && state == GM_ROUTE_READY, "nothing is in its way");
+    packets = next_plays.packets;
+    check(hub->erase(seen.group, to_mac) == GM_OK && eventually([&] { return plays.ends == 1; }), "a deleted line stops the sound");
+    check(eventually([&] { return next_plays.packets > packets + 50; }) && next_plays.begins == 1, "but not that of the third computer");
 
     first_device = 200u;
     check(eventually([&] {
-              const auto now = routes(*hub);
-              return std::any_of(now.begin(), now.end(), [](const GroupDraft::Route &each) { return each.to_device == 219u; });
+              const Membership::View now = hub->view();
+              return now.members[mac_place].devices.devices.back().id == 219u;
           }), "a changed list is read again");
-    check(eventually([&] { return plays.begins == 2; }), "and the sound follows");
+    check(routes(*hub).size() == 3u, "and changes no route");
 
     hub.reset();
-    check(eventually([&] { return plays.ends == 2; }), "it ends in good order");
-    hub = open({false, false, false});
-    hub->pair(Hub::Paired{mac.digest, "The Mac"});
-    check(hub->group()->config().member_count == 2u && routes(*hub).size() == 1u, "the group is still there, with the present choices");
-    check(eventually([&] { return hub->connected() && plays.begins == 3; }, 12s), "and connects again");
+    hub = open();
+    check(hub->group()->config().member_count == 3u && routes(*hub).size() == 3u, "the group is still there after a restart");
+    check(eventually([&] { return reaches(*hub, mac) && reaches(*hub, next); }, 12s), "and all of them meet again");
 
     on_mac.reset(); // It loses its files.
     on_mac = computer(mac, 4u, plays);
-    check(eventually([&] { return hub->connected() && on_mac->groups.current() != nullptr; }, 12s), "a member that lost its group gets it again");
+    check(eventually([&] { return reaches(*hub, mac) && on_mac->groups.current() != nullptr; }, 12s), "a member that lost its group gets it again without an approval");
 
-    hub->pair(Hub::Paired{next.digest, "The next one"});
-    on_next->network->look_now();
-    check(eventually([&] { return hub->connected() && next_plays.packets > 20; }, 12s), "another pairing replaces the first");
-    check(on_mac->live(pc) == 0 && hub->group()->place_of(mac.key) == GM_GROUP_NOBODY, "which is out of the group");
-    hub->pair(std::nullopt);
-    check(!hub->connected() && hub->group()->config().member_count == 1u && routes(*hub).empty(), "without a pairing the hub is alone");
-    check(eventually([&] { return next_plays.ends == next_plays.begins; }), "and nothing plays any more");
-    check(plays.wrong == 0 && next_plays.wrong == 0, "all of it was right");
+    check(hub->remove(mac.digest) == GM_OK && hub->group()->place_of(mac.key) == GM_GROUP_NOBODY, "a computer is taken out");
+    check(eventually([&] { return on_mac->live(pc) == 0; }), "its session ends");
+    on_mac->network->look_now();
+    std::this_thread::sleep_for(1s);
+    check(!reaches(*hub, mac) && hub->group()->config().member_count == 2u, "and it does not walk back in");
+    check(reaches(*hub, next), "the others stay");
+    check(plays.wrong == 0 && next_plays.wrong == 0, "all of the sound was right");
+}
+
+void test_approvals() {
+    const Computer mac("mac"), other("other");
+    const Folder folder;
+    const GroupStore store(folder.path);
+    check(store.approvals().empty(), "nothing is approved at first");
+    const std::vector<Approval> all{{mac.digest, "The Mac, upstairs", true, false, true, false}, {other.digest, "Other", false, true, false, true}};
+    store.save_approvals(all);
+    check(GroupStore(folder.path).approvals() == all, "everything about them comes back");
+    bool refused = false;
+    try {
+        store.save_approvals({{mac.digest, "two\nlines"}});
+    } catch (const std::invalid_argument &) {
+        refused = true;
+    }
+    check(refused && store.approvals() == all, "a bad name changes nothing");
+    store.save_approvals({});
+    check(store.approvals().empty(), "they can all be used up");
+}
+
+void test_move_hub() {
+    const Computer pc("pc"), mac("mac"), third("third");
+    const Folder pc_folder, mac_folder, third_folder;
+    const GroupStore pc_store(pc_folder.path / "pc"), mac_store(mac_folder.path / "mac"), third_store(third_folder.path / "third");
+    LocalDevices none;
+    Node::Shared shared;
+    const auto on_pc = open_member(pc, "The PC", pc_store, none, shared, true);
+    auto on_mac = open_member(mac, "The Mac", mac_store, none, shared, false);
+    auto on_third = open_member(third, "The third", third_store, none, shared, false);
+    check(on_mac->group() == nullptr && on_mac->view().members.empty(), "a computer can wait for a group");
+    on_mac->approve({pc.digest, "The PC"});
+    on_third->approve({pc.digest, "The PC"});
+    on_pc->approve({mac.digest, "The Mac"});
+    on_pc->approve({third.digest, "The third"});
+    const auto all = [&] {
+        on_mac->poll();
+        on_third->poll();
+        return on_pc->connected().size() == 2u && on_mac->group() && on_third->group() && on_pc->group()->config().member_count == 3u &&
+               on_mac->group()->bytes() == on_pc->group()->bytes() && on_third->group()->bytes() == on_pc->group()->bytes() && pc_store.approvals().empty();
+    };
+    check(eventually(all, 20s), "both join the PC");
+    check(!on_mac->view().hub && mac_store.approvals().empty(), "as members");
+    const auto rename = [](GroupDraft &draft) { draft.members.front().label = "Renamed"; };
+    check(on_mac->change(rename) == GM_STATE_CONFLICT && on_mac->move_hub(third.key) == GM_STATE_CONFLICT, "a member changes nothing");
+    check(on_pc->move_hub(pc.key) == GM_STATE_CONFLICT, "the hub is not moved to itself");
+
+    on_third.reset(); // Away during the move.
+    check(eventually([&] { return on_pc->connected().size() == 1u; }), "one leaves");
+    check(on_pc->move_hub(third.key) == GM_STATE_CONFLICT, "the hub is not moved to a computer that is away");
+    check(on_pc->move_hub(mac.key) == GM_OK && on_pc->view().moving, "the hub is on its way");
+    check(on_pc->change(rename) == GM_STATE_CONFLICT && on_pc->remove(third.digest) == GM_STATE_CONFLICT, "and changes nothing any more");
+    check(eventually([&] { return on_mac->view().moving; }), "the Mac hears of it");
+    on_mac.reset(); // Closed before it could sign.
+    on_mac = open_member(mac, "The Mac", mac_store, none, shared, false);
+    on_mac->poll();
+    check(on_mac->view().hub && !on_mac->view().moving && on_mac->group()->config().term == 2u, "it finishes the move when it starts");
+    check(eventually([&] { return on_pc->group()->bytes() == on_mac->group()->bytes(); }, 12s) && !on_pc->view().hub, "the PC is a member now");
+    check(on_pc->change(rename) == GM_STATE_CONFLICT && on_mac->change(rename) == GM_OK, "the Mac makes the changes");
+    on_third = open_member(third, "The third", third_store, none, shared, false);
+    check(eventually([&] { return on_third->group()->bytes() == on_mac->group()->bytes() && on_pc->group()->bytes() == on_mac->group()->bytes(); }, 15s), "and the one that was away follows");
 }
 
 // Only the right connection reaches a stream.
@@ -1996,7 +2063,9 @@ int main(int argc, char **argv) {
                                                   {"network_late_answer", test_network_late_answer},
                                                   {"camera", test_camera}, {"camera_changes", test_camera_changes},
                                                   {"input", test_input}, {"input_changes", test_input_changes},
-                                                  {"routes", test_routes}, {"hub", test_hub}};
+                                                  {"starting_routes", test_starting_routes}, {"membership", test_membership},
+                                                  {"approvals", test_approvals},
+                                                  {"move_hub", test_move_hub}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {
             std::map<std::string, std::string> args;

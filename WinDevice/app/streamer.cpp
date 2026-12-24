@@ -1,7 +1,7 @@
 #include "streamer.h"
 
 #include "camera_feeder.h"
-#include "hub.h"
+#include "membership.h"
 #include "mouse_sharing.h"
 #include "windows_clipboard.h"
 #include "loopback_source.h"
@@ -12,6 +12,7 @@
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <algorithm>
 #include <windows.h>
 
 #include <condition_variable>
@@ -174,7 +175,11 @@ void Streamer::run() {
 void Streamer::stream_while_paired() {
     const PairingStore store = PairingStore::for_current_user();
     const std::optional<PairedServer> server = store.server();
+    const GroupStore groups = GroupStore::for_current_user();
     if (!server || !store.may_connect(server->digest)) {
+        if (groups.load().empty()) { // So that a later pairing is not taken for one of 0.2.
+            groups.save({new_group(store.load_or_create_identity().get(), computer_name())});
+        }
         set_state(State::not_paired);
         desk_.close();
         pause(seconds(1));
@@ -189,7 +194,6 @@ void Streamer::stream_while_paired() {
 
     const RuntimeIdentity identity = store.load_or_create_identity();
     const auto log = [this](const std::string &message) { log_.write(message); };
-    const GroupStore groups = GroupStore::for_current_user();
 
     // Everything that the sessions use has to outlive the hub.
     LocalDevices devices;
@@ -229,7 +233,7 @@ void Streamer::stream_while_paired() {
         log(std::string("continuing without the camera: ") + error.what());
     }
 
-    HubConfig config;
+    MembershipConfig config;
     config.identity = identity.get();
     config.label = computer_name();
     config.port = trial() ? kTrialPort : kPort;
@@ -261,17 +265,58 @@ void Streamer::stream_while_paired() {
         save_address_(now.host, now.port);
         log_.write("the other computer's address is now " + now.host + ":" + std::to_string(now.port));
     };
-    const auto choices = [this] { return HubChoices{share_mouse_, allow_control_, share_clipboard_}; };
-    HubChoices chosen = choices();
-    std::unique_ptr<Hub> hub;
+    // The switches of 0.2, until the routing screen takes their place.
+    Approval approval{server->digest, server->label, groups.load().empty()};
+    for (const Approval &each : groups.approvals()) { // From before a restart.
+        approval.upgrade = approval.upgrade || (each.digest == server->digest && each.upgrade);
+    }
+    const auto choose = [this, &approval] {
+        const Approval before = approval;
+        approval.control_other = share_mouse_;
+        approval.controlled = allow_control_;
+        approval.clipboard = share_clipboard_;
+        return !(approval == before);
+    };
+    choose();
+    std::unique_ptr<Membership> hub;
     try {
-        hub = std::make_unique<Hub>(config, groups, devices, chosen);
+        hub = std::make_unique<Membership>(config, groups, devices);
     } catch (const std::exception &error) {
         log(std::string("trying another port: ") + error.what());
         config.port = 0u;
-        hub = std::make_unique<Hub>(config, groups, devices, chosen);
+        hub = std::make_unique<Membership>(config, groups, devices);
     }
-    hub->pair(Hub::Paired{server->digest, server->label});
+    MemberKey own{};
+    if (gm_runtime_identity_public_key(identity.get(), {own.data(), own.size()}) != GM_OK) {
+        throw std::runtime_error("this computer's key could not be read");
+    }
+    const auto draw_choices = [&](GroupDraft &draft) {
+        const auto put = [&](const GroupDraft::Route &route, bool wanted) {
+            if (wanted) {
+                draft.add_route(route);
+            } else {
+                std::erase(draft.routes, route);
+            }
+        };
+        for (const GroupDraft::Member &each : std::vector<GroupDraft::Member>(draft.members)) {
+            if (each.key != own) {
+                put({GM_GROUP_INPUT, own, each.key}, approval.control_other);
+                put({GM_GROUP_INPUT, each.key, own}, approval.controlled);
+                put({GM_GROUP_CLIPBOARD, each.key}, approval.clipboard);
+            }
+        }
+        put({GM_GROUP_CLIPBOARD, own}, approval.clipboard && draft.members.size() > 1u);
+    };
+    // Before it has joined, the approval carries the choices.
+    const auto apply_choices = [&] {
+        const std::vector<GroupDraft::Member> members = GroupDraft(*hub->group()).members;
+        if (std::none_of(members.begin(), members.end(), [&](const GroupDraft::Member &each) { return key_digest(each.key) == server->digest; })) {
+            hub->approve(approval);
+        } else {
+            (void)hub->change(draw_choices);
+        }
+    };
+    apply_choices();
     std::unique_ptr<ServerAnnouncer> announcer;
     try {
         announcer = std::make_unique<ServerAnnouncer>(hub->port());
@@ -282,12 +327,12 @@ void Streamer::stream_while_paired() {
     uint64_t dropped = sound.tap_frames_dropped();
     for (int step = 1; !quit_; ++step) {
         std::this_thread::sleep_for(milliseconds(50));
-        if (const HubChoices now = choices(); now != chosen) {
-            hub->choose(now);
-            chosen = now;
+        hub->poll();
+        if (choose()) {
+            apply_choices();
         }
         if (step % 5 == 0) {
-            const bool connected = hub->connected();
+            const bool connected = !hub->connected().empty();
             const std::lock_guard lock(mutex_);
             status_.state = connected ? State::streaming : State::connecting;
             status_.microphone_in_use = connected && microphone.recording() != 0u;
@@ -299,7 +344,7 @@ void Streamer::stream_while_paired() {
             const std::optional<PairedServer> now = store.server();
             if (!now || now->digest != server->digest || !store.may_connect(server->digest)) {
                 log("the pairing was removed or replaced");
-                hub->pair(std::nullopt);
+                (void)hub->remove(server->digest);
                 return;
             }
         }

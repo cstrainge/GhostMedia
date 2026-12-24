@@ -61,7 +61,9 @@ and revision with another `sha256` is an error that both computers show (documen
 
 **Joining.** A computer without a group leaves `group` out, and only a hub accepts that, only
 from a key that its user has just approved. The hub signs a configuration with the new member
-before it answers. The new computer reads it, and then has a group.
+before it answers. The new computer reads it, and then has a group. That uses the approval up,
+so a computer that is removed later needs a new one. A member that has lost its files gets the
+configuration again from the hub without an approval.
 
 ## 4. Passing on the configuration
 

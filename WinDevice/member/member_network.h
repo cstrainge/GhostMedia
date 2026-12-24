@@ -39,8 +39,6 @@ public:
     virtual void poll() {} // Every few milliseconds.
 };
 
-using KeyDigest = std::array<uint8_t, GM_SPKI_DIGEST_BYTES>; // What a pairing stores.
-
 struct MemberNetworkConfig {
     const gm_runtime_identity *identity = nullptr;
     std::array<uint8_t, 16> boot_id{}; // New whenever the program starts.

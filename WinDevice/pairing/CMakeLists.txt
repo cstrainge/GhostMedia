@@ -1,6 +1,6 @@
 add_library(GhostMediaWinPairing STATIC
     group_store.cpp
-    hub.cpp
+    membership.cpp
     pairing_store.cpp
     protected_file.cpp)
 

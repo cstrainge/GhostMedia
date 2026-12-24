@@ -14,6 +14,7 @@
 namespace ghostmedia::win {
 
 using MemberKey = std::array<uint8_t, GM_GROUP_KEY_BYTES>;
+using KeyDigest = std::array<uint8_t, GM_SPKI_DIGEST_BYTES>; // What a pairing stores.
 using GroupSignature = std::array<uint8_t, GM_GROUP_SIGNATURE_BYTES>;
 
 // A group configuration whose signature has been checked. It never changes.

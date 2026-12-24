@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +16,8 @@ namespace {
 
 constexpr wchar_t kGroupFile[] = L"group.bin";
 constexpr wchar_t kDevicesFile[] = L"devices.bin";
+constexpr wchar_t kApprovalsFile[] = L"approvals.bin";
+constexpr char kApprovalsFormat[] = "ghostmedia-approvals-1";
 constexpr char kGroupFormat[4] = {'G', 'M', 'S', '1'};
 constexpr char kDevicesFormat[] = "ghostmedia-devices-1\n";
 
@@ -140,6 +143,55 @@ bool GroupStore::save(const std::vector<SignedGroup::Ptr> &terms) const {
 
 void GroupStore::forget() const { remove_file(directory_ / kGroupFile); }
 
+// One line for each: its ID, a number with a bit for each thing that it starts with, its label.
+std::vector<Approval> GroupStore::approvals() const {
+    std::vector<uint8_t> data;
+    std::vector<Approval> all;
+    if (!read_protected(directory_ / kApprovalsFile, data)) {
+        return all;
+    }
+    std::istringstream text(std::string(data.begin(), data.end()));
+    std::string line;
+    const auto damaged = [] { return std::runtime_error("the saved approvals are damaged"); };
+    if (!std::getline(text, line) || line != kApprovalsFormat) {
+        throw damaged();
+    }
+    while (std::getline(text, line)) {
+        std::istringstream fields(line);
+        std::string id;
+        unsigned bits = 0u;
+        Approval each;
+        if (!(fields >> id >> bits) || fields.get() != ' ' || !std::getline(fields, each.label) || bits > 15u) {
+            throw damaged();
+        }
+        const auto digest = decode_peer_id(id);
+        if (!digest) {
+            throw damaged();
+        }
+        each.digest = *digest;
+        each.upgrade = (bits & 1u) != 0u;
+        each.control_other = (bits & 2u) != 0u;
+        each.controlled = (bits & 4u) != 0u;
+        each.clipboard = (bits & 8u) != 0u;
+        all.push_back(std::move(each));
+    }
+    return all;
+}
+
+void GroupStore::save_approvals(const std::vector<Approval> &approvals) const {
+    std::ostringstream text;
+    text << kApprovalsFormat << '\n';
+    for (const Approval &each : approvals) {
+        if (each.label.empty() || each.label.size() > GM_GROUP_LABEL_BYTES || each.label.find_first_of("\r\n") != std::string::npos) {
+            throw std::invalid_argument("an approved computer needs a one-line name");
+        }
+        const unsigned bits = (each.upgrade ? 1u : 0u) | (each.control_other ? 2u : 0u) | (each.controlled ? 4u : 0u) | (each.clipboard ? 8u : 0u);
+        text << encode_peer_id(each.digest) << ' ' << bits << ' ' << each.label << '\n';
+    }
+    const std::string all = text.str();
+    (void)write_protected(directory_ / kApprovalsFile, {reinterpret_cast<const uint8_t *>(all.data()), all.size()}, true);
+}
+
 // One line for each device: its ID, a space, its name.
 uint64_t GroupStore::device_id(const std::string &name) const {
     if (name.empty() || name.find('\n') != std::string::npos) {
@@ -248,6 +300,18 @@ gm_status edit_group(GroupHolder &holder, const gm_runtime_identity *identity, c
         return GM_OK;
     }
     return holder.offer(sign(draft, config.group_id, config.term, config.revision + 1u, identity));
+}
+
+gm_status take_over(GroupHolder &holder, const gm_runtime_identity *identity) {
+    const SignedGroup::Ptr current = holder.current();
+    if (!current) {
+        return GM_STATE_CONFLICT;
+    }
+    GroupDraft draft(*current);
+    for (GroupDraft::Member &each : draft.members) {
+        each.role = each.role == GM_GROUP_BACKUP ? GM_GROUP_HUB : GM_GROUP_MEMBER;
+    }
+    return holder.offer(sign(draft, current->config().group_id, current->config().term + 1u, 1u, identity));
 }
 
 }
