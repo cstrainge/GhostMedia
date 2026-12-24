@@ -14,6 +14,9 @@ sound, which comes out of the Mac. The owner pushes the mouse off the left edge 
 PC's monitor. The monitor shows the Pi's screen, and the mouse and keyboard work there.
 Pushing back returns to the PC.
 
+The Pi stands for any headless computer. The owner's own is a Pi 3, which is not expected to
+send its screen at a useful speed, so it sets no targets for section 6.
+
 That takes three computers with three operating systems, and three routes:
 
 | Route | From | To |
@@ -182,7 +185,7 @@ This is the least certain part, and nothing about it is promised for 0.3.
 The arrangement already knows where each computer's monitors stand. A virtual display is
 placed like any other. When the pointer crosses into it, the monitor that it left shows that
 display, and shows its own desktop again when the pointer comes back. Whether other monitors
-should change too is open.
+change too is a setting. The default is only that one, and the owner has a single monitor.
 
 What it needs:
 
@@ -240,8 +243,8 @@ whether and how to go on.
   are typed again. The microphone, the camera and being controlled stay allowed for exactly
   the computers that had them.
 - 0.2 checks the roles `win-client` and `apple-output-server`, so a session without roles
-  needs a new protocol version. Whether 0.3 also talks to 0.2 is to be decided. The cheaper
-  answer is no, with a clear message to update.
+  needs a new protocol version. 0.3 does not talk to 0.2, by the owner's decision. An app
+  that meets the older version says which computer needs the update.
 
 ## 9. Order of work
 
@@ -259,10 +262,7 @@ old roles would have to be built twice.
 
 ## 10. Open questions
 
-1. Which computer is the hub, and is there a backup from the start?
-2. Which Raspberry Pi is it, and does it run a desktop?
-3. Does crossing to a headless screen change one monitor or all of them?
-4. Does 0.3 have to work with 0.2?
-5. Are the microphone, the camera, the screen and being controlled allowed for each computer
+1. Are the microphone, the camera, the screen and being controlled allowed for each computer
    separately, as proposed in section 4, or by one switch for the group?
-6. Does the owner want a paid Apple membership? The virtual camera needs it.
+2. Which computer is the hub, and is there a backup from the start?
+3. Does the owner want a paid Apple membership? The virtual camera on macOS needs it.
