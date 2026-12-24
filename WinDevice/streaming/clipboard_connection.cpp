@@ -14,8 +14,6 @@ using Clock = std::chrono::steady_clock;
 constexpr std::chrono::milliseconds kActivePoll{2};
 constexpr std::chrono::milliseconds kIdlePoll{50};
 constexpr std::chrono::milliseconds kActiveFor{1'000};
-// Little enough that a large image does not fill the network's queues ahead of the sound.
-constexpr uint32_t kSendBufferBytes = 131'072u;
 
 void require(gm_status status, const char *operation) {
     if (status != GM_OK) {
@@ -72,6 +70,40 @@ private:
 
 }
 
+void share_clipboard(gm_runtime_tls_session *tls, const ClipboardKey &peer, ClipboardEndpoint &endpoint, Wake &wake,
+                     const std::atomic<bool> &cancelled) {
+    const auto exchange = std::make_shared<ClipboardExchange>(endpoint, endpoint.group(), peer, [&wake] { wake.signal(); });
+    struct Delivery {
+        Delivery(ClipboardEndpoint &to, std::shared_ptr<ClipboardExchange> with) : endpoint(to), exchange(std::move(with)) {
+            endpoint.begin(exchange);
+        }
+        ~Delivery() {
+            exchange->end(); // First, so that an app that pastes is let go.
+            endpoint.end(exchange);
+        }
+        ClipboardEndpoint &endpoint;
+        const std::shared_ptr<ClipboardExchange> exchange;
+    };
+    const Delivery delivery(endpoint, exchange);
+
+    Reader reader(tls);
+    auto active_until = Clock::now();
+    while (!cancelled) {
+        exchange->work();
+        const std::vector<uint8_t> wire = exchange->next(Clock::now());
+        if (!wire.empty()) {
+            require(gm_runtime_tls_send_all(tls, gm_bytes{wire.data(), wire.size()}), "send");
+        }
+        const bool arrived = reader.read(*exchange);
+        const auto now = Clock::now();
+        if (arrived || !wire.empty()) {
+            active_until = now + kActiveFor;
+        } else {
+            wake.wait(now < active_until ? kActivePoll : kIdlePoll);
+        }
+    }
+}
+
 ClipboardConnection::ClipboardConnection(AttachTarget target, ClipboardEndpoint &endpoint, Log log)
     : target_(std::move(target)), endpoint_(endpoint), log_(std::move(log)), thread_([this] { run(); }) {}
 
@@ -97,7 +129,7 @@ void ClipboardConnection::run() {
 }
 
 void ClipboardConnection::exchange() {
-    const AttachedLink link(target_, kSendBufferBytes);
+    const AttachedLink link(target_, kClipboardSendBufferBytes);
     gm_clipboard_attach attach{};
     attach.struct_size = sizeof(attach);
     attach.abi_version = GM_ABI_VERSION;
@@ -110,37 +142,8 @@ void ClipboardConnection::exchange() {
     require(gm_clipboard_encode_attach(&attach, gm_mut_bytes{hello.data(), hello.size()}), "attach");
     require(gm_runtime_tls_send_all(link.tls(), gm_bytes{hello.data(), hello.size()}), "attach");
 
-    const auto exchange = std::make_shared<ClipboardExchange>(endpoint_, true, [this] { wake_.signal(); });
-    struct Delivery {
-        Delivery(ClipboardEndpoint &to, std::shared_ptr<ClipboardExchange> with) : endpoint(to), exchange(std::move(with)) {
-            endpoint.begin(exchange);
-        }
-        ~Delivery() {
-            exchange->end(); // First, so that an app that pastes is let go.
-            endpoint.end();
-        }
-        ClipboardEndpoint &endpoint;
-        const std::shared_ptr<ClipboardExchange> exchange;
-    };
-    const Delivery delivery(endpoint_, exchange);
     log_("the clipboard is shared with the other computer");
-
-    Reader reader(link.tls());
-    auto active_until = Clock::now();
-    while (!cancelled_) {
-        exchange->work();
-        const std::vector<uint8_t> wire = exchange->next(Clock::now());
-        if (!wire.empty()) {
-            require(gm_runtime_tls_send_all(link.tls(), gm_bytes{wire.data(), wire.size()}), "send");
-        }
-        const bool arrived = reader.read(*exchange);
-        const auto now = Clock::now();
-        if (arrived || !wire.empty()) {
-            active_until = now + kActiveFor;
-        } else {
-            wake_.wait(now < active_until ? kActivePoll : kIdlePoll);
-        }
-    }
+    share_clipboard(link.tls(), target_.server_digest, endpoint_, wake_, cancelled_);
 }
 
 }

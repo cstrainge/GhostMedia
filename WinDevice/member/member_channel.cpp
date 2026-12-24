@@ -47,7 +47,7 @@ gm_member_message member_message(uint32_t form, uint32_t kind) {
 }
 
 MemberChannel::MemberChannel(gm_runtime_tls_session *tls, MemberChannelConfig config, GroupHolder &groups, MemberHandler &handler)
-    : tls_(tls), config_(std::move(config)), groups_(groups), handler_(handler), group_(groups.current()) {
+    : tls_(tls), config_(std::move(config)), groups_(groups), handler_(handler), group_(groups.current()), input_(config_.received) {
     session_.struct_size = sizeof(session_);
     require(gm_session_init(config_.opener ? 1u : 0u, {config_.own_key.data(), config_.own_key.size()},
                             {config_.peer_key.data(), config_.peer_key.size()}, group_ ? &group_->version() : nullptr, &session_),
@@ -325,6 +325,14 @@ void MemberChannel::own_request(const gm_member_message &message) {
         ended_ = true;
         return;
     default: handler_.request(message); return;
+    }
+}
+
+void MemberChannel::drop_answers() {
+    for (std::deque<Queued> *const list : {&queue_, &waiting_}) {
+        for (Queued &each : *list) {
+            each.answer = nullptr;
+        }
     }
 }
 

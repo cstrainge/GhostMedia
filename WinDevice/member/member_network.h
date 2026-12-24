@@ -1,5 +1,6 @@
 #pragma once
 
+#include "attach_points.h"
 #include "member_channel.h"
 #include "server_browser.h"
 
@@ -22,6 +23,10 @@ struct MemberLink {
     gm_runtime_tls_session *tls = nullptr;
     gm_runtime_udp_socket *udp = nullptr; // This session's own.
     std::string host;                     // The other end's address.
+    uint16_t port = 0u;                   // Where it listens, if this end opened the session.
+    const gm_runtime_identity *identity = nullptr;
+    AttachPoints *points = nullptr;
+    MemberKey own{};
     MemberKey peer{};
     std::array<uint8_t, GM_SPKI_DIGEST_BYTES> own_digest{};
     std::array<uint8_t, GM_SPKI_DIGEST_BYTES> peer_digest{};
@@ -54,7 +59,7 @@ struct MemberNetworkConfig {
 };
 
 // Listens, connects to the members that have no session yet, and keeps one session with each
-// (docs/14 section 2).
+// (docs/14 section 2). It also passes on the connections that belong to a stream.
 class MemberNetwork {
 public:
     MemberNetwork(MemberNetworkConfig config, GroupHolder &groups);
@@ -82,6 +87,7 @@ private:
     void add(gm_runtime_tcp_socket *socket, gm_runtime_tls_session *tls, bool opener);
     void reap(bool all);
     void run(Connection &connection);
+    bool pass_on(Connection &connection, std::vector<uint8_t> &begin);
     bool take_place(Connection &connection);
     void leave_place(Connection &connection);
     void log(const std::string &line) const;
@@ -92,6 +98,7 @@ private:
     MemberKey own_key_{};
     std::array<uint8_t, GM_SPKI_DIGEST_BYTES> own_digest_{};
     uint16_t port_ = 0u;
+    AttachPoints points_;
     std::unique_ptr<gm_runtime_tcp_socket, void (*)(gm_runtime_tcp_socket *)> listener_;
 
     std::atomic<bool> stop_{false};

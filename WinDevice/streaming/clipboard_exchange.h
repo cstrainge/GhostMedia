@@ -1,5 +1,7 @@
 #pragma once
 
+#include "clipboard_group.h"
+
 #include <ghostmedia/gm_core.h>
 
 #include <chrono>
@@ -14,16 +16,19 @@
 
 namespace ghostmedia::win {
 
+class ClipboardExchange;
+
 // This computer's clipboard, as the exchange needs it. Called without any lock held.
 class ClipboardHost {
 public:
     virtual ~ClipboardHost() = default;
-    // Reads what local_copy() reported under that name. Returns 0, or why it cannot, as a
+    // Reads what the group knows as copied here under that name. Returns 0, or why it cannot, as a
     // gm_clipboard_refusal. May take long.
     virtual uint32_t read(uint64_t copy, uint32_t format, std::vector<uint8_t> &contents) = 0;
-    // The other computer copied something, to be fetched when it is pasted. No formats means
-    // that nothing of the other computer's may be offered here any longer.
-    virtual void offered(uint32_t change, uint32_t formats) = 0;
+    // That computer has the newest copy, to be fetched when it is pasted. No formats means that
+    // nothing from another computer may be offered here any longer. The first offer of a
+    // connection must not replace something that was copied here and never offered to anyone.
+    virtual void offered(const ClipboardExchange &from, uint32_t change, uint32_t formats, bool first) = 0;
 };
 
 // One fetch for a local app that pastes.
@@ -36,20 +41,20 @@ struct ClipboardPaste {
     std::vector<uint8_t> contents;
 };
 
-// The rules of docs/12 section 8 for one connection: what to announce, fetch and send.
+// The rules of docs/12 section 8 and docs/14 section 8 for one connection: what to announce, fetch and send.
 // It does no input or output itself. The connection's thread calls received(), work() and
 // next(); any thread may call the others.
 class ClipboardExchange {
 public:
     using Clock = std::chrono::steady_clock;
 
-    // The client's copy wins when both computers copy at the same time. wake tells the
-    // connection's thread that there is something to do. It must not call back.
-    ClipboardExchange(ClipboardHost &host, bool client, std::function<void()> wake = {})
-        : host_(host), client_(client), wake_(std::move(wake)) {}
+    // The group is this computer's, and the key the other's. wake tells the connection's thread
+    // that there is something to do. It must not call back.
+    ClipboardExchange(ClipboardHost &host, ClipboardGroup &group, const ClipboardKey &peer, std::function<void()> wake = {})
+        : host_(host), group_(group), peer_(peer), wake_(std::move(wake)) {}
 
-    // Something was copied here. Without formats it is not to be shared.
-    void local_copy(uint64_t copy, uint32_t formats);
+    // The group has a new copy of this computer's own.
+    void copied_here();
 
     // Starts to fetch. wait() then blocks until it is done, but never much longer than docs/12 allows.
     std::shared_ptr<ClipboardPaste> paste(uint32_t change, uint32_t format, Clock::time_point now);
@@ -69,10 +74,6 @@ public:
     void end();
 
 private:
-    struct Own {
-        uint64_t copy = 0u;
-        uint32_t formats = 0u;
-    };
     struct Asked {
         uint32_t change = 0u;
         uint32_t format = 0u;
@@ -98,23 +99,23 @@ private:
     void wake() const;
     void settle(ClipboardPaste &paste, uint32_t refusal, bool ok);
     std::vector<uint8_t> message(uint32_t type, const Asked &about, const std::vector<uint8_t> &payload = {}, uint32_t flags = 0u,
-                                 uint32_t reason = 0u) const;
+                                 uint32_t reason = 0u, uint32_t seen = 0u) const;
+    std::vector<uint8_t> offer();
 
     ClipboardHost &host_;
-    const bool client_;
+    ClipboardGroup &group_;
+    const ClipboardKey peer_;
     std::function<void()> wake_; // Not after end().
     mutable std::mutex mutex_;
     std::condition_variable settled_;
     bool ended_ = false;
 
-    std::optional<Own> unsent_;   // A local copy that was not announced yet.
-    Own own_;                     // The last one that was.
-    uint32_t own_change_ = 0u;
+    std::optional<uint32_t> sent_; // The change of the last offer each way. None before the first.
+    std::optional<uint32_t> heard_;
     std::optional<Asked> to_read_;
     std::optional<Serving> serving_;
     std::optional<std::pair<Asked, uint32_t>> refusal_;
 
-    uint32_t seen_ = 0u;          // The highest offer received.
     uint32_t their_change_ = 0u;  // The one in use, or 0.
     uint32_t their_formats_ = 0u;
     bool prefetch_ = false;

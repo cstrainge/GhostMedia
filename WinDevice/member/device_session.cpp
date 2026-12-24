@@ -1,4 +1,4 @@
-#include "audio_devices.h"
+#include "device_session.h"
 
 #include <utility>
 
@@ -18,7 +18,7 @@ AudioStreamsConfig streams_config(const MemberLink &link, std::function<void(con
 
 }
 
-class AudioSession::Speakers final : public PacketSource {
+class DeviceSession::Speakers final : public PacketSource {
 public:
     explicit Speakers(std::unique_ptr<AudioSource> source) : source_(std::move(source)) {}
     void render(uint64_t first_frame, std::span<uint8_t> payload) override {
@@ -35,7 +35,7 @@ private:
     PcmPacket packet_{};
 };
 
-class AudioSession::Microphone final : public PacketSink {
+class DeviceSession::Microphone final : public PacketSink {
 public:
     explicit Microphone(MicrophoneSink &sink) : sink_(sink) {}
     void begin(uint64_t first_timestamp) override { sink_.begin(first_timestamp); }
@@ -46,30 +46,37 @@ private:
     MicrophoneSink &sink_;
 };
 
-AudioSession::AudioSession(const MemberLink &link, const AudioDevices &devices, std::function<void(const std::string &)> log)
-    : channel_(link.channel), peer_(link.peer), devices_(devices), streams_(link.channel, streams_config(link, std::move(log))) {
+DeviceSession::DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log)
+    : channel_(link.channel), own_(link.own), peer_(link.peer), devices_(devices),
+      attached_(link.channel, {link.identity, link.host, link.port, link.peer, link.peer_digest, link.points,
+                               [this](const AttachedRoute &route) { return job(route); }, log}),
+      streams_(link.channel, streams_config(link, log)) {
     if (devices_.microphone_sink != nullptr) {
         microphone_ = std::make_unique<Microphone>(*devices_.microphone_sink);
     }
 }
 
-AudioSession::~AudioSession() = default;
+DeviceSession::~DeviceSession() = default;
 
-void AudioSession::poll() {
+void DeviceSession::poll() {
     if (channel_.group() != followed_) {
         follow_routes();
     }
     follow_microphone();
+    follow_clipboard();
     streams_.poll();
+    attached_.poll();
 }
 
-void AudioSession::follow_routes() {
+void DeviceSession::follow_routes() {
     followed_ = channel_.group();
     std::map<uint64_t, bool> wanted; // The devices there that play this computer's sound.
     uint64_t microphone = 0u;
+    clipboard_ = false;
     if (followed_) {
         const gm_group_config &config = followed_->config();
         const uint32_t peer = followed_->place_of(peer_);
+        bool here = false, there = false;
         for (size_t index = 0u; index < config.route_count; ++index) {
             const gm_group_route &route = config.routes[index];
             // The rules check each route again. This only finds what to ask for.
@@ -77,8 +84,12 @@ void AudioSession::follow_routes() {
                 wanted[route.to_device] = true;
             } else if (route.kind == GM_GROUP_MICROPHONE && route.from == peer && route.to_device == devices_.microphone && devices_.microphone != 0u) {
                 microphone = route.from_device;
+            } else if (route.kind == GM_GROUP_CLIPBOARD) {
+                here = here || route.from == followed_->place_of(own_);
+                there = there || route.from == peer;
             }
         }
+        clipboard_ = here && there;
     }
     for (auto each = speakers_.begin(); each != speakers_.end();) {
         if (wanted.count(each->first) == 0u) {
@@ -103,7 +114,7 @@ void AudioSession::follow_routes() {
     }
 }
 
-void AudioSession::follow_microphone() {
+void DeviceSession::follow_microphone() {
     if (!microphone_ || microphone_from_ == 0u) {
         return;
     }
@@ -122,8 +133,36 @@ void AudioSession::follow_microphone() {
     }
 }
 
-void AudioSession::request(const gm_member_message &message) {
-    if (streams_.request(message)) {
+// The session's opener asks for the stream. The other end only allows it.
+void DeviceSession::follow_clipboard() {
+    const bool share = clipboard_ && devices_.clipboard != nullptr && devices_.clipboard->enabled();
+    if (std::exchange(sharing_, share) == share) {
+        return;
+    }
+    const AttachedRoute route{GM_GROUP_CLIPBOARD, 0u, 0u};
+    if (!channel_.opener()) {
+        if (!share) {
+            attached_.withdraw(GM_GROUP_CLIPBOARD, "permission_withdrawn");
+        }
+    } else if (share) {
+        attached_.want(route, *job(route));
+    } else {
+        attached_.stop(route);
+    }
+}
+
+std::optional<AttachedJob> DeviceSession::job(const AttachedRoute &route) {
+    if (route.kind != GM_GROUP_CLIPBOARD || devices_.clipboard == nullptr || !devices_.clipboard->enabled()) {
+        return std::nullopt;
+    }
+    return AttachedJob{[endpoint = devices_.clipboard, peer = peer_](gm_runtime_tls_session *tls, Wake &wake, const std::atomic<bool> &cancelled) {
+                           share_clipboard(tls, peer, *endpoint, wake, cancelled);
+                       },
+                       kClipboardSendBufferBytes};
+}
+
+void DeviceSession::request(const gm_member_message &message) {
+    if (streams_.request(message) || attached_.request(message)) {
         return;
     }
     if (message.kind == GM_MEMBER_DEVICE_LIST) {
@@ -135,7 +174,7 @@ void AudioSession::request(const gm_member_message &message) {
     }
 }
 
-void AudioSession::list_devices(const gm_member_message &message) {
+void DeviceSession::list_devices(const gm_member_message &message) {
     gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
     std::map<uint64_t, gm_member_device> all; // In the order of their IDs.
     const auto add = [&](uint64_t id, uint32_t kind, uint32_t part, const std::string &label) {
@@ -161,8 +200,14 @@ void AudioSession::list_devices(const gm_member_message &message) {
     channel_.answer(result);
 }
 
-void AudioSession::event(const gm_member_message &message) { (void)streams_.event(message); }
-void AudioSession::ended(const std::vector<gm_session_stream> &streams) { streams_.ended(streams); }
-void AudioSession::group_changed() { streams_.group_changed(); }
+void DeviceSession::event(const gm_member_message &message) { (void)(streams_.event(message) || attached_.event(message)); }
+void DeviceSession::ended(const std::vector<gm_session_stream> &streams) {
+    streams_.ended(streams);
+    attached_.ended(streams);
+}
+void DeviceSession::group_changed() {
+    streams_.group_changed();
+    attached_.group_changed();
+}
 
 }

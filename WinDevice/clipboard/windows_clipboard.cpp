@@ -14,16 +14,24 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace ghostmedia::win {
 namespace {
 
 constexpr wchar_t kClass[] = L"GhostMediaClipboard";
-constexpr UINT kOffered = WM_APP + 1u; // The change and its formats.
+constexpr UINT kOffered = WM_APP + 1u; // An owned Offered.
 constexpr UINT kEnded = WM_APP + 2u;   // An owned std::shared_ptr<ClipboardExchange>.
 constexpr UINT kQuit = WM_APP + 3u;
 constexpr uint32_t kText = 1u << GM_CLIPBOARD_TEXT;
 constexpr uint32_t kImage = 1u << GM_CLIPBOARD_PNG;
+
+struct Offered {
+    std::shared_ptr<ClipboardExchange> from;
+    uint32_t change = 0u;
+    uint32_t formats = 0u;
+    bool first = false;
+};
 
 struct Formats {
     UINT png = RegisterClipboardFormatW(L"PNG");
@@ -132,7 +140,7 @@ const char *reason(const ClipboardPaste &paste) {
 }
 
 struct WindowsClipboard::Impl {
-    explicit Impl(Log sink) : log(std::move(sink)) {
+    Impl(const ClipboardKey &own, Log sink) : log(std::move(sink)), group(own) {
         std::promise<HWND> ready;
         auto created = ready.get_future();
         thread = std::thread([this, &ready] { run(ready); });
@@ -183,7 +191,11 @@ struct WindowsClipboard::Impl {
     bool handle(UINT message, WPARAM first, LPARAM second) {
         switch (message) {
         case WM_CLIPBOARDUPDATE: changed(); return true;
-        case kOffered: promise(static_cast<uint32_t>(first), static_cast<uint32_t>(second)); return true;
+        case kOffered: {
+            const std::unique_ptr<Offered> offered(reinterpret_cast<Offered *>(second));
+            promise(*offered);
+            return true;
+        }
         case kEnded: {
             const std::unique_ptr<std::shared_ptr<ClipboardExchange>> ended(reinterpret_cast<std::shared_ptr<ClipboardExchange> *>(second));
             withdraw(ended->get());
@@ -192,6 +204,7 @@ struct WindowsClipboard::Impl {
         case WM_RENDERFORMAT: render(static_cast<UINT>(first)); return true;
         case WM_DESTROYCLIPBOARD: // Something else is copied, here or by this class.
             promised = 0u;
+            promiser.reset();
             image.clear();
             return true;
         case kQuit:
@@ -204,16 +217,15 @@ struct WindowsClipboard::Impl {
         }
     }
 
-    std::shared_ptr<ClipboardExchange> current() {
+    bool connected(const std::shared_ptr<ClipboardExchange> &exchange) {
         const std::lock_guard lock(mutex);
-        return exchange;
+        return std::find(exchanges.begin(), exchanges.end(), exchange) != exchanges.end();
     }
 
     // A local app may have copied something.
     void changed() {
         const DWORD now = GetClipboardSequenceNumber();
         uint64_t name = 0u;
-        std::shared_ptr<ClipboardExchange> connection; // The one at the time of the copy, not a later one.
         {
             const std::lock_guard lock(mutex);
             if (now == sequence) {
@@ -221,15 +233,17 @@ struct WindowsClipboard::Impl {
             }
             sequence = now;
             name = ++copy; // Also for this class's own writes, so that read() never reads those.
-            if (GetClipboardOwner() == self) {
-                return;
+            if (GetClipboardOwner() == self || exchanges.empty()) {
+                return; // Nobody gets to know what was copied while nobody was connected.
             }
-            connection = exchange;
+            offered_copy = name;
         }
-        if (connection) {
-            const uint32_t found = shareable();
-            log("copied here: " + kinds(found));
-            connection->local_copy(name, found);
+        const uint32_t found = shareable();
+        log("copied here: " + kinds(found));
+        group.copied(name, found);
+        const std::lock_guard lock(mutex);
+        for (const auto &exchange : exchanges) {
+            exchange->copied_here();
         }
     }
 
@@ -254,11 +268,17 @@ struct WindowsClipboard::Impl {
                (IsClipboardFormatAvailable(formats.png) || IsClipboardFormatAvailable(CF_BITMAP) ? kImage : 0u);
     }
 
-    void promise(uint32_t change, uint32_t offered) {
+    void promise(const Offered &offer) {
         changed(); // A local copy that is not announced yet came later, and wins.
-        const auto connection = current();
-        if (!connection || (offered != 0u && !connection->offers(change))) {
+        const uint32_t offered = offer.formats;
+        if (!connected(offer.from) || (offered != 0u && !offer.from->offers(offer.change))) {
             return;
+        }
+        if (offer.first && GetClipboardOwner() != self) {
+            const std::lock_guard lock(mutex);
+            if (offered_copy != copy) {
+                return; // It was copied here, and nobody has been offered it.
+            }
         }
         log("copied on the other computer: " + kinds(offered));
         const OpenedClipboard opened(self);
@@ -285,12 +305,13 @@ struct WindowsClipboard::Impl {
         if ((offered & kText) != 0u) {
             SetClipboardData(CF_UNICODETEXT, nullptr);
         }
-        promised = change;
+        promised = offer.change;
+        promiser = offer.from;
     }
 
     // An app pastes, and waits for this.
     void render(UINT format) {
-        const auto connection = current();
+        const auto connection = promiser;
         if (!connection || promised == 0u) {
             return;
         }
@@ -328,9 +349,9 @@ struct WindowsClipboard::Impl {
         return pasted;
     }
 
-    // Nothing can be fetched any longer. Text that is already here stays.
+    // Nothing can be fetched from there any longer. Text that is already here stays.
     void withdraw(const ClipboardExchange *connection) {
-        if (promised == 0u || GetClipboardOwner() != self) {
+        if (promised == 0u || (connection != nullptr && connection != promiser.get()) || GetClipboardOwner() != self) {
             return;
         }
         const auto text = connection != nullptr ? connection->fetched_text(promised) : std::nullopt;
@@ -342,53 +363,66 @@ struct WindowsClipboard::Impl {
             }
         }
         promised = 0u;
+        promiser.reset();
     }
 
     const Log log;
+    ClipboardGroup group;
     const Formats formats;
     HWND window = nullptr; // For the other threads.
-    std::mutex mutex;      // Guards the next three.
-    std::shared_ptr<ClipboardExchange> exchange;
+    std::mutex reading;    // Taken before the other one.
+    std::mutex mutex;      // Guards the next four.
+    std::vector<std::shared_ptr<ClipboardExchange>> exchanges;
     uint64_t copy = 0u;
+    uint64_t offered_copy = 0u; // The last one that the group was told about.
     DWORD sequence = 0u;
     // Only for the window's thread.
     HWND self = nullptr;
     uint32_t promised = 0u;
+    std::shared_ptr<ClipboardExchange> promiser; // Whose copy that is.
     Bytes image; // Fetched once for the two formats.
     std::thread thread;
 };
 
-WindowsClipboard::WindowsClipboard(const std::atomic<bool> &enabled, Log log)
-    : enabled_(enabled), impl_(std::make_unique<Impl>(std::move(log))) {}
+WindowsClipboard::WindowsClipboard(const std::atomic<bool> &enabled, const ClipboardKey &own, Log log)
+    : enabled_(enabled), impl_(std::make_unique<Impl>(own, std::move(log))) {}
 
 WindowsClipboard::~WindowsClipboard() = default;
 
+ClipboardGroup &WindowsClipboard::group() { return impl_->group; }
+
 void WindowsClipboard::begin(std::shared_ptr<ClipboardExchange> exchange) {
     const std::lock_guard lock(impl_->mutex);
-    // What was copied before this moment is not shared, even if Windows has yet to tell about it.
-    if (const DWORD now = GetClipboardSequenceNumber(); now != impl_->sequence) {
-        impl_->sequence = now;
-        ++impl_->copy;
+    if (impl_->exchanges.empty()) {
+        // What was copied before this moment is not shared, even if Windows has yet to tell about it.
+        if (const DWORD now = GetClipboardSequenceNumber(); now != impl_->sequence) {
+            impl_->sequence = now;
+            ++impl_->copy;
+        }
+        if (impl_->offered_copy != impl_->copy) {
+            impl_->group.forget_own();
+        }
     }
-    impl_->exchange = std::move(exchange);
+    impl_->exchanges.push_back(std::move(exchange));
 }
 
-void WindowsClipboard::end() {
-    std::shared_ptr<ClipboardExchange> ended;
+void WindowsClipboard::end(const std::shared_ptr<ClipboardExchange> &exchange) {
     {
         const std::lock_guard lock(impl_->mutex);
-        ended = std::move(impl_->exchange);
-        impl_->exchange = nullptr;
-    }
-    if (ended) {
-        auto owned = std::make_unique<std::shared_ptr<ClipboardExchange>>(std::move(ended));
-        if (PostMessageW(impl_->window, kEnded, 0u, reinterpret_cast<LPARAM>(owned.get()))) {
-            (void)owned.release();
+        if (std::erase(impl_->exchanges, exchange) == 0u) {
+            return;
         }
+    }
+    auto owned = std::make_unique<std::shared_ptr<ClipboardExchange>>(exchange);
+    if (PostMessageW(impl_->window, kEnded, 0u, reinterpret_cast<LPARAM>(owned.get()))) {
+        (void)owned.release();
     }
 }
 
 uint32_t WindowsClipboard::read(uint64_t copy, uint32_t format, std::vector<uint8_t> &contents) {
+    if (!enabled_) {
+        return GM_CLIPBOARD_REFUSED_PERMISSION;
+    }
     const auto is_current = [&] {
         const std::lock_guard lock(impl_->mutex);
         return copy == impl_->copy && GetClipboardSequenceNumber() == impl_->sequence;
@@ -397,6 +431,8 @@ uint32_t WindowsClipboard::read(uint64_t copy, uint32_t format, std::vector<uint
         Bytes png;
         HBITMAP bitmap = nullptr;
         {
+            // Opened without a window, the clipboard would not keep two of our own threads apart.
+            const std::lock_guard one_reader(impl_->reading);
             const OpenedClipboard opened(nullptr);
             if (!opened) {
                 return GM_CLIPBOARD_REFUSED_UNAVAILABLE;
@@ -448,8 +484,19 @@ uint32_t WindowsClipboard::read(uint64_t copy, uint32_t format, std::vector<uint
     }
 }
 
-void WindowsClipboard::offered(uint32_t change, uint32_t formats) {
-    PostMessageW(impl_->window, kOffered, change, static_cast<LPARAM>(formats));
+void WindowsClipboard::offered(const ClipboardExchange &from, uint32_t change, uint32_t formats, bool first) {
+    auto offered = std::make_unique<Offered>(Offered{nullptr, change, formats, first});
+    {
+        const std::lock_guard lock(impl_->mutex);
+        for (const auto &exchange : impl_->exchanges) {
+            if (exchange.get() == &from) {
+                offered->from = exchange;
+            }
+        }
+    }
+    if (offered->from && PostMessageW(impl_->window, kOffered, 0u, reinterpret_cast<LPARAM>(offered.get()))) {
+        (void)offered.release();
+    }
 }
 
 }

@@ -1,6 +1,6 @@
 // Two members talk over loopback TLS, each on its own thread.
 
-#include "audio_devices.h"
+#include "device_session.h"
 #include "audio_streams.h"
 #include "member_channel.h"
 #include "member_network.h"
@@ -825,6 +825,48 @@ void test_network_join() {
     check(eventually([&] { return on_new.groups.current() != nullptr && on_new.groups.current()->version().revision == 2u; }), "and has the group");
 }
 
+// An answer can arrive while the session says goodbye. Whoever asked is gone by then.
+void test_network_late_answer() {
+    const Computer a("a"), b("b");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b});
+    struct Asks final : MemberPeer {
+        Asks(MemberChannel &on, std::atomic<int> &count, std::atomic<bool> &is_asked) : channel(on), answers(count), asked(is_asked) {}
+        void ready() override {
+            channel.request(member_message(GM_MEMBER_REQUEST, GM_MEMBER_DEVICE_LIST), [&counted = answers](const gm_member_message &) { ++counted; });
+        }
+        void poll() override { asked = true; }
+        void request(const gm_member_message &) override {}
+        MemberChannel &channel;
+        std::atomic<int> &answers;
+        std::atomic<bool> &asked;
+    };
+    struct Slow final : MemberPeer {
+        Slow(MemberChannel &on, std::atomic<bool> &done) : channel(on), answered(done) {}
+        void request(const gm_member_message &message) override {
+            std::this_thread::sleep_for(200ms);
+            channel.answer(member_message(GM_MEMBER_RESULT, message.kind));
+            answered = true;
+        }
+        MemberChannel &channel;
+        std::atomic<bool> &answered;
+    };
+    std::atomic<int> answers{0};
+    std::atomic<bool> asked{false}, answered{false};
+    Node::Shared shared;
+    Node on_b(b, shared, group, 2u, [&](MemberNetworkConfig &config, GroupHolder &) {
+        config.start = [&](const MemberLink &link) { return std::make_unique<Slow>(link.channel, answered); };
+    });
+    {
+        Node on_a(a, shared, group, 1u, [&](MemberNetworkConfig &config, GroupHolder &) {
+            config.start = [&](const MemberLink &link) { return std::make_unique<Asks>(link.channel, answers, asked); };
+        });
+        check(eventually([&] { return asked.load(); }), "it asks");
+        std::this_thread::sleep_for(30ms);
+        check(!answered, "the answer is not there yet");
+    }
+    check(answered && answers == 0, "nobody is called after the end: " + std::to_string(answers));
+}
+
 // Counts from 1, so that every packet of the sound tells who made it.
 class ToneSpeakers final : public AudioSource {
 public:
@@ -863,7 +905,7 @@ void test_devices() {
     Node::Shared shared;
     Recorder recorder;
     std::atomic<int> opened{0};
-    AudioDevices devices;
+    LocalDevices devices;
     devices.speakers = 11u;
     devices.open_speakers = [&] {
         ++opened;
@@ -900,7 +942,7 @@ void test_devices() {
     Listener mac_plays, other_plays;
     const auto log = [](const std::string &line) { std::cout << "pc: " + line + "\n"; };
     Node on_pc(pc, shared, on(1u, false, false), 1u, [&](MemberNetworkConfig &config, GroupHolder &) {
-        config.start = [&](const MemberLink &link) { return std::make_unique<AudioSession>(link, devices, log); };
+        config.start = [&](const MemberLink &link) { return std::make_unique<DeviceSession>(link, devices, log); };
     });
     const auto far = [&](Listener &speaker) {
         return [&](MemberNetworkConfig &config, GroupHolder &groups) {
@@ -938,6 +980,212 @@ void test_devices() {
     check(on_pc.groups.offer(on(4u, false, true)) == GM_OK, "the hub swaps them");
     check(eventually([&] { return mac_plays.ends == 1 && other_plays.ends == 1 && recorder.ear.begins == 4; }), "the sound stops and the microphone returns");
     check(mac_plays.wrong == 0 && other_plays.wrong == 0 && recorder.ear.wrong == 0, "all of it was right");
+}
+
+// A clipboard that is only a variable, shared with every session of its computer.
+class Board final : public ClipboardEndpoint {
+public:
+    using Bytes = std::vector<uint8_t>;
+    using Exchange = std::shared_ptr<ClipboardExchange>;
+
+    explicit Board(const Computer &computer) : group_(computer.key) {}
+    bool enabled() const override { return on; }
+    ClipboardGroup &group() override { return group_; }
+    void begin(Exchange exchange) override {
+        const std::lock_guard lock(mutex_);
+        exchanges_.push_back(std::move(exchange));
+        ++begins;
+    }
+    void end(const Exchange &exchange) override {
+        const std::lock_guard lock(mutex_);
+        std::erase(exchanges_, exchange);
+        if (promiser_ == exchange) {
+            promiser_ = nullptr;
+        }
+    }
+    uint32_t read(uint64_t copy, uint32_t, Bytes &contents) override {
+        const std::lock_guard lock(mutex_);
+        contents = here_;
+        return copy == copy_ ? 0u : GM_CLIPBOARD_REFUSED_CHANGED;
+    }
+    void offered(const ClipboardExchange &from, uint32_t change, uint32_t formats, bool) override {
+        const std::lock_guard lock(mutex_);
+        const auto found = std::find_if(exchanges_.begin(), exchanges_.end(), [&](const Exchange &each) { return each.get() == &from; });
+        promiser_ = formats == 0u || found == exchanges_.end() ? nullptr : *found;
+        change_ = change;
+        format_ = (formats & 1u << GM_CLIPBOARD_TEXT) != 0u ? GM_CLIPBOARD_TEXT : GM_CLIPBOARD_PNG;
+    }
+    void copy(Bytes contents, uint32_t format = GM_CLIPBOARD_TEXT) {
+        const std::lock_guard lock(mutex_);
+        here_ = std::move(contents);
+        promiser_ = nullptr;
+        group_.copied(++copy_, 1u << format);
+        for (const Exchange &each : exchanges_) {
+            each->copied_here();
+        }
+    }
+    // What an app would get.
+    Bytes paste() {
+        Exchange from;
+        uint32_t change = 0u, format = 0u;
+        {
+            const std::lock_guard lock(mutex_);
+            if (!promiser_) {
+                return here_;
+            }
+            from = promiser_;
+            change = change_;
+            format = format_;
+        }
+        const auto pasted = from->paste(change, format, Clock::now());
+        from->wait(pasted);
+        return pasted->ok ? pasted->contents : Bytes{};
+    }
+    size_t connections() const {
+        const std::lock_guard lock(mutex_);
+        return exchanges_.size();
+    }
+    std::atomic<bool> on{true};
+    std::atomic<int> begins{0};
+
+private:
+    ClipboardGroup group_;
+    mutable std::mutex mutex_;
+    std::vector<Exchange> exchanges_;
+    Exchange promiser_;
+    uint32_t change_ = 0u, format_ = 0u;
+    Bytes here_;
+    uint64_t copy_ = 0u;
+};
+
+// A computer that shares only its clipboard.
+struct Desk {
+    Desk(const Computer &computer, Node::Shared &shared, SignedGroup::Ptr group, uint8_t boot) : board(computer) {
+        devices.clipboard = &board;
+        node = std::make_unique<Node>(computer, shared, std::move(group), boot, [this, &computer](MemberNetworkConfig &config, GroupHolder &) {
+            config.start = [this, &computer](const MemberLink &link) {
+                ++sessions;
+                return std::make_unique<DeviceSession>(link, devices, [&computer](const std::string &line) { std::cout << computer.name + ": " + line + "\n"; });
+            };
+        });
+    }
+    bool reconnected() const { return board.begins > sessions; }
+
+    Board board;
+    LocalDevices devices;
+    std::atomic<int> sessions{0}; // Can be one more than expected if two met twice at the start.
+    std::unique_ptr<Node> node;
+};
+
+Board::Bytes bytes_of(const std::string &text) { return {text.begin(), text.end()}; }
+
+Board::Bytes large_png() {
+    Board::Bytes bytes{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 9, 0, 0, 0, 9};
+    bytes.resize(4'000'000u);
+    for (size_t index = 24u; index < bytes.size(); ++index) {
+        bytes[index] = static_cast<uint8_t>(index * 31u >> 5u);
+    }
+    return bytes;
+}
+
+std::vector<gm_group_route> clipboards(std::initializer_list<uint32_t> members) {
+    std::vector<gm_group_route> routes;
+    for (const uint32_t member : members) {
+        routes.push_back({GM_GROUP_CLIPBOARD, member, GM_GROUP_NOBODY, 0u, 0u});
+    }
+    return routes;
+}
+
+void test_clipboard() {
+    const Computer a("a"), b("b"), c("c");
+    const std::vector<const Computer *> all{&a, &b, &c};
+    const SignedGroup::Ptr group = make_group(1u, 1u, all, false, clipboards({0u, 1u, 2u}));
+    Node::Shared shared;
+    Desk on_a(a, shared, group, 1u), on_b(b, shared, group, 2u), on_c(c, shared, group, 3u);
+    const std::vector<Desk *> desks{&on_a, &on_b, &on_c};
+    const auto connected = [&] { return std::all_of(desks.begin(), desks.end(), [](Desk *each) { return each->board.connections() == 2u; }); };
+    check(eventually(connected), "every pair shares the clipboard, whoever opened the session");
+    int number = 0;
+    for (int round = 0; round < 3; ++round) {
+        for (Desk *const from : desks) {
+            const auto everywhere = [&](const Board::Bytes &what) {
+                return eventually([&] { return std::all_of(desks.begin(), desks.end(), [&](Desk *each) { return each->board.paste() == what; }); });
+            };
+            const Board::Bytes text = bytes_of("copy " + std::to_string(++number));
+            from->board.copy(text);
+            check(everywhere(text), "all paste a text");
+            if (round == 0) {
+                const Board::Bytes image = large_png();
+                from->board.copy(image, GM_CLIPBOARD_PNG);
+                check(everywhere(image), "and an image");
+            }
+        }
+    }
+    check(connected() && std::none_of(desks.begin(), desks.end(), [](Desk *each) { return each->reconnected(); }), "over the first connections");
+}
+
+void test_clipboard_changes() {
+    const Computer a("a"), b("b"), c("c");
+    const std::vector<const Computer *> all{&a, &b, &c};
+    Node::Shared shared;
+    const auto group = [&](uint32_t revision, std::initializer_list<uint32_t> members) { return make_group(1u, revision, all, false, clipboards(members)); };
+    Desk on_a(a, shared, group(1u, {0u, 1u}), 1u), on_b(b, shared, group(1u, {0u, 1u}), 2u), on_c(c, shared, group(1u, {0u, 1u}), 3u);
+    check(eventually([&] { return on_a.board.connections() == 1u && on_b.board.connections() == 1u; }), "two take part");
+    on_a.board.copy(bytes_of("for b"));
+    check(eventually([&] { return on_b.board.paste() == bytes_of("for b"); }), "they share");
+    std::this_thread::sleep_for(300ms);
+    check(on_c.board.connections() == 0u && on_c.board.paste().empty(), "and the third gets nothing");
+
+    check(on_a.node->groups.offer(group(2u, {0u, 1u, 2u})) == GM_OK, "the hub lets it take part");
+    check(eventually([&] { return on_c.board.paste() == bytes_of("for b"); }), "it gets the copy that still counts");
+    check(eventually([&] { return on_a.board.connections() == 2u && on_b.board.connections() == 2u; }) && !on_a.reconnected() && !on_b.reconnected(),
+          "without disturbing the others");
+
+    for (Desk *const each : {&on_a, &on_b}) { // One of them opened the session between them.
+        each->board.on = false;
+        check(eventually([&] { return each->board.connections() == 0u && on_c.board.connections() == 1u; }), "a computer can stop sharing");
+        std::this_thread::sleep_for(100ms);
+        each->board.on = true;
+        check(eventually([&] { return each->board.connections() == 2u && on_c.board.connections() == 2u; }), "and share again");
+    }
+    on_b.board.copy(bytes_of("from b"));
+    check(eventually([&] { return on_a.board.paste() == bytes_of("from b") && on_c.board.paste() == bytes_of("from b"); }), "all share again");
+
+    check(on_a.node->groups.offer(group(3u, {0u, 2u})) == GM_OK, "the hub takes b out");
+    check(eventually([&] { return on_b.board.connections() == 0u && on_a.board.connections() == 1u && on_c.board.connections() == 1u; }), "it is cut off");
+    on_c.board.copy(bytes_of("without b"));
+    check(eventually([&] { return on_a.board.paste() == bytes_of("without b"); }), "the others go on");
+    check(on_b.board.paste() == bytes_of("from b"), "and it hears nothing");
+}
+
+// Only the right connection reaches a stream.
+void test_attach() {
+    AttachPoints points;
+    MemberKey peer{};
+    peer.fill(1u);
+    SessionIdBytes session{};
+    session.fill(2u);
+    int taken = 0;
+    const auto expect = [&](uint32_t stream) { return points.expect(peer, GM_GROUP_INPUT, session, stream, [&](AttachedSocket) { ++taken; }); };
+    const auto attach = [&](const std::function<void(AttachMessage &, MemberKey &)> &change, const AttachToken &token) {
+        AttachMessage message{GM_GROUP_INPUT, 4u, session, token}, read;
+        MemberKey from = peer;
+        change(message, from);
+        check(decode_attach(encode_attach(message), read) && read.kind == message.kind && read.token == message.token, "it can be read back");
+        return points.attach(from, read, {});
+    };
+    const auto right = [](AttachMessage &, MemberKey &) {};
+    const AttachToken old = expect(4u), token = expect(4u), other = expect(6u);
+    check(!attach(right, old), "a new token replaces the last one");
+    check(!attach(right, other), "another stream's token");
+    check(!attach([](AttachMessage &m, MemberKey &) { m.kind = GM_GROUP_CLIPBOARD; }, token), "another kind");
+    check(!attach([](AttachMessage &m, MemberKey &) { m.session_id[3] = 9u; }, token), "another session");
+    check(!attach([](AttachMessage &, MemberKey &k) { k[31] = 9u; }, token), "another computer");
+    check(taken == 0 && attach(right, token) && taken == 1, "the right one");
+    check(!attach(right, token), "only once");
+    const AttachToken gone = expect(4u);
+    points.forget(session, 4u);
+    check(!attach(right, gone) && taken == 1, "nobody waits any more");
 }
 
 // The probe runs one session with a program on another computer, with a key and a group made
@@ -1221,7 +1469,9 @@ int main(int argc, char **argv) {
                                                   {"audio", test_audio},       {"audio_changes", test_audio_changes}, {"audio_path", test_audio_path},
                                                   {"network_meet", test_network_meet}, {"network_restart", test_network_restart},
                                                   {"network_change", test_network_change}, {"network_join", test_network_join},
-                                                  {"devices", test_devices}};
+                                                  {"devices", test_devices}, {"clipboard", test_clipboard},
+                                                  {"clipboard_changes", test_clipboard_changes}, {"attach", test_attach},
+                                                  {"network_late_answer", test_network_late_answer}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {
             std::map<std::string, std::string> args;

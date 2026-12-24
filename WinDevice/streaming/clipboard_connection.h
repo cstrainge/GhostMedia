@@ -17,10 +17,19 @@ class ClipboardEndpoint : public ClipboardHost {
 public:
     // Whether the user shares the clipboard now. Any thread may call it.
     virtual bool enabled() const = 0;
-    // A connection is ready. The exchange may be used until, and harmlessly after, end().
+    virtual ClipboardGroup &group() = 0;
+    // A connection is ready. The exchange may be used until, and harmlessly after, its end().
+    // There can be one for each computer.
     virtual void begin(std::shared_ptr<ClipboardExchange> exchange) = 0;
-    virtual void end() = 0;
+    virtual void end(const std::shared_ptr<ClipboardExchange> &exchange) = 0;
 };
+
+// Shares the clipboard over a connection that is attached already, whoever opened it. Returns
+// when it is cancelled, and throws when the connection ends or the other end breaks the rules.
+void share_clipboard(gm_runtime_tls_session *tls, const ClipboardKey &peer, ClipboardEndpoint &endpoint, Wake &wake,
+                     const std::atomic<bool> &cancelled);
+// Little enough that a large image does not fill the network's queues ahead of the sound.
+constexpr uint32_t kClipboardSendBufferBytes = 131'072u;
 
 // The clipboard connection (docs/12 section 8). It never logs what is copied.
 class ClipboardConnection final : public StreamConnection {
