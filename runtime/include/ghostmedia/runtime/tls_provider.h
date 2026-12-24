@@ -40,6 +40,7 @@ public:
     gm_status handshake();
     // Who is at the other end. GM_STATE_CONFLICT before a successful handshake.
     gm_status peer_spki(std::array<uint8_t, GM_SPKI_DIGEST_BYTES> &digest) const;
+    gm_status peer_public_key(std::array<uint8_t, GM_GROUP_KEY_BYTES> &key) const;
     gm_status send_all(gm_bytes plaintext);
     gm_status receive(gm_mut_bytes output, size_t &received);
     gm_status receive_within(uint32_t timeout_ms, gm_mut_bytes output, size_t &received);

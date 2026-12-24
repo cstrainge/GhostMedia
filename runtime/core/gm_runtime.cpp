@@ -422,6 +422,18 @@ gm_status gm_runtime_tls_peer_spki(const gm_runtime_tls_session *session, gm_mut
     return status;
 }
 
+gm_status gm_runtime_tls_peer_public_key(const gm_runtime_tls_session *session, gm_mut_bytes output) {
+    if (session == nullptr || !session->value || output.data == nullptr || output.size != GM_GROUP_KEY_BYTES) {
+        return GM_BAD_ARGUMENT;
+    }
+    std::array<uint8_t, GM_GROUP_KEY_BYTES> key{};
+    const gm_status status = session->value->peer_public_key(key);
+    if (status == GM_OK) {
+        std::memcpy(output.data, key.data(), key.size());
+    }
+    return status;
+}
+
 gm_status gm_runtime_tls_handshake(gm_runtime_tls_session *session) {
     return session != nullptr && session->value
         ? session->value->handshake()

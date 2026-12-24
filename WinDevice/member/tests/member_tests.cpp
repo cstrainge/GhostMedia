@@ -1158,6 +1158,182 @@ void test_clipboard_changes() {
     check(on_b.board.paste() == bytes_of("from b"), "and it hears nothing");
 }
 
+// What apps see through the virtual camera. The first byte of a frame is 1 in a keyframe, and
+// the second tells whose camera it is.
+class Screen final : public CameraSink {
+public:
+    uint64_t in_use() const override { return use; }
+    void begin() override {
+        wrong += active.exchange(true) ? 1 : 0;
+        ++begins;
+        need_key_ = true;
+    }
+    bool frame(std::span<const uint8_t> unit) override {
+        wrong += !active || (need_key_ && unit[0] != 1u) ? 1 : 0;
+        need_key_ = fail_next.exchange(false);
+        from = unit[1];
+        frames += need_key_ ? 0 : 1;
+        return !need_key_;
+    }
+    void end() override { active = false; }
+    std::atomic<uint64_t> use{0u};
+    std::atomic<int> begins{0}, frames{0}, wrong{0}, from{0};
+    std::atomic<bool> active{false}, fail_next{false};
+
+private:
+    bool need_key_ = false;
+};
+
+// A computer with a camera.
+struct Lens {
+    struct State {
+        uint8_t name = 0u;
+        std::atomic<int> opened{0}, running{0}, keyframes{0};
+        std::atomic<bool> key{false}, drop{false}, allowed{true}, withdraw{false};
+    };
+    struct Peer final : MemberPeer {
+        Peer(const MemberLink &link, State &camera)
+            : channel(link.channel), state(camera),
+              streams(link.channel, {link.identity, link.host, link.port, link.peer, link.peer_digest, link.points,
+                                     [this](const AttachedRoute &) { return state.allowed ? std::optional<AttachedJob>(AttachedJob{film(state)}) : std::nullopt; }}) {}
+        void poll() override {
+            if (state.withdraw.exchange(false)) {
+                streams.withdraw(GM_GROUP_CAMERA, "capture_ended");
+            }
+            streams.poll();
+        }
+        void request(const gm_member_message &message) override {
+            if (message.kind == GM_MEMBER_CAMERA_KEYFRAME) {
+                ++state.keyframes;
+                state.key = true;
+                channel.answer(member_message(GM_MEMBER_RESULT, message.kind));
+            } else if (!streams.request(message)) {
+                channel.refuse("NOT_FOUND", false);
+            }
+        }
+        void event(const gm_member_message &message) override { (void)streams.event(message); }
+        void ended(const std::vector<gm_session_stream> &gone) override { streams.ended(gone); }
+        MemberChannel &channel;
+        State &state;
+        AttachedStreams streams;
+    };
+    static std::function<void(gm_runtime_tls_session *, Wake &, const std::atomic<bool> &)> film(State &state) {
+        return [&state](gm_runtime_tls_session *tls, Wake &wake, const std::atomic<bool> &cancelled) {
+            struct Count {
+                std::atomic<int> &running;
+                explicit Count(std::atomic<int> &value) : running(value) { ++running; }
+                ~Count() { --running; }
+            } const count(state.running);
+            ++state.opened;
+            state.key = true;
+            for (uint32_t number = 1u; !cancelled && !state.drop.exchange(false); ++number) {
+                std::vector<uint8_t> payload(2u + number * 997u % 40'000u, static_cast<uint8_t>(number));
+                const bool key = state.key.exchange(false);
+                payload[0] = key ? 1u : 0u;
+                payload[1] = state.name;
+                gm_video_frame_header header{};
+                header.struct_size = sizeof(header);
+                header.abi_version = GM_ABI_VERSION;
+                header.flags = key ? GM_VIDEO_FRAME_KEYFRAME : 0u;
+                header.payload_length = static_cast<uint32_t>(payload.size());
+                header.capture_time_us = number * 10'000ull;
+                std::array<uint8_t, GM_VIDEO_FRAME_HEADER_BYTES> wire{};
+                require(gm_video_encode_frame_header(&header, {wire.data(), wire.size()}), "frame header");
+                require(gm_runtime_tls_send_all(tls, {wire.data(), wire.size()}), "video");
+                require(gm_runtime_tls_send_all(tls, {payload.data(), payload.size()}), "video");
+                wake.wait(10ms);
+            }
+        };
+    }
+    Lens(const Computer &computer, uint8_t name, Node::Shared &shared, SignedGroup::Ptr group, uint8_t boot, bool connects = true) {
+        state.name = name;
+        node = std::make_unique<Node>(computer, shared, std::move(group), boot, [&](MemberNetworkConfig &config, GroupHolder &) {
+            config.start = [this](const MemberLink &link) { return std::make_unique<Peer>(link, state); };
+            if (!connects) {
+                config.find = nullptr;
+            }
+        });
+    }
+    State state;
+    std::unique_ptr<Node> node;
+};
+
+struct Viewer {
+    Viewer(const Computer &computer, Node::Shared &shared, SignedGroup::Ptr group, uint8_t boot, bool connects = true) {
+        devices.camera = 33u;
+        devices.camera_sink = &screen;
+        node = std::make_unique<Node>(computer, shared, std::move(group), boot, [&, connects](MemberNetworkConfig &config, GroupHolder &) {
+            config.start = [this](const MemberLink &link) {
+                return std::make_unique<DeviceSession>(link, devices, [](const std::string &line) { std::cout << "pc: " + line + "\n"; });
+            };
+            if (!connects) {
+                config.find = nullptr;
+            }
+        });
+    }
+    Screen screen;
+    LocalDevices devices;
+    std::unique_ptr<Node> node;
+};
+
+void test_camera() {
+    const Computer pc("pc"), mac("mac");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&pc, &mac}, false, {{GM_GROUP_CAMERA, 1u, 0u, 44u, 33u}});
+    for (const bool pc_connects : {true, false}) { // The connection for the video always goes the same way.
+        Node::Shared shared;
+        Lens lens(mac, 1u, shared, group, 2u, !pc_connects);
+        Viewer viewer(pc, shared, group, 1u, pc_connects);
+        Screen &screen = viewer.screen;
+        check(eventually([&] { return viewer.node->network->connected().size() == 1u; }), "they are connected");
+        std::this_thread::sleep_for(300ms);
+        check(lens.state.opened == 0, "the camera stays off until an app looks");
+        const auto began = Clock::now();
+        screen.use = 1u;
+        check(eventually([&] { return screen.frames > 0; }), "video arrives");
+        std::cout << "first frame after " << (Clock::now() - began) / 1ms << " ms\n";
+        screen.fail_next = true;
+        check(eventually([&] { return lens.state.keyframes == 1; }), "a decoding error asks for a keyframe");
+        int before = screen.frames;
+        check(eventually([&] { return screen.frames > before + 20; }) && screen.begins == 1 && lens.state.keyframes == 1, "and the video goes on");
+        lens.state.drop = true;
+        check(eventually([&] { return screen.begins == 2; }), "a lost connection comes back");
+        lens.state.withdraw = true;
+        check(eventually([&] { return screen.begins == 3; }), "also after the other computer stopped it");
+        screen.use = 0u;
+        check(eventually([&] { return !screen.active && lens.state.running == 0; }), "it goes off when no app looks");
+        lens.state.allowed = false;
+        screen.use = 2u;
+        std::this_thread::sleep_for(300ms);
+        check(!screen.active, "a camera that is not allowed shows nothing");
+        lens.state.allowed = true;
+        check(eventually([&] { return screen.active.load(); }), "until it is");
+        check(screen.wrong == 0, "all of it was right");
+    }
+}
+
+void test_camera_changes() {
+    const Computer pc("pc"), one("one"), two("two");
+    const std::vector<const Computer *> all{&pc, &one, &two};
+    const auto from = [&](uint32_t revision, uint32_t member) {
+        return make_group(1u, revision, all, false, member == 0u ? std::vector<gm_group_route>{} : std::vector<gm_group_route>{{GM_GROUP_CAMERA, member, 0u, 44u, 33u}});
+    };
+    Node::Shared shared;
+    Lens first(one, 1u, shared, from(1u, 1u), 2u), second(two, 2u, shared, from(1u, 1u), 3u);
+    Viewer viewer(pc, shared, from(1u, 1u), 1u);
+    Screen &screen = viewer.screen;
+    screen.use = 1u;
+    check(eventually([&] { return screen.frames > 5 && screen.from == 1; }), "one camera");
+    for (uint32_t revision = 2u; revision < 8u; ++revision) {
+        const int wanted = revision % 2u == 0u ? 2 : 1;
+        check(viewer.node->groups.offer(from(revision, static_cast<uint32_t>(wanted))) == GM_OK, "the hub moves the route");
+        check(eventually([&] { return screen.active && screen.from == wanted; }), "the other camera takes over");
+        check(eventually([&] { return (wanted == 1 ? second : first).state.running == 0; }), "and the first goes off");
+    }
+    check(viewer.node->groups.offer(from(8u, 0u)) == GM_OK, "the hub removes the route");
+    check(eventually([&] { return !screen.active && first.state.running == 0 && second.state.running == 0; }), "both are off");
+    check(screen.wrong == 0, "never two at once");
+}
+
 // Only the right connection reaches a stream.
 void test_attach() {
     AttachPoints points;
@@ -1471,7 +1647,8 @@ int main(int argc, char **argv) {
                                                   {"network_change", test_network_change}, {"network_join", test_network_join},
                                                   {"devices", test_devices}, {"clipboard", test_clipboard},
                                                   {"clipboard_changes", test_clipboard_changes}, {"attach", test_attach},
-                                                  {"network_late_answer", test_network_late_answer}};
+                                                  {"network_late_answer", test_network_late_answer},
+                                                  {"camera", test_camera}, {"camera_changes", test_camera_changes}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {
             std::map<std::string, std::string> args;

@@ -974,6 +974,7 @@ void test_tls_any_of_several_peers() {
         const std::string name = std::to_string(client) + " to " + std::to_string(server);
         gm_status server_status = GM_INTERNAL;
         std::array<uint8_t, GM_SPKI_DIGEST_BYTES> seen_by_server{};
+        std::array<uint8_t, GM_GROUP_KEY_BYTES> key_by_server{};
         std::thread server_thread([&] {
             gm_runtime_tcp_socket *socket = nullptr;
             gm_runtime_tls_session *session = nullptr;
@@ -987,6 +988,9 @@ void test_tls_any_of_several_peers() {
             if (server_status == GM_OK) {
                 server_status = gm_runtime_tls_handshake(session);
                 const gm_status known = gm_runtime_tls_peer_spki(session, {seen_by_server.data(), seen_by_server.size()});
+                if (gm_runtime_tls_peer_public_key(session, {key_by_server.data(), key_by_server.size()}) != known) {
+                    key_by_server.fill(1u); // Reported below.
+                }
                 if (server_status != GM_OK && known != GM_STATE_CONFLICT) {
                     server_status = GM_OK; // Reported below as a refusal that was not one.
                 }
@@ -1002,18 +1006,32 @@ void test_tls_any_of_several_peers() {
                                 : gm_runtime_tls_client_create_any(socket, members[client], {digests.data(), digests.size() - GM_SPKI_DIGEST_BYTES}, &session),
                      GM_OK, (name + " has a session").c_str());
         check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_STATE_CONFLICT, (name + " knows nobody yet").c_str());
+        const auto key_of = [&](size_t index) {
+            std::array<uint8_t, GM_GROUP_KEY_BYTES> key{};
+            check_status(gm_runtime_identity_public_key(members[index], {key.data(), key.size()}), GM_OK, "a member has a raw key");
+            return key;
+        };
+        std::array<uint8_t, GM_GROUP_KEY_BYTES> key{};
+        const gm_mut_bytes key_output{key.data(), key.size()};
+        check_status(gm_runtime_tls_peer_public_key(session, key_output), GM_STATE_CONFLICT, (name + " has no key yet").c_str());
+        check_status(gm_runtime_tls_peer_public_key(session, {key.data(), key.size() - 1u}), GM_BAD_ARGUMENT, "too little room for a key");
+        check_status(gm_runtime_tls_peer_public_key(nullptr, key_output), GM_BAD_ARGUMENT, "no session has no key");
         const gm_status client_status = gm_runtime_tls_handshake(session);
         check((client_status == GM_OK) == client_accepts, (name + ": the client's answer").c_str());
         if (client_status == GM_OK) {
             check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_OK, (name + " knows the server").c_str());
             check(std::memcmp(seen.data(), digest(server), seen.size()) == 0, (name + ": it is the right one").c_str());
+            check_status(gm_runtime_tls_peer_public_key(session, key_output), GM_OK, (name + " has the server's key").c_str());
+            check(key == key_of(server), (name + ": it is the right key").c_str());
         } else {
+            check_status(gm_runtime_tls_peer_public_key(session, key_output), GM_STATE_CONFLICT, (name + " still has no key").c_str());
             check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_STATE_CONFLICT, (name + " still knows nobody").c_str());
         }
         server_thread.join();
         check((server_status == GM_OK) == server_accepts, (name + ": the server's answer").c_str());
         if (server_accepts) {
             check(std::memcmp(seen_by_server.data(), digest(client), seen_by_server.size()) == 0, (name + ": the server knows the client").c_str());
+            check(key_by_server == key_of(client), (name + ": and has its key").c_str());
         }
         gm_runtime_tls_session_destroy(session);
         gm_runtime_tcp_socket_destroy(socket);
