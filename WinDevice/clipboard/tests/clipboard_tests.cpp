@@ -319,6 +319,17 @@ void test_connection_ends() {
     std::this_thread::sleep_for(200ms);
     check(pair.other.change == 0u, "what was copied before is not announced");
     check(app_pastes_text() == L"local", "and is left alone");
+    // Windows may tell about a copy only after the connection has begun.
+    int announced = 0;
+    for (int round = 0; round < 40; ++round) {
+        pair.disconnect();
+        app_copies({{CF_UNICODETEXT, wide(L"just before")}});
+        pair.connect();
+        std::this_thread::sleep_for(15ms);
+        announced += pair.other.change != 0u ? 1 : 0;
+    }
+    std::cout << "copied just before a connection: announced " << announced << " of 40 times" << std::endl;
+    check(announced == 0, "not even just before");
     check(!pair.broken, "without trouble");
 }
 
