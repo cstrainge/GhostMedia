@@ -1,6 +1,7 @@
 #pragma once
 
 #include "desk_keeper.h"
+#include "membership.h"
 #include "server_browser.h"
 
 #include <atomic>
@@ -10,6 +11,8 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <vector>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -46,8 +49,20 @@ public:
 
     // save_address is called, on another thread, when the other computer was reached at a new address.
     using SaveAddress = std::function<void(const std::string &host, uint16_t port)>;
-    Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool allow_control,
-             bool share_clipboard, DeskKeeper &desk, LogFile &log);
+    // What the switches of 0.2 said. They become routes once, and then forget is called.
+    struct OldChoices {
+        bool any = false;
+        bool share_mouse = false;
+        bool allow_control = false;
+        bool share_clipboard = false;
+        std::function<void()> forget;
+    };
+    // What the user of this PC has stopped here, whatever the routes say.
+    struct Stops {
+        bool control = false; // Being controlled.
+        bool clipboard = false;
+    };
+    Streamer(std::string host, uint16_t port, SaveAddress save_address, OldChoices old, Stops stops, DeskKeeper &desk, LogFile &log);
     ~Streamer();
     Streamer(const Streamer &) = delete;
     Streamer &operator=(const Streamer &) = delete;
@@ -55,9 +70,13 @@ public:
     Status status() const;
 
     // Takes effect within a moment, without interrupting the sound.
-    void share_mouse(bool shared) { share_mouse_ = shared; }
-    void allow_control(bool allowed) { allow_control_ = allowed; }
-    void share_clipboard(bool shared) { share_clipboard_ = shared; }
+    void stop_control(bool stopped) { allow_control_ = !stopped; }
+    void stop_clipboard(bool stopped) { share_clipboard_ = !stopped; }
+
+    // For the routing screen. There is no view without a pairing.
+    std::optional<Membership::View> group() const;
+    gm_status apply(const SignedGroup::Ptr &seen, const gm_route_edit &edit);
+    gm_status erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes);
 
     // Asks it to stop, and returns whether it did so in time.
     bool stop(std::chrono::milliseconds timeout);
@@ -68,6 +87,7 @@ private:
     void set_state(State state);
     void pause(std::chrono::milliseconds length) const;
     ServerAddress address() const;
+    gm_status edit(const std::function<gm_status(Membership &)> &change);
 
     ServerAddress address_; // The other computer's last one. Guarded by the mutex.
     const SaveAddress save_address_;
@@ -75,7 +95,9 @@ private:
     LogFile &log_;
     mutable std::mutex mutex_; // Guards status_.
     Status status_;
-    std::atomic<bool> share_mouse_;
+    const OldChoices old_;
+    mutable std::mutex member_mutex_; // Guards the pointer, and keeps what it points to while it is used.
+    Membership *member_ = nullptr;
     std::atomic<bool> allow_control_;
     std::atomic<bool> share_clipboard_;
     std::atomic<bool> quit_{false};

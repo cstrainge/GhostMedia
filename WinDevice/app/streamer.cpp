@@ -1,7 +1,7 @@
 #include "streamer.h"
 
 #include "camera_feeder.h"
-#include "hub.h"
+#include "membership.h"
 #include "mouse_sharing.h"
 #include "windows_clipboard.h"
 #include "loopback_source.h"
@@ -12,6 +12,7 @@
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <algorithm>
 #include <windows.h>
 
 #include <condition_variable>
@@ -111,10 +112,9 @@ void LogFile::write(const std::string &message) {
     file_ << time << message << std::endl;
 }
 
-Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool allow_control,
-                   bool share_clipboard, DeskKeeper &desk, LogFile &log)
-    : address_{std::move(host), port}, save_address_(std::move(save_address)), desk_(desk), log_(log),
-      share_mouse_(share_mouse), allow_control_(allow_control), share_clipboard_(share_clipboard), thread_([this] { run(); }) {}
+Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, OldChoices old, Stops stops, DeskKeeper &desk, LogFile &log)
+    : address_{std::move(host), port}, save_address_(std::move(save_address)), desk_(desk), log_(log), old_(std::move(old)),
+      allow_control_(!stops.control), share_clipboard_(!stops.clipboard), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
     quit_ = true;
@@ -138,6 +138,34 @@ bool Streamer::stop(milliseconds timeout) {
 ServerAddress Streamer::address() const {
     const std::lock_guard lock(mutex_);
     return address_;
+}
+
+std::optional<Membership::View> Streamer::group() const {
+    {
+        const std::lock_guard lock(member_mutex_);
+        if (member_ != nullptr) {
+            return member_->view();
+        }
+    }
+    return status().state == State::not_paired ? std::nullopt : std::optional(Membership::View{});
+}
+
+gm_status Streamer::edit(const std::function<gm_status(Membership &)> &change) {
+    const std::lock_guard lock(member_mutex_);
+    try {
+        return member_ == nullptr ? GM_STATE_CONFLICT : change(*member_);
+    } catch (const std::exception &error) {
+        log_.write(std::string("the connections could not be changed: ") + error.what());
+        return GM_INTERNAL;
+    }
+}
+
+gm_status Streamer::apply(const SignedGroup::Ptr &seen, const gm_route_edit &wanted) {
+    return edit([&](Membership &member) { return member.apply(seen, wanted); });
+}
+
+gm_status Streamer::erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes) {
+    return edit([&](Membership &member) { return member.erase(seen, routes); });
 }
 
 void Streamer::set_state(State state) {
@@ -174,7 +202,11 @@ void Streamer::run() {
 void Streamer::stream_while_paired() {
     const PairingStore store = PairingStore::for_current_user();
     const std::optional<PairedServer> server = store.server();
+    const GroupStore groups = GroupStore::for_current_user();
     if (!server || !store.may_connect(server->digest)) {
+        if (groups.load().empty()) { // So that a later pairing is not taken for one of 0.2.
+            groups.save({new_group(store.load_or_create_identity().get(), computer_name())});
+        }
         set_state(State::not_paired);
         desk_.close();
         pause(seconds(1));
@@ -189,7 +221,6 @@ void Streamer::stream_while_paired() {
 
     const RuntimeIdentity identity = store.load_or_create_identity();
     const auto log = [this](const std::string &message) { log_.write(message); };
-    const GroupStore groups = GroupStore::for_current_user();
 
     // Everything that the sessions use has to outlive the hub.
     LocalDevices devices;
@@ -199,7 +230,7 @@ void Streamer::stream_while_paired() {
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     devices.microphone = groups.device_id("microphone");
     devices.microphone_sink = &microphone;
-    MouseSharing mouse(share_mouse_, allow_control_, desk_, log);
+    MouseSharing mouse(allow_control_, desk_, log);
     devices.input = &mouse;
     std::unique_ptr<WindowsClipboard> clipboard;
     try {
@@ -229,7 +260,7 @@ void Streamer::stream_while_paired() {
         log(std::string("continuing without the camera: ") + error.what());
     }
 
-    HubConfig config;
+    MembershipConfig config;
     config.identity = identity.get();
     config.label = computer_name();
     config.port = trial() ? kTrialPort : kPort;
@@ -261,17 +292,40 @@ void Streamer::stream_while_paired() {
         save_address_(now.host, now.port);
         log_.write("the other computer's address is now " + now.host + ":" + std::to_string(now.port));
     };
-    const auto choices = [this] { return HubChoices{share_mouse_, allow_control_, share_clipboard_}; };
-    HubChoices chosen = choices();
-    std::unique_ptr<Hub> hub;
+    // Only the first start after 0.2 has no group beside its pairing.
+    Approval approval{server->digest, server->label, groups.load().empty()};
+    approval.control_other = old_.share_mouse && approval.upgrade;
+    approval.controlled = old_.allow_control && approval.upgrade;
+    approval.clipboard = old_.share_clipboard && approval.upgrade;
+    for (const Approval &each : groups.approvals()) { // From before a restart.
+        if (each.digest == server->digest) {
+            approval = each;
+        }
+    }
+    std::unique_ptr<Membership> hub;
     try {
-        hub = std::make_unique<Hub>(config, groups, devices, chosen);
+        hub = std::make_unique<Membership>(config, groups, devices);
     } catch (const std::exception &error) {
         log(std::string("trying another port: ") + error.what());
         config.port = 0u;
-        hub = std::make_unique<Hub>(config, groups, devices, chosen);
+        hub = std::make_unique<Membership>(config, groups, devices);
     }
-    hub->pair(Hub::Paired{server->digest, server->label});
+    const std::vector<GroupDraft::Member> members = GroupDraft(*hub->group()).members;
+    if (std::none_of(members.begin(), members.end(), [&](const GroupDraft::Member &each) { return key_digest(each.key) == server->digest; })) {
+        hub->approve(approval);
+    }
+    if (old_.any) { // Saved in the approval now, or too old to matter.
+        old_.forget();
+    }
+    struct Shown { // To the routing screen, until the hub ends.
+        Shown(Streamer &streamer, Membership &member) : streamer_(streamer) { set(&member); }
+        ~Shown() { set(nullptr); }
+        void set(Membership *member) {
+            const std::lock_guard lock(streamer_.member_mutex_);
+            streamer_.member_ = member;
+        }
+        Streamer &streamer_;
+    } const shown(*this, *hub);
     std::unique_ptr<ServerAnnouncer> announcer;
     try {
         announcer = std::make_unique<ServerAnnouncer>(hub->port());
@@ -282,12 +336,9 @@ void Streamer::stream_while_paired() {
     uint64_t dropped = sound.tap_frames_dropped();
     for (int step = 1; !quit_; ++step) {
         std::this_thread::sleep_for(milliseconds(50));
-        if (const HubChoices now = choices(); now != chosen) {
-            hub->choose(now);
-            chosen = now;
-        }
+        hub->poll();
         if (step % 5 == 0) {
-            const bool connected = hub->connected();
+            const bool connected = !hub->connected().empty();
             const std::lock_guard lock(mutex_);
             status_.state = connected ? State::streaming : State::connecting;
             status_.microphone_in_use = connected && microphone.recording() != 0u;
@@ -299,7 +350,7 @@ void Streamer::stream_while_paired() {
             const std::optional<PairedServer> now = store.server();
             if (!now || now->digest != server->digest || !store.may_connect(server->digest)) {
                 log("the pairing was removed or replaced");
-                hub->pair(std::nullopt);
+                (void)hub->remove(server->digest);
                 return;
             }
         }

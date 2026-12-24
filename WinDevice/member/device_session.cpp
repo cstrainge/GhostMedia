@@ -143,7 +143,7 @@ void DeviceSession::follow_devices() {
     if (listed_ && list_due_ && !reading_ && channel_.in_step() && std::chrono::steady_clock::now() >= next_list_) {
         list_due_ = false;
         reading_ = true;
-        list_.clear();
+        list_ = {};
         read_devices(0u);
     }
 }
@@ -153,13 +153,15 @@ void DeviceSession::read_devices(uint64_t after) {
     gm_member_message message = member_message(GM_MEMBER_REQUEST, GM_MEMBER_DEVICE_LIST);
     message.after = after;
     channel_.request(message, [this](const gm_member_message &answer) {
-        if (answer.form == GM_MEMBER_ERROR || list_.size() > kMaxDevices) {
+        if (answer.form == GM_MEMBER_ERROR || list_.devices.size() > kMaxDevices) {
             reading_ = false;
             list_due_ = true;
             next_list_ = std::chrono::steady_clock::now() + kListAgain;
             return;
         }
-        list_.insert(list_.end(), answer.devices, answer.devices + answer.device_count);
+        list_.input_state = answer.input_state;
+        list_.clipboard_state = answer.clipboard_state;
+        list_.devices.insert(list_.devices.end(), answer.devices, answer.devices + answer.device_count);
         if (answer.more != 0u && answer.device_count != 0u) {
             read_devices(answer.devices[answer.device_count - 1u].id);
             return;
@@ -291,6 +293,14 @@ void DeviceSession::follow_camera() {
 }
 
 void DeviceSession::follow_shared() {
+    if (channel_.in_step()) {
+        const MemberDevices now = devices_of(devices_);
+        const bool changed = now.input_state != told_input_state_ || now.clipboard_state != told_clipboard_state_;
+        if (std::exchange(told_input_state_, now.input_state) != 0u && changed) {
+            channel_.tell(member_message(GM_MEMBER_EVENT, GM_MEMBER_EVENT_DEVICE_CHANGED));
+        }
+        told_clipboard_state_ = now.clipboard_state;
+    }
     share(GM_GROUP_CLIPBOARD, clipboard_, clipboard_shared_);
     share(GM_GROUP_INPUT, input_routes_->to_peer || input_routes_->from_peer, input_shared_);
 }
@@ -346,26 +356,37 @@ void DeviceSession::request(const gm_member_message &message) {
     }
 }
 
-void DeviceSession::list_devices(const gm_member_message &message) {
-    gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
-    result.input_state = GM_MEMBER_DEVICE_READY;
-    result.clipboard_state = GM_MEMBER_DEVICE_READY;
-    std::map<uint64_t, gm_member_device> all; // In the order of their IDs.
+MemberDevices devices_of(const LocalDevices &devices) {
+    MemberDevices made;
     const auto add = [&](uint64_t id, uint32_t kind, uint32_t part, const std::string &label) {
-        if (id > message.after) {
+        if (id != 0u) {
             gm_member_device device{};
             device.id = id;
             device.kind = kind;
             device.part = part;
             device.state = GM_MEMBER_DEVICE_READY;
             set_text(device.label, label);
-            all[id] = device;
+            made.devices.push_back(device);
         }
     };
-    add(devices_.speakers, GM_GROUP_SOUND, GM_MEMBER_PROVIDES, devices_.speakers_label);
-    add(devices_.microphone, GM_GROUP_MICROPHONE, GM_MEMBER_USES, devices_.microphone_label);
-    add(devices_.camera, GM_GROUP_CAMERA, GM_MEMBER_USES, devices_.camera_label);
-    for (const auto &[id, device] : all) {
+    made.input_state = devices.input == nullptr ? GM_MEMBER_DEVICE_MISSING : devices.input->allows_control() ? GM_MEMBER_DEVICE_READY : GM_MEMBER_DEVICE_STOPPED;
+    made.clipboard_state = devices.clipboard == nullptr ? GM_MEMBER_DEVICE_MISSING : devices.clipboard->enabled() ? GM_MEMBER_DEVICE_READY : GM_MEMBER_DEVICE_STOPPED;
+    add(devices.speakers, GM_GROUP_SOUND, GM_MEMBER_PROVIDES, devices.speakers_label);
+    add(devices.microphone, GM_GROUP_MICROPHONE, GM_MEMBER_USES, devices.microphone_label);
+    add(devices.camera, GM_GROUP_CAMERA, GM_MEMBER_USES, devices.camera_label);
+    std::sort(made.devices.begin(), made.devices.end(), [](const gm_member_device &a, const gm_member_device &b) { return a.id < b.id; });
+    return made;
+}
+
+void DeviceSession::list_devices(const gm_member_message &message) {
+    const MemberDevices all = devices_of(devices_);
+    gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+    result.input_state = all.input_state;
+    result.clipboard_state = all.clipboard_state;
+    for (const gm_member_device &device : all.devices) {
+        if (device.id <= message.after) {
+            continue;
+        }
         if (result.device_count == GM_MEMBER_MAX_DEVICES) {
             result.more = 1u;
             break;

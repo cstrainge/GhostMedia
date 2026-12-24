@@ -42,13 +42,21 @@ struct LocalDevices {
     mutable std::mutex input_turn;  // Held as long as the endpoint is connected.
 };
 
+// What a computer says that it has.
+struct MemberDevices {
+    uint32_t input_state = GM_MEMBER_DEVICE_READY;
+    uint32_t clipboard_state = GM_MEMBER_DEVICE_READY;
+    std::vector<gm_member_device> devices; // In the order of their IDs.
+};
+MemberDevices devices_of(const LocalDevices &devices);
+
 // Runs the sound, microphone, camera, clipboard and input routes between this computer and one
 // other.
 // Sound plays as long as the configuration has the route. The microphone and camera are only
 // asked for while an app uses them.
 class DeviceSession final : public MemberPeer {
 public:
-    using Listed = std::function<void(const std::vector<gm_member_device> &)>;
+    using Listed = std::function<void(const MemberDevices &)>;
 
     // listed gets the other end's devices, at the start and after every change of them.
     DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log, Listed listed = {});
@@ -99,7 +107,9 @@ private:
     const Listed listed_;
     std::chrono::steady_clock::time_point next_report_ = std::chrono::steady_clock::now() + std::chrono::minutes(1);
     std::vector<std::pair<AudioRoute, AudioStreamStats>> reported_;
-    std::vector<gm_member_device> list_; // As far as it has arrived.
+    uint32_t told_input_state_ = 0u;     // What the other end can know.
+    uint32_t told_clipboard_state_ = 0u;
+    MemberDevices list_; // As far as it has arrived.
     bool list_due_ = true;
     bool reading_ = false;
     std::chrono::steady_clock::time_point next_list_{};

@@ -30,7 +30,7 @@ void MouseSharing::begin(const InputPeer &peer, Send send) {
     config.desk_changed = [this](const std::vector<gm_monitor> &monitors, const std::optional<gm_desk_place> &place) {
         desk_.learned(monitors, place);
     };
-    config.may_share = [this, routes = peer.routes] { return share_ && routes->to_peer; };
+    config.may_share = [routes = peer.routes] { return routes->to_peer.load(); };
     config.may_be_controlled = [this, routes = peer.routes] { return routes->from_peer && may_be_controlled(); };
     config.guard = &guard_;
     (void)may_be_controlled(); // Starts the guard now, so that control never waits for it.

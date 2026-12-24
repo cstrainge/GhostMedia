@@ -364,6 +364,11 @@ void MemberNetwork::run(Connection &connection) {
         config.boot_id = config_.boot_id;
         require(gm_runtime_udp_local_port(udp, &config.udp_port), "reading the UDP port");
         config.admit = [this](const MemberKey &key) {
+            // A member that lost its files gets the group again from the hub.
+            const SignedGroup::Ptr group = groups_.current();
+            if (group && group->place_of(key) != GM_GROUP_NOBODY && group->place_of(own_key_) == gm_group_hub(&group->config())) {
+                return true;
+            }
             return config_.admit && config_.approved && contains(config_.approved(), digest_of(key)) && config_.admit(key);
         };
         config.log = [this, name](const std::string &line) { log(name + ": " + line); };

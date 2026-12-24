@@ -12,7 +12,19 @@
 
 namespace ghostmedia::win {
 
-// The group and this computer's device IDs, saved beside the identity. Damaged files throw and
+// A computer that the user has approved and that has not joined yet, with what it starts with
+// beside the sound.
+struct Approval {
+    KeyDigest digest{};
+    std::string label;
+    bool upgrade = false; // From 0.2, which had the microphone and the camera.
+    bool control_other = false; // This mouse and keyboard, on that computer.
+    bool controlled = false;    // Its mouse and keyboard, on this one.
+    bool clipboard = false;
+    bool operator==(const Approval &) const = default;
+};
+
+// The group, the approvals and this computer's device IDs, saved beside the identity. Damaged files throw and
 // are never replaced silently.
 class GroupStore {
 public:
@@ -23,7 +35,10 @@ public:
     std::vector<SignedGroup::Ptr> load() const;
     // Returns false if they could not be saved. Then the old ones are still there.
     bool save(const std::vector<SignedGroup::Ptr> &terms) const;
-    void forget() const;
+    void forget() const; // The group, not the approvals.
+
+    std::vector<Approval> approvals() const;
+    void save_approvals(const std::vector<Approval> &approvals) const;
 
     // The random ID of a device, by a name that stays the same. Made at the first call.
     uint64_t device_id(const std::string &name) const;
@@ -77,5 +92,8 @@ SignedGroup::Ptr new_group(const gm_runtime_identity *identity, const std::strin
 // which saves it first. Nothing happens if change makes no difference. Throws if it is not valid.
 // Only one thread at a time.
 gm_status edit_group(GroupHolder &holder, const gm_runtime_identity *identity, const std::function<void(GroupDraft &)> &change);
+
+// On the backup: becomes the hub in the next term, with the old hub as a member and no backup.
+gm_status take_over(GroupHolder &holder, const gm_runtime_identity *identity);
 
 }

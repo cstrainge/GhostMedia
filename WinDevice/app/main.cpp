@@ -4,6 +4,7 @@
 #include "pair_window.h"
 #include "pairing_store.h"
 #include "release_guard.h"
+#include "route_window.h"
 #include "streamer.h"
 
 #ifndef NOMINMAX
@@ -33,10 +34,12 @@ constexpr UINT kAutostart = 1u;
 constexpr UINT kOpenLog = 2u;
 constexpr UINT kQuit = 3u;  // Install-App.ps1 sends this too.
 constexpr UINT kPair = 4u;
-constexpr UINT kShareMouse = 5u;
+constexpr UINT kConnections = 5u;
 constexpr UINT kArrange = 6u;
-constexpr UINT kShareClipboard = 7u;
-constexpr UINT kAllowControl = 8u;
+constexpr UINT kStopClipboard = 7u;
+constexpr UINT kStopControl = 8u;
+constexpr wchar_t kControlStopped[] = L"StopControl";
+constexpr wchar_t kClipboardStopped[] = L"StopClipboard";
 constexpr uint16_t kDefaultPort = 51837u;
 
 std::unique_ptr<LogFile> log_file;
@@ -87,37 +90,48 @@ void set_start_at_sign_in(bool enabled) {
                            : enabled ? "starts at sign-in from now on" : "no longer starts at sign-in");
 }
 
-bool shares_mouse() { return read_text(kSettingsKey, L"ShareMouse") == L"1"; }
+// Something that the user of this PC has stopped, until they start it again.
+bool stopped(const wchar_t *name) { return read_text(kSettingsKey, name) == L"1"; }
 
-void set_share_mouse(bool shared) {
-    if (!write_text(kSettingsKey, L"ShareMouse", shared ? L"1" : L"0")) {
-        log_file->write("could not save the mouse setting");
-        return;
+bool set_stopped(const wchar_t *name, bool stop) {
+    if (!write_text(kSettingsKey, name, stop ? L"1" : L"0")) {
+        log_file->write("could not save what is stopped on this PC");
+        return false;
     }
-    streamer->share_mouse(shared);
-    log_file->write(shared ? "the mouse and keyboard are shared from now on" : "the mouse and keyboard are no longer shared");
+    return true;
 }
 
-bool allows_control() { return read_text(kSettingsKey, L"AllowControl") == L"1"; }
-
-void set_allow_control(bool allowed) {
-    if (!write_text(kSettingsKey, L"AllowControl", allowed ? L"1" : L"0")) {
-        log_file->write("could not save whether this PC may be controlled");
-        return;
-    }
-    streamer->allow_control(allowed);
-    log_file->write(allowed ? "the other computer may control this PC from now on" : "the other computer may no longer control this PC");
+Streamer::OldChoices old_choices() {
+    constexpr const wchar_t *kNames[] = {L"ShareMouse", L"AllowControl", L"ShareClipboard"};
+    Streamer::OldChoices old;
+    old.any = std::any_of(std::begin(kNames), std::end(kNames), [](const wchar_t *name) { return !read_text(kSettingsKey, name).empty(); });
+    old.share_mouse = read_text(kSettingsKey, kNames[0]) == L"1";
+    old.allow_control = read_text(kSettingsKey, kNames[1]) == L"1";
+    old.share_clipboard = read_text(kSettingsKey, kNames[2]) == L"1";
+    old.forget = [] {
+        for (const wchar_t *const name : {L"ShareMouse", L"AllowControl", L"ShareClipboard"}) {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettingsKey, name);
+        }
+    };
+    return old;
 }
 
-bool shares_clipboard() { return read_text(kSettingsKey, L"ShareClipboard") == L"1"; }
-
-void set_share_clipboard(bool shared) {
-    if (!write_text(kSettingsKey, L"ShareClipboard", shared ? L"1" : L"0")) {
-        log_file->write("could not save the clipboard setting");
-        return;
+void open_pairing(HWND window) {
+    try {
+        (void)open_pair_window(GetModuleHandleW(nullptr), PairingStore::for_current_user());
+    } catch (const std::exception &error) { // Such as an identity that cannot be read.
+        MessageBoxW(window, widen(error.what()).c_str(), kName, MB_ICONERROR);
     }
-    streamer->share_clipboard(shared);
-    log_file->write(shared ? "the clipboard is shared from now on" : "the clipboard is no longer shared");
+}
+
+void open_connections(HWND window) {
+    RouteWindowActions actions;
+    actions.view = [] { return streamer->group(); };
+    actions.apply = [](const SignedGroup::Ptr &seen, const gm_route_edit &edit) { return streamer->apply(seen, edit); };
+    actions.erase = [](const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes) { return streamer->erase(seen, routes); };
+    actions.pair = [window] { open_pairing(window); };
+    actions.arrange = [] { open_desk_window(GetModuleHandleW(nullptr), *desk); };
+    (void)open_route_window(GetModuleHandleW(nullptr), std::move(actions));
 }
 
 std::wstring status_text() {
@@ -161,9 +175,11 @@ void show_menu(HWND window) {
     if (!trial()) {
         AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
     }
-    AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse and keyboard");
-    AppendMenuW(menu, MF_STRING | (allows_control() ? MF_CHECKED : 0u), kAllowControl, L"Let the server control this PC");
-    AppendMenuW(menu, MF_STRING | (shares_clipboard() ? MF_CHECKED : 0u), kShareClipboard, L"Share my clipboard");
+    AppendMenuW(menu, MF_STRING | (stopped(kControlStopped) ? MF_CHECKED : 0u), kStopControl, L"Nobody controls this PC");
+    AppendMenuW(menu, MF_STRING | (stopped(kClipboardStopped) ? MF_CHECKED : 0u), kStopClipboard, L"Keep this PC's clipboard private");
+    AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
+    AppendMenuW(menu, MF_STRING, kConnections, L"Connections...");
+    SetMenuDefaultItem(menu, kConnections, FALSE);
     AppendMenuW(menu, MF_STRING, kArrange, L"Arrange monitors...");
     AppendMenuW(menu, MF_STRING, kPair, L"Pair with a computer...");
     AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
@@ -183,7 +199,9 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
     }
     switch (message) {
     case kTrayMessage:
-        if (LOWORD(lparam) == WM_RBUTTONUP || LOWORD(lparam) == WM_LBUTTONUP) {
+        if (LOWORD(lparam) == WM_LBUTTONUP) {
+            open_connections(window);
+        } else if (LOWORD(lparam) == WM_RBUTTONUP) {
             show_menu(window);
         }
         return 0;
@@ -193,22 +211,24 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
     case WM_COMMAND:
         if (LOWORD(wide) == kAutostart) {
             set_start_at_sign_in(!starts_at_sign_in());
-        } else if (LOWORD(wide) == kShareMouse) {
-            set_share_mouse(!shares_mouse());
-        } else if (LOWORD(wide) == kAllowControl) {
-            set_allow_control(!allows_control());
-        } else if (LOWORD(wide) == kShareClipboard) {
-            set_share_clipboard(!shares_clipboard());
+        } else if (LOWORD(wide) == kConnections) {
+            open_connections(window);
+        } else if (LOWORD(wide) == kStopControl) {
+            if (const bool stop = !stopped(kControlStopped); set_stopped(kControlStopped, stop)) {
+                streamer->stop_control(stop);
+                log_file->write(stop ? "nobody may control this PC from now on" : "this PC may be controlled again");
+            }
+        } else if (LOWORD(wide) == kStopClipboard) {
+            if (const bool stop = !stopped(kClipboardStopped); set_stopped(kClipboardStopped, stop)) {
+                streamer->stop_clipboard(stop);
+                log_file->write(stop ? "the clipboard stays on this PC from now on" : "the clipboard may be shared again");
+            }
         } else if (LOWORD(wide) == kArrange) {
-            open_desk_window(GetModuleHandleW(nullptr), *desk, {shares_mouse, set_share_mouse});
+            open_desk_window(GetModuleHandleW(nullptr), *desk);
         } else if (LOWORD(wide) == kOpenLog) {
             ShellExecuteW(window, L"open", log_file->path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         } else if (LOWORD(wide) == kPair) {
-            try {
-                (void)open_pair_window(GetModuleHandleW(nullptr), PairingStore::for_current_user());
-            } catch (const std::exception &error) { // Such as an identity that cannot be read.
-                MessageBoxW(window, widen(error.what()).c_str(), kName, MB_ICONERROR);
-            }
+            open_pairing(window);
         } else if (LOWORD(wide) == kQuit) {
             DestroyWindow(window);
         }
@@ -274,7 +294,7 @@ int run(HINSTANCE instance) {
         });
     streamer = std::make_unique<Streamer>(known ? std::filesystem::path(host).string() : std::string(),
                                           known ? static_cast<uint16_t>(std::stoul(port)) : kDefaultPort, save_address,
-                                          shares_mouse(), allows_control(), shares_clipboard(), *desk, *log_file);
+                                          old_choices(), Streamer::Stops{stopped(kControlStopped), stopped(kClipboardStopped)}, *desk, *log_file);
 
     WNDCLASSW type{};
     type.lpfnWndProc = on_message;
@@ -300,12 +320,13 @@ int run(HINSTANCE instance) {
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0u, 0u) > 0) {
-        if (pair_window_takes(message)) {
+        if (pair_window_takes(message) || route_window_takes(message)) {
             continue;
         }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    close_route_window();
     close_desk_window();
     close_pair_window();
     const bool clean = !streamer || streamer->stop(std::chrono::seconds(3));
