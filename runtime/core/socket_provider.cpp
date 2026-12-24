@@ -10,6 +10,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <system_error>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -47,6 +48,12 @@ thread_local std::string last_error;
 
 void set_error(const std::string &operation, int code) {
     last_error = operation + " failed (" + std::to_string(code) + ')';
+#ifndef _WIN32
+    if (operation.find("getaddrinfo") != std::string::npos) {
+        return; // Its codes are not the system's.
+    }
+#endif
+    last_error += ": " + std::system_category().message(code);
 }
 
 int socket_error() {

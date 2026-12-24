@@ -188,6 +188,7 @@ gm_status drain_encrypted_output(
             buffer.data(),
             static_cast<int>(buffer.size()));
         if (read <= 0) {
+            ghostmedia::runtime::detail::set_last_error("taking encrypted output failed");
             return GM_INTERNAL;
         }
         const gm_status deadline_status = apply_deadline(socket, deadline);
@@ -229,10 +230,11 @@ gm_status receive_encrypted_input(
         }
     }
     BIO *read_bio = SSL_get_rbio(connection);
-    return BIO_write(read_bio, buffer.data(), static_cast<int>(received)) ==
-                   static_cast<int>(received)
-        ? GM_OK
-        : GM_INTERNAL;
+    if (BIO_write(read_bio, buffer.data(), static_cast<int>(received)) != static_cast<int>(received)) {
+        ghostmedia::runtime::detail::set_last_error("storing encrypted input failed");
+        return GM_INTERNAL;
+    }
+    return GM_OK;
 }
 }
 

@@ -551,10 +551,20 @@ void test_silence() {
         config.silence = 500ms;
         config.ping_interval = 200ms;
     };
-    Pair pair(a, b, group, group, impatient);
-    check(pair.ready(), "ready");
-    pair.acceptor->with([](MemberChannel &) { std::this_thread::sleep_for(1200ms); });
-    check(eventually([&] { return pair.opener->over.load(); }) && pair.opener->error.find("quiet") != std::string::npos, "a silent end is noticed");
+    {
+        Pair pair(a, b, group, group, impatient);
+        check(pair.ready(), "ready");
+        pair.acceptor->with([](MemberChannel &) { std::this_thread::sleep_for(1200ms); });
+        check(eventually([&] { return pair.opener->over.load(); }) && pair.opener->error == "heard nothing from the other computer for 500 ms", "a silent end is noticed");
+    }
+    // The reason is what the system reported, not a status code of ours.
+    Pair pair(a, b, group, group);
+    check(pair.ready(), "ready again");
+    pair.acceptor.reset();
+    check(eventually([&] { return pair.opener->over.load(); }), "a lost connection is noticed");
+    const std::string &error = pair.opener->error;
+    check(error.find("GM_") == std::string::npos && (error.find("peer closed the TCP connection") != std::string::npos || error.find(" failed (") != std::string::npos),
+          "it says what happened");
 }
 
 void test_removed() {
