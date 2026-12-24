@@ -57,22 +57,16 @@ bool validate_media_header_fields(const gm_media_header &header) {
         return false;
     }
 
-    switch (header.kind) {
-    case GM_MEDIA_KIND_AUDIO:
-        return (header.direction == GM_MEDIA_DIRECTION_WIN_TO_APPLE && header.payload_length > 0u) ||
-               (header.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN &&
-                header.payload_length == GM_MICROPHONE_PAYLOAD_BYTES);
-    case GM_MEDIA_KIND_PATH_CHALLENGE:
-        return header.direction == GM_MEDIA_DIRECTION_WIN_TO_APPLE && header.media_timestamp == 0u &&
-               header.payload_length == 12u;
-    case GM_MEDIA_KIND_PATH_RESPONSE:
-        return header.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN && header.media_timestamp == 0u &&
-               header.payload_length == 12u;
-    case GM_MEDIA_KIND_FEEDBACK:
-        return header.direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN && header.media_timestamp == 0u &&
-               header.payload_length == GM_FEEDBACK_PAYLOAD_BYTES;
-    default:
+    if (header.direction != GM_MEDIA_DIRECTION_WIN_TO_APPLE && header.direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN) {
         return false;
+    }
+    // Which direction is right depends on the stream, so the receiver checks that.
+    switch (header.kind) {
+    case GM_MEDIA_KIND_AUDIO: return header.payload_length > 0u;
+    case GM_MEDIA_KIND_PATH_CHALLENGE:
+    case GM_MEDIA_KIND_PATH_RESPONSE: return header.media_timestamp == 0u && header.payload_length == 12u;
+    case GM_MEDIA_KIND_FEEDBACK: return header.media_timestamp == 0u && header.payload_length == GM_FEEDBACK_PAYLOAD_BYTES;
+    default: return false;
     }
 }
 
@@ -310,18 +304,46 @@ gm_status gm_epoch_window_accept(const gm_epoch_window *window, uint32_t key_epo
 }
 
 gm_status gm_media_header_check_stream(const gm_media_header *header, uint32_t stream_id, uint32_t audio_direction) {
-    if (header == nullptr || stream_id == 0u ||
+    const bool microphone = audio_direction == GM_MEDIA_DIRECTION_APPLE_TO_WIN;
+    if (header == nullptr || stream_id == 0u || (!microphone && audio_direction != GM_MEDIA_DIRECTION_WIN_TO_APPLE)) {
+        return GM_BAD_ARGUMENT;
+    }
+    // In ghostmedia/1 Windows sends every challenge, also for the microphone.
+    if (!validate_media_header_fields(*header) || header->stream_id != stream_id) {
+        return GM_BAD_MESSAGE;
+    }
+    const bool to_apple = header->direction == GM_MEDIA_DIRECTION_WIN_TO_APPLE;
+    bool good = false;
+    switch (header->kind) {
+    case GM_MEDIA_KIND_AUDIO:
+        good = to_apple != microphone && (!microphone || header->payload_length == GM_MICROPHONE_PAYLOAD_BYTES);
+        break;
+    case GM_MEDIA_KIND_PATH_CHALLENGE: good = to_apple; break;
+    case GM_MEDIA_KIND_PATH_RESPONSE: good = !to_apple; break;
+    case GM_MEDIA_KIND_FEEDBACK: good = !to_apple && !microphone; break;
+    default: break;
+    }
+    return good ? GM_OK : GM_BAD_MESSAGE;
+}
+
+gm_status gm_member_media_check(const gm_media_header *header, uint32_t stream_id, uint32_t stream_kind, uint32_t audio_direction) {
+    if (header == nullptr || stream_id == 0u || (stream_kind != GM_GROUP_SOUND && stream_kind != GM_GROUP_MICROPHONE) ||
         (audio_direction != GM_MEDIA_DIRECTION_WIN_TO_APPLE && audio_direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN)) {
         return GM_BAD_ARGUMENT;
     }
     if (!validate_media_header_fields(*header) || header->stream_id != stream_id) {
         return GM_BAD_MESSAGE;
     }
-    if (header->kind == GM_MEDIA_KIND_AUDIO && header->direction != audio_direction) {
-        return GM_BAD_MESSAGE;
+    const bool with_audio = header->direction == audio_direction;
+    bool good = false;
+    switch (header->kind) {
+    case GM_MEDIA_KIND_AUDIO:
+        good = with_audio && (stream_kind != GM_GROUP_MICROPHONE || header->payload_length == GM_MICROPHONE_PAYLOAD_BYTES);
+        break;
+    case GM_MEDIA_KIND_PATH_CHALLENGE: good = with_audio; break;
+    case GM_MEDIA_KIND_PATH_RESPONSE: good = !with_audio; break;
+    case GM_MEDIA_KIND_FEEDBACK: good = !with_audio && stream_kind == GM_GROUP_SOUND; break;
+    default: break;
     }
-    if (header->kind == GM_MEDIA_KIND_FEEDBACK && audio_direction != GM_MEDIA_DIRECTION_WIN_TO_APPLE) {
-        return GM_BAD_MESSAGE; // Only the speaker stream reports feedback.
-    }
-    return GM_OK;
+    return good ? GM_OK : GM_BAD_MESSAGE;
 }

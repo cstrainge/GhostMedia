@@ -1163,6 +1163,9 @@ GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_di
 /* Decoding a header cannot tell which way its stream runs, so every receiver also checks
  * it here. audio_direction is the direction in which this stream carries audio. */
 GM_API gm_status gm_media_header_check_stream(const gm_media_header *header, uint32_t stream_id, uint32_t audio_direction);
+/* The same between members, where sound and microphones run either way: the sender of the audio
+ * also sends the challenges. stream_kind is GM_GROUP_SOUND or GM_GROUP_MICROPHONE. */
+GM_API gm_status gm_member_media_check(const gm_media_header *header, uint32_t stream_id, uint32_t stream_kind, uint32_t audio_direction);
 GM_API gm_status gm_media_build_aad(const gm_media_header *header, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_validate_aead_inputs(gm_bytes key, gm_bytes nonce, gm_bytes aad, gm_bytes payload, gm_bytes tag);
 /* The microphone's only profile. gm_audio_profile_validate covers the speaker profiles. */
