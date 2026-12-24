@@ -308,7 +308,7 @@ gm_status gm_runtime_tcp_listen_ipv4(uint16_t port, uint32_t timeout_ms,
     address.sin_port = htons(port);
     address.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(socket_value, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0 ||
-        listen(socket_value, 1) != 0 ||
+        listen(socket_value, 16) != 0 ||
         !set_nonblocking(socket_value, true)) {
         set_error("listen", socket_error());
         close_socket(socket_value);
@@ -623,6 +623,18 @@ gm_status gm_runtime_tcp_set_low_latency(gm_runtime_tcp_socket *connection,
         set_error("setsockopt", socket_error());
         return GM_INTERNAL;
     }
+    return GM_OK;
+}
+
+gm_status gm_runtime_tcp_set_timeout(gm_runtime_tcp_socket *connection, uint32_t timeout_ms) {
+    if (connection == nullptr || connection->value == kInvalidSocket || timeout_ms == 0u) {
+        return GM_BAD_ARGUMENT;
+    }
+    if (!set_timeouts(connection->value, timeout_ms)) {
+        set_error("setsockopt", socket_error());
+        return GM_INTERNAL;
+    }
+    connection->default_timeout_ms = timeout_ms;
     return GM_OK;
 }
 

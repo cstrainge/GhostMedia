@@ -1,8 +1,12 @@
-add_library(GhostMediaWinPairing STATIC pairing_store.cpp)
+add_library(GhostMediaWinPairing STATIC
+    group_store.cpp
+    pairing_store.cpp
+    protected_file.cpp)
 
 target_include_directories(GhostMediaWinPairing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(GhostMediaWinPairing
     PUBLIC
+        GhostMediaWinMember
         GhostMediaWinStreaming
     PRIVATE
         crypt32

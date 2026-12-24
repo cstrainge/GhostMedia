@@ -69,6 +69,32 @@ GroupHolder::GroupHolder(SignedGroup::Ptr group) : current_(std::move(group)) {
     }
 }
 
+GroupHolder::GroupHolder(const std::vector<SignedGroup::Ptr> &terms, Save save) : save_(std::move(save)) {
+    for (const SignedGroup::Ptr &each : terms) {
+        terms_[each->config().term] = each;
+    }
+    if (!terms_.empty()) {
+        current_ = terms_.rbegin()->second;
+    }
+}
+
+gm_status GroupHolder::take(const SignedGroup::Ptr &next) {
+    std::map<uint32_t, SignedGroup::Ptr> terms = terms_;
+    terms[next->config().term] = next;
+    if (save_) {
+        std::vector<SignedGroup::Ptr> list;
+        for (const auto &[term, group] : terms) {
+            list.push_back(group);
+        }
+        if (!save_(list)) {
+            return GM_INTERNAL;
+        }
+    }
+    terms_ = std::move(terms);
+    current_ = next;
+    return GM_OK;
+}
+
 SignedGroup::Ptr GroupHolder::current() const {
     const std::lock_guard lock(mutex_);
     return current_;
@@ -89,11 +115,7 @@ gm_status GroupHolder::offer(const SignedGroup::Ptr &next) {
         return GM_OK;
     }
     const gm_status status = gm_group_check_next(&current_->config(), &next->config());
-    if (status == GM_OK) {
-        current_ = next;
-        terms_[next->config().term] = next;
-    }
-    return status;
+    return status == GM_OK ? take(next) : status;
 }
 
 gm_status GroupHolder::join(const SignedGroup::Ptr &first, const MemberKey &hub) {
@@ -104,9 +126,7 @@ gm_status GroupHolder::join(const SignedGroup::Ptr &first, const MemberKey &hub)
     if (first->place_of(hub) != gm_group_hub(&first->config())) {
         return GM_UNAUTHORIZED;
     }
-    current_ = first;
-    terms_[first->config().term] = first;
-    return GM_OK;
+    return take(first);
 }
 
 }

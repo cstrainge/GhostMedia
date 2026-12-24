@@ -1,6 +1,8 @@
 add_library(GhostMediaWinMember STATIC
+    audio_devices.cpp
     audio_streams.cpp
     member_channel.cpp
+    member_network.cpp
     signed_group.cpp)
 
 target_include_directories(GhostMediaWinMember PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -26,7 +28,8 @@ if(GM_BUILD_TESTS)
         set_tests_properties(win_member_${scenario} PROPERTIES TIMEOUT 30)
     endforeach()
     # Separate CTest entries so the timed scenarios run in parallel.
-    foreach(scenario group connect update takeover join refused conflict silence removed audio audio_changes audio_path)
+    foreach(scenario group connect update takeover join refused conflict silence removed audio audio_changes audio_path
+             network_meet network_restart network_change network_join devices)
         add_test(NAME win_member_${scenario} COMMAND GhostMediaWinMemberTests ${scenario})
         set_tests_properties(win_member_${scenario} PROPERTIES TIMEOUT 30)
     endforeach()

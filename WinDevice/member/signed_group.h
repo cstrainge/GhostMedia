@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -50,18 +51,28 @@ private:
 // members that missed a takeover. Any thread may use it.
 class GroupHolder {
 public:
+    // Gets the last configuration of every term, oldest first, and returns once they are stored
+    // durably. Nothing changes here, and nobody else hears of the new one, before that.
+    using Save = std::function<bool(const std::vector<SignedGroup::Ptr> &)>;
+
     explicit GroupHolder(SignedGroup::Ptr group = nullptr);
+    // What was saved, oldest first. The last one is the present one.
+    GroupHolder(const std::vector<SignedGroup::Ptr> &terms, Save save);
 
     SignedGroup::Ptr current() const;
     // Revision 0 stands for the last one of the term. Nothing if it is not here any more.
     SignedGroup::Ptr find(uint32_t term, uint32_t revision) const;
 
     // GM_OK also if it is the present one. GM_UNAUTHORIZED if its hub had no right to it.
+    // GM_INTERNAL if it could not be saved.
     gm_status offer(const SignedGroup::Ptr &next);
     // For a computer without a group: hub is the one that its user chose.
     gm_status join(const SignedGroup::Ptr &first, const MemberKey &hub);
 
 private:
+    gm_status take(const SignedGroup::Ptr &next);
+
+    const Save save_;
     mutable std::mutex mutex_;
     SignedGroup::Ptr current_;
     std::map<uint32_t, SignedGroup::Ptr> terms_;

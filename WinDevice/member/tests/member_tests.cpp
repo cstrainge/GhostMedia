@@ -1,7 +1,9 @@
 // Two members talk over loopback TLS, each on its own thread.
 
+#include "audio_devices.h"
 #include "audio_streams.h"
 #include "member_channel.h"
+#include "member_network.h"
 
 #include <algorithm>
 #include <atomic>
@@ -684,12 +686,266 @@ void test_audio_path() {
     check(!pair.opener->over && !pair.acceptor->over, "the session goes on");
 }
 
+// A whole computer: it finds others by address, and keeps one session with each.
+class Node {
+public:
+    using Addresses = std::vector<ServerAddress>;
+    struct Shared { // What the network search would find.
+        std::mutex mutex;
+        std::map<std::string, ServerAddress> addresses;
+    };
+
+    Node(const Computer &self, Shared &shared, SignedGroup::Ptr group, uint8_t boot, std::function<void(MemberNetworkConfig &, GroupHolder &)> adjust = {})
+        : groups(std::move(group)), self_(self), shared_(shared) {
+        MemberNetworkConfig config;
+        config.identity = self.identity.get();
+        config.boot_id.fill(boot);
+        config.start = [this](const MemberLink &link) { return std::make_unique<Peer>(*this, link.peer); };
+        config.find = [this](const std::atomic<bool> &) {
+            const std::lock_guard lock(shared_.mutex);
+            Addresses all;
+            for (const auto &[name, address] : shared_.addresses) {
+                all.push_back(address);
+            }
+            return all;
+        };
+        config.log = [this](const std::string &line) { std::cout << self_.name + ": " + line + "\n"; };
+        if (adjust) {
+            adjust(config, groups);
+        }
+        network = std::make_unique<MemberNetwork>(config, groups);
+        const std::lock_guard lock(shared_.mutex);
+        shared_.addresses[self.name] = {"127.0.0.1", network->port()};
+    }
+    ~Node() { network.reset(); }
+
+    int live(const Computer &other) const {
+        const std::lock_guard lock(mutex_);
+        const auto found = live_.find(other.key);
+        return found == live_.end() ? 0 : found->second;
+    }
+    int starts() const { return starts_; }
+    int most() const { return most_; } // With one member at the same time.
+
+    GroupHolder groups;
+    std::unique_ptr<MemberNetwork> network;
+
+private:
+    struct Peer final : MemberPeer {
+        Peer(Node &owner, const MemberKey &key) : node(owner), other(key) {
+            const std::lock_guard lock(node.mutex_);
+            node.most_ = std::max<int>(node.most_, ++node.live_[other]);
+            ++node.starts_;
+        }
+        ~Peer() override {
+            const std::lock_guard lock(node.mutex_);
+            --node.live_[other];
+        }
+        void request(const gm_member_message &) override {}
+        Node &node;
+        const MemberKey other;
+    };
+
+    const Computer &self_;
+    Shared &shared_;
+    mutable std::mutex mutex_;
+    std::map<MemberKey, int> live_;
+    std::atomic<int> starts_{0}, most_{0};
+};
+
+bool meet(const Node &one, const Computer &one_is, const Node &other, const Computer &other_is) { return one.live(other_is) == 1 && other.live(one_is) == 1; }
+
+void test_network_meet() {
+    const Computer a("a"), b("b"), c("c"), stranger("stranger");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b, &c});
+    Node::Shared shared;
+    // It knows them, but they do not know it.
+    Node outside(stranger, shared, make_group(1u, 1u, {&stranger, &a, &b, &c}, false, {}, 9u), 9u);
+    const auto began = Clock::now();
+    Node on_a(a, shared, group, 1u), on_b(b, shared, group, 2u), on_c(c, shared, group, 3u);
+    const auto all = [&] { return meet(on_a, a, on_b, b) && meet(on_a, a, on_c, c) && meet(on_b, b, on_c, c); };
+    check(eventually(all), "everybody meets everybody");
+    std::cout << "all met after " << (Clock::now() - began) / 1ms << " ms\n";
+    std::this_thread::sleep_for(700ms); // Let connections that crossed sort themselves out.
+    check(eventually(all), "and stays");
+    const int starts = on_a.starts() + on_b.starts() + on_c.starts();
+    std::this_thread::sleep_for(1500ms);
+    check(all() && starts == on_a.starts() + on_b.starts() + on_c.starts(), "nothing changes any more");
+    check(on_a.most() == 1 && on_b.most() == 1 && on_c.most() == 1, "never two sessions with one member");
+    check(outside.starts() == 0 && on_a.live(stranger) == 0, "a stranger gets no session");
+    check(on_a.network->connected().size() == 2u, "two others are connected");
+}
+
+void test_network_restart() {
+    const Computer a("a"), b("b");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b});
+    Node::Shared shared;
+    Node on_a(a, shared, group, 1u);
+    for (uint8_t boot = 2u; boot < 5u; ++boot) {
+        const auto began = Clock::now();
+        Node on_b(b, shared, group, boot);
+        check(eventually([&] { return meet(on_a, a, on_b, b); }), "they meet again");
+        std::cout << "start " << boot - 1 << ": met after " << (Clock::now() - began) / 1ms << " ms\n";
+        std::this_thread::sleep_for(400ms);
+        check(eventually([&] { return meet(on_a, a, on_b, b); }), "and stay");
+    }
+    check(eventually([&] { return on_a.live(b) == 0; }, 2s), "a program that ends says goodbye");
+    check(on_a.most() == 1, "never two at once");
+}
+
+void test_network_change() {
+    const Computer a("a"), b("b"), c("c");
+    Node::Shared shared;
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b, &c});
+    Node on_a(a, shared, group, 1u), on_b(b, shared, group, 2u), on_c(c, shared, group, 3u);
+    const auto all = [&] { return meet(on_a, a, on_b, b) && meet(on_a, a, on_c, c) && meet(on_b, b, on_c, c); };
+    check(eventually(all), "all meet");
+    check(on_a.groups.offer(make_group(1u, 2u, {&a, &b})) == GM_OK, "the hub removes one");
+    check(eventually([&] { return on_a.live(c) == 0 && on_b.live(c) == 0 && on_c.live(a) == 0 && on_c.live(b) == 0; }), "its sessions end everywhere");
+    std::this_thread::sleep_for(1000ms);
+    check(on_a.live(c) == 0 && on_b.live(c) == 0 && meet(on_a, a, on_b, b), "and do not come back, while the others go on");
+    check(on_a.groups.offer(make_group(1u, 3u, {&a, &b, &c})) == GM_OK, "the hub adds it again");
+    check(eventually(all, 12s), "and all meet again");
+}
+
+void test_network_join() {
+    const Computer hub("hub"), fresh("new");
+    Node::Shared shared;
+    std::atomic<bool> approved{false};
+    Node on_hub(hub, shared, make_group(1u, 1u, {&hub}), 1u, [&](MemberNetworkConfig &config, GroupHolder &groups) {
+        config.approved = [&] { return approved ? std::vector<MemberKey>{fresh.key} : std::vector<MemberKey>{}; };
+        config.admit = [&](const MemberKey &) { return groups.offer(make_group(1u, 2u, {&hub, &fresh})) == GM_OK; };
+    });
+    Node on_new(fresh, shared, nullptr, 2u, [&](MemberNetworkConfig &config, GroupHolder &) { config.approved = [&] { return std::vector<MemberKey>{hub.key}; }; });
+    std::this_thread::sleep_for(700ms);
+    check(on_hub.starts() == 0 && on_new.starts() == 0 && on_new.groups.current() == nullptr, "nothing happens without the hub's approval");
+    approved = true;
+    on_new.network->look_now();
+    check(eventually([&] { return meet(on_hub, hub, on_new, fresh); }, 12s), "then it joins");
+    check(eventually([&] { return on_new.groups.current() != nullptr && on_new.groups.current()->version().revision == 2u; }), "and has the group");
+}
+
+// Counts from 1, so that every packet of the sound tells who made it.
+class ToneSpeakers final : public AudioSource {
+public:
+    void render(uint64_t first_frame, PcmPacket &packet) override {
+        for (size_t frame = 0u; frame < kFramesPerPacket; ++frame) {
+            packet[frame * 2u] = packet[frame * 2u + 1u] = tone_at(first_frame + frame);
+        }
+    }
+};
+
+class Recorder final : public MicrophoneSink {
+public:
+    uint64_t recording() const override { return now; }
+    void begin(uint64_t first) override { ear.begin(first); }
+    void end() override { ear.end(); }
+    void packet(uint64_t timestamp, std::span<const uint8_t> payload) override { ear.packet(timestamp, payload); }
+    std::atomic<uint64_t> now{0u};
+    Listener ear;
+};
+
+void test_devices() {
+    const Computer pc("pc"), mac("mac"), other("other");
+    const auto routes = [](bool sound, bool microphone) {
+        std::vector<gm_group_route> list;
+        if (sound) {
+            list.push_back({GM_GROUP_SOUND, 0u, 1u, 11u, 22u});
+            list.push_back({GM_GROUP_SOUND, 0u, 2u, 11u, 32u}); // The same speakers for two computers.
+        }
+        if (microphone) {
+            list.push_back({GM_GROUP_MICROPHONE, 1u, 0u, 24u, 13u});
+        }
+        return list;
+    };
+    const std::vector<const Computer *> all{&pc, &mac, &other};
+    const auto on = [&](uint32_t revision, bool sound, bool microphone) { return make_group(1u, revision, all, false, routes(sound, microphone)); };
+    Node::Shared shared;
+    Recorder recorder;
+    std::atomic<int> opened{0};
+    AudioDevices devices;
+    devices.speakers = 11u;
+    devices.open_speakers = [&] {
+        ++opened;
+        return std::make_unique<ToneSpeakers>();
+    };
+    devices.microphone = 13u;
+    devices.microphone_sink = &recorder;
+
+    // The other computers: speakers and a microphone, straight on the streams.
+    struct Far final : MemberPeer {
+        Far(const MemberLink &link, Listener &speaker, Tone &tone) : streams(link.channel, config(link, speaker, tone)) {}
+        static AudioStreamsConfig config(const MemberLink &link, Listener &speaker, Tone &tone) {
+            AudioStreamsConfig made;
+            made.tls = link.tls;
+            made.udp = link.udp;
+            made.host = link.host;
+            made.own_digest = link.own_digest;
+            made.peer_digest = link.peer_digest;
+            made.sink = [&](const AudioRoute &) { return &speaker; };
+            made.source = [&](const AudioRoute &) { return &tone; };
+            return made;
+        }
+        void poll() override { streams.poll(); }
+        void request(const gm_member_message &message) override { (void)streams.request(message); }
+        void event(const gm_member_message &message) override { (void)streams.event(message); }
+        void ended(const std::vector<gm_session_stream> &gone) override { streams.ended(gone); }
+        void group_changed() override { streams.group_changed(); }
+        AudioStreams streams;
+    };
+    struct Nothing final : MemberPeer {
+        void request(const gm_member_message &) override {}
+    };
+    Tone tone;
+    Listener mac_plays, other_plays;
+    const auto log = [](const std::string &line) { std::cout << "pc: " + line + "\n"; };
+    Node on_pc(pc, shared, on(1u, false, false), 1u, [&](MemberNetworkConfig &config, GroupHolder &) {
+        config.start = [&](const MemberLink &link) { return std::make_unique<AudioSession>(link, devices, log); };
+    });
+    const auto far = [&](Listener &speaker) {
+        return [&](MemberNetworkConfig &config, GroupHolder &groups) {
+            const MemberKey hub = pc.key;
+            config.start = [&, hub](const MemberLink &link) -> std::unique_ptr<MemberPeer> {
+                return link.peer == hub ? std::unique_ptr<MemberPeer>(std::make_unique<Far>(link, speaker, tone)) : std::make_unique<Nothing>();
+            };
+            (void)groups;
+        };
+    };
+    Node on_mac(mac, shared, on(1u, false, false), 2u, far(mac_plays)), on_other(other, shared, on(1u, false, false), 3u, far(other_plays));
+    check(eventually([&] { return on_pc.network->connected().size() == 2u; }), "both are connected");
+    recorder.now = 5u;
+    std::this_thread::sleep_for(500ms);
+    check(mac_plays.packets == 0 && recorder.ear.packets == 0 && opened == 0, "without routes nothing is shared");
+
+    check(on_pc.groups.offer(on(2u, true, true)) == GM_OK, "the hub adds the routes");
+    check(eventually([&] { return mac_plays.packets > 50 && other_plays.packets > 50; }) && opened == 2, "the sound reaches both, each at its own pace");
+    check(eventually([&] { return recorder.ear.packets > 50; }), "the app that already recorded hears the microphone");
+    recorder.now = 0u;
+    check(eventually([&] { return recorder.ear.ends == 1; }), "it ends with the recording");
+    const auto began = Clock::now();
+    recorder.now = 6u;
+    const int before = recorder.ear.packets;
+    check(eventually([&] { return recorder.ear.packets > before; }), "the next recording starts");
+    std::cout << "a recording got its first packet after " << (Clock::now() - began) / 1ms << " ms\n";
+    recorder.now = 7u;
+    check(eventually([&] { return recorder.ear.begins == 3 && recorder.ear.ends == 2; }), "one that follows at once starts afresh");
+
+    check(on_pc.groups.offer(on(3u, true, false)) == GM_OK, "the hub takes the microphone away");
+    check(eventually([&] { return recorder.ear.ends == 3; }), "it stops in the middle of a recording");
+    const int speakers = mac_plays.begins;
+    std::this_thread::sleep_for(300ms);
+    check(recorder.ear.begins == 3 && mac_plays.begins == speakers && mac_plays.ends == 0, "and the sound goes on untouched");
+    check(on_pc.groups.offer(on(4u, false, true)) == GM_OK, "the hub swaps them");
+    check(eventually([&] { return mac_plays.ends == 1 && other_plays.ends == 1 && recorder.ear.begins == 4; }), "the sound stops and the microphone returns");
+    check(mac_plays.wrong == 0 && other_plays.wrong == 0 && recorder.ear.wrong == 0, "all of it was right");
+}
+
 // The probe runs one session with a program on another computer, with a key and a group made
 // only for this. The Mac has the same one, and the steps are the same in both.
 //   probe --identity FOLDER                          prints this end's public key
 //   probe --identity FOLDER --peer KEY --role hub|member --listen PORT|--connect HOST:PORT [--new]
 // With --tone SECONDS it instead sends sounds both ways and a microphone from the member to
-// the hub, counts packets, and plays nothing. That always makes a new group.
+// the hub, counts packets, and plays nothing. --playout sets the target in ms. It always makes a new group.
 // Without --new it goes on with the group of the last run, whose hub changes in every run.
 
 void say(const std::string &line) { std::cout << line + "\n" << std::flush; }
@@ -745,7 +1001,7 @@ gm_runtime_tcp_socket *probe_socket(const std::string &listen, const std::string
     throw std::runtime_error("the other computer does not answer");
 }
 
-void probe_tone(const Computer &self, const Computer &peer, bool hub, gm_runtime_tcp_socket *socket, bool opener, int seconds) {
+void probe_tone(const Computer &self, const Computer &peer, bool hub, gm_runtime_tcp_socket *socket, bool opener, int seconds, uint32_t playout_ms) {
     Tone tone;
     Listener speaker, recorder;
     const std::vector<gm_group_route> routes{{GM_GROUP_SOUND, 0u, 1u, 11u, 22u}, {GM_GROUP_SOUND, 1u, 0u, 23u, 12u}, {GM_GROUP_MICROPHONE, 1u, 0u, 24u, 13u}};
@@ -759,7 +1015,7 @@ void probe_tone(const Computer &self, const Computer &peer, bool hub, gm_runtime
     }, [&](End &, AudioStreamsConfig &config) {
         config.sink = [&](const AudioRoute &) { return &speaker; };
         config.source = [&](const AudioRoute &) { return &tone; };
-        config.playout_target_ms = 40u;
+        config.playout_target_ms = playout_ms;
         config.rekey_interval = 20s;
     });
     step(eventually([&] { return end.over || (end.is_ready && end.in_step); }, 10s) && !end.over, "the session is ready");
@@ -832,7 +1088,8 @@ void probe(std::map<std::string, std::string> args) {
     }
 
     if (args.count("--tone") != 0u) {
-        probe_tone(self, peer, hub, probe_socket(args["--listen"], args["--connect"]), !args["--connect"].empty(), std::stoi(args["--tone"]));
+        probe_tone(self, peer, hub, probe_socket(args["--listen"], args["--connect"]), !args["--connect"].empty(), std::stoi(args["--tone"]),
+                   args["--playout"].empty() ? 120u : static_cast<uint32_t>(std::stoul(args["--playout"])));
         return;
     }
     if (args.count("--new") != 0u) {
@@ -961,7 +1218,10 @@ int main(int argc, char **argv) {
     const std::map<std::string, void (*)()> tests{{"group", test_group},       {"connect", test_connect}, {"update", test_update},
                                                   {"takeover", test_takeover}, {"join", test_join},       {"refused", test_refused},
                                                   {"conflict", test_conflict}, {"silence", test_silence}, {"removed", test_removed},
-                                                  {"audio", test_audio},       {"audio_changes", test_audio_changes}, {"audio_path", test_audio_path}};
+                                                  {"audio", test_audio},       {"audio_changes", test_audio_changes}, {"audio_path", test_audio_path},
+                                                  {"network_meet", test_network_meet}, {"network_restart", test_network_restart},
+                                                  {"network_change", test_network_change}, {"network_join", test_network_join},
+                                                  {"devices", test_devices}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {
             std::map<std::string, std::string> args;
@@ -972,6 +1232,7 @@ int main(int argc, char **argv) {
             probe(args);
             return failures == 0 ? 0 : 1;
         }
+        check(argc < 2 || tests.count(argv[1]) != 0u, "there is such a test");
         for (const auto &[name, test] : tests) {
             if (argc < 2 || name == argv[1]) {
                 test();
