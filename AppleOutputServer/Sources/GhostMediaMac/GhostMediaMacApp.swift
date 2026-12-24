@@ -8,15 +8,19 @@ import GhostMediaReceiver
 import GhostMediaVideo
 import SwiftUI
 
+/// Runs beside an installed version, with nothing in common but the devices.
+private let isTrial = Bundle.main.bundleIdentifier == "com.ghostmedia.trial"
+
 @main
 struct GhostMediaMacApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @Environment(\.openWindow) private var openWindow
 
-    private let configuration = HostConfiguration(displayName: "GhostMedia", platform: .macOS)
+    private static let name = isTrial ? "GhostMedia Trial" : "GhostMedia"
+    private let configuration = HostConfiguration(displayName: name, platform: .macOS)
 
     var body: some Scene {
-        Window("GhostMedia", id: "main") {
+        Window(Self.name, id: "main") {
             OutputServerRootView(configuration: configuration, model: delegate.model, arrange: arrange)
         }
         .windowResizability(.contentSize)
@@ -128,8 +132,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 requestAccess: MacInputDesk.requestAccess)
             let pasteboard = MacPasteboard()
             let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }
-            // Beside an installed version, with nothing in common but the devices.
-            let isTrial = Bundle.main.bundleIdentifier == "com.ghostmedia.trial"
             let pairing = LocalPairing(
                 store: isTrial ? KeychainSecureStore(service: "com.ghostmedia.trial") : KeychainSecureStore(),
                 microphone: microphone, camera: camera, input: input, clipboard: clipboard)
