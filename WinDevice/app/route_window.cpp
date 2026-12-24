@@ -6,6 +6,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <utility>
@@ -225,7 +226,7 @@ private:
             return L"These connections are changed on " + picture_->name(gm_group_hub(&config)) + L", the hub.";
         }
         return config.member_count == 1u ? L"Pair with another computer to connect its devices with these."
-                                         : L"Drag from the left to the right to connect. Click a line to choose it.";
+                                         : L"Drag from what one computer sends to the same thing on another. Drag a line to move it, or to an empty place to disconnect it.";
     }
 
     void show_hint(const std::wstring &special = {}) {
@@ -270,7 +271,8 @@ private:
         SendMessageW(to_, CB_RESETCONTENT, 0, 0);
         if (const std::optional<size_t> from = chosen(from_)) {
             for (size_t index = 0u; index < picture_->ports().size(); ++index) {
-                if (!picture_->ports()[index].left && picture_->join(*from, index).add_count != 0u) {
+                const RoutePicture::Port &port = picture_->ports()[index];
+                if ((!port.left || port.port.kind == GM_GROUP_CLIPBOARD) && picture_->join(*from, index).add_count != 0u) {
                     add_choice(to_, index);
                 }
             }
@@ -289,20 +291,59 @@ private:
         show_hint();
     }
 
-    void connect(size_t a, size_t b) {
-        const gm_route_edit edit = picture_->join(a, b);
+    void connect(size_t a, size_t b, std::optional<size_t> moved = {}) {
+        const gm_route_edit edit = picture_->join(a, b, moved);
         if (edit.add_count == 0u) {
             problem_ = picture_->remark(edit);
             show_hint();
             return;
         }
-        tell(actions_.apply(picture_->view().group, edit));
+        const std::vector<gm_group_route> old = moved ? picture_->lines()[*moved].routes : std::vector<gm_group_route>();
+        tell(actions_.apply(picture_->view().group, edit, old));
     }
 
     void disconnect() {
         if (selected_ && editable()) {
             const std::vector<gm_group_route> routes = picture_->lines()[*selected_].routes;
             tell(actions_.erase(picture_->view().group, routes));
+        }
+    }
+
+    // A line that was pressed. It comes loose only when the mouse moves, so that a click just chooses it.
+    struct Grip {
+        size_t line = 0u;
+        POINT pressed{};
+        size_t loose = 0u; // The port that it leaves.
+    };
+
+    std::optional<size_t> moved() const { return dragged_ && grip_ ? std::optional(grip_->line) : std::nullopt; }
+
+    bool over_canvas(LPARAM where) const {
+        RECT area{};
+        GetClientRect(canvas_, &area);
+        return PtInRect(&area, {GET_X_LPARAM(where), GET_Y_LPARAM(where)}) != FALSE;
+    }
+
+    // What letting go at this place would do, in words.
+    std::wstring outcome(std::optional<size_t> port, bool inside) const {
+        if (port && port != dragged_ && !(grip_ && port == grip_->loose)) {
+            return picture_->remark(picture_->join(*dragged_, *port, moved()));
+        }
+        return grip_ && !port && inside ? L"Let go here to disconnect." : L"";
+    }
+
+    void drop(std::optional<size_t> port, bool inside) {
+        const size_t from = *dragged_;
+        const std::optional<Grip> grip = std::exchange(grip_, std::nullopt);
+        dragged_.reset();
+        ReleaseCapture();
+        InvalidateRect(canvas_, nullptr, FALSE);
+        if (port && port != from && !(grip && port == grip->loose)) {
+            connect(from, *port, grip ? std::optional(grip->line) : std::nullopt);
+        } else if (grip && !port && inside) {
+            tell(actions_.erase(picture_->view().group, std::vector<gm_group_route>(picture_->lines()[grip->line].routes)));
+        } else {
+            show_hint();
         }
     }
 
@@ -327,7 +368,7 @@ private:
         const HGDIOBJ before = SelectObject(memory, bitmap);
         FillRect(memory, &area, background_);
         if (picture_) {
-            picture_->draw(memory, {selected_, dragged_, mouse_, scroll_}, font_, heading_);
+            picture_->draw(memory, {selected_, dragged_, moved(), mouse_, scroll_}, font_, heading_);
         }
         BitBlt(screen, 0, 0, area.right, area.bottom, memory, 0, 0, SRCCOPY);
         SelectObject(memory, before);
@@ -354,7 +395,15 @@ private:
         case WM_MOUSEWHEEL: scroll_to(scroll_ - MulDiv(GET_WHEEL_DELTA_WPARAM(first), scaled(72), WHEEL_DELTA)); return 0;
         case WM_LBUTTONDOWN: {
             const POINT at = in_picture(second);
-            if (const std::optional<size_t> port = picture_->port_at(at)) {
+            if (const std::optional<size_t> line = picture_->grip_at(at, selected_)) {
+                problem_.clear();
+                select(line);
+                SetFocus(list_); // For the Delete key.
+                if (editable()) {
+                    grip_ = {*line, at, picture_->loose_end(*line, at)};
+                    SetCapture(canvas_);
+                }
+            } else if (const std::optional<size_t> port = picture_->port_at(at)) {
                 problem_.clear();
                 if (editable()) {
                     dragged_ = port;
@@ -363,19 +412,20 @@ private:
                 }
                 select(std::nullopt);
             } else {
-                select(picture_->line_at(at));
-                if (selected_) {
-                    SetFocus(list_); // For the Delete key.
-                }
+                select(std::nullopt);
             }
             return 0;
         }
         case WM_MOUSEMOVE: {
             const POINT at = in_picture(second);
             const std::optional<size_t> port = picture_->port_at(at);
+            if (grip_ && !dragged_ && std::max(std::abs(at.x - grip_->pressed.x), std::abs(at.y - grip_->pressed.y)) > scaled(5)) {
+                const RoutePicture::Line &line = picture_->lines()[grip_->line];
+                dragged_ = grip_->loose == line.from ? line.to : line.from;
+            }
             if (dragged_) {
                 mouse_ = at;
-                show_hint(port && port != dragged_ ? picture_->remark(picture_->join(*dragged_, *port)) : std::wstring());
+                show_hint(outcome(port, over_canvas(second)));
                 InvalidateRect(canvas_, nullptr, FALSE);
             } else {
                 const std::optional<size_t> line = port ? std::nullopt : picture_->line_at(at);
@@ -386,21 +436,16 @@ private:
         }
         case WM_LBUTTONUP:
             if (dragged_) {
-                const size_t from = *dragged_;
-                const std::optional<size_t> to = picture_->port_at(in_picture(second));
-                dragged_.reset();
+                drop(picture_->port_at(in_picture(second)), over_canvas(second));
+            } else if (grip_) { // Only a click.
+                grip_.reset();
                 ReleaseCapture();
-                InvalidateRect(canvas_, nullptr, FALSE);
-                if (to && to != from) {
-                    connect(from, *to);
-                } else {
-                    show_hint();
-                }
             }
             return 0;
         case WM_CAPTURECHANGED:
-            if (dragged_) { // Something else took the mouse, so nothing was dropped.
+            if (dragged_ || grip_) { // Something else took the mouse, so nothing was dropped.
                 dragged_.reset();
+                grip_.reset();
                 InvalidateRect(canvas_, nullptr, FALSE);
                 show_hint();
             }
@@ -440,7 +485,7 @@ private:
         }
         case WM_TIMER:
             // What the user is choosing from must not change underneath.
-            if (!dragged_ && SendMessageW(from_, CB_GETDROPPEDSTATE, 0, 0) == 0 && SendMessageW(to_, CB_GETDROPPEDSTATE, 0, 0) == 0) {
+            if (!dragged_ && !grip_ && SendMessageW(from_, CB_GETDROPPEDSTATE, 0, 0) == 0 && SendMessageW(to_, CB_GETDROPPEDSTATE, 0, 0) == 0) {
                 refresh();
             }
             return 0;
@@ -477,7 +522,7 @@ private:
             case kRoutePair: actions_.pair(); return 0;
             case kRouteArrange: actions_.arrange(); return 0;
             case IDCANCEL:
-                if (dragged_) {
+                if (dragged_ || grip_) {
                     ReleaseCapture();
                 } else {
                     PostMessageW(window_, WM_CLOSE, 0, 0);
@@ -506,7 +551,8 @@ private:
     bool paired_ = false;
     std::wstring problem_; // Until something else happens.
     std::optional<size_t> selected_;
-    std::optional<size_t> dragged_;
+    std::optional<size_t> dragged_; // The port where the line in the hand begins.
+    std::optional<Grip> grip_;      // If that line was there before.
     POINT mouse_{};
     int scroll_ = 0;
 };

@@ -203,6 +203,7 @@ public:
             return;
         }
         gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+        set_text(result.name, "Other");
         result.input_state = GM_MEMBER_DEVICE_READY;
         result.clipboard_state = GM_MEMBER_DEVICE_READY;
         if (message.kind == GM_MEMBER_STREAM_OPEN && (message.stream_kind == GM_GROUP_CAMERA || refuse_sound)) {
@@ -848,6 +849,7 @@ void test_network_late_answer() {
         void request(const gm_member_message &message) override {
             std::this_thread::sleep_for(200ms);
             gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+            set_text(result.name, "Slow");
             result.input_state = result.clipboard_state = GM_MEMBER_DEVICE_READY;
             channel.answer(result);
             answered = true;
@@ -1583,6 +1585,7 @@ void test_membership() {
                 return;
             }
             gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+            set_text(result.name, first_device < 200u ? "MacBook" : "MacBook Pro");
             result.input_state = GM_MEMBER_DEVICE_READY;
             result.clipboard_state = GM_MEMBER_DEVICE_READY;
             for (uint64_t id = first_device; id < first_device + 20u; ++id) {
@@ -1632,7 +1635,8 @@ void test_membership() {
     on_mac->network->look_now();
     check(eventually([&] { return reaches(*hub, mac) && plays.packets > 20; }, 12s), "an approved computer joins and plays the sound");
     check(on_next->groups.current() == nullptr && next_plays.packets == 0, "and only that one");
-    check(GroupDraft(*hub->group()).find(mac.key)->label == "The Mac" && GroupDraft(*hub->group()).find(pc.key)->label == "The PC", "with both names");
+    check(eventually([&] { return GroupDraft(*hub->group()).find(mac.key)->label == "MacBook"; }), "under the name that it gives itself");
+    check(GroupDraft(*hub->group()).find(pc.key)->label == "The PC", "and the hub has its own");
     check(routes(*hub) == std::vector<GroupDraft::Route>{sound_to(mac, 119u)}, "it starts with the sound alone, on the device of the last page");
     check(store.approvals().empty(), "the approval is used up");
 
@@ -1667,6 +1671,12 @@ void test_membership() {
               return now.members[mac_place].devices.devices.back().id == 219u;
           }), "a changed list is read again");
     check(routes(*hub).size() == 3u, "and changes no route");
+    check(eventually([&] { return GroupDraft(*hub->group()).find(mac.key)->label == "MacBook Pro"; }), "a computer that was renamed has its new name");
+    devices.name = "The new PC";
+    hub->poll();
+    check(GroupDraft(*hub->group()).find(pc.key)->label == "The new PC", "and so has the hub");
+    devices.name = "The PC";
+    hub->poll();
 
     hub.reset();
     hub = open();

@@ -19,6 +19,7 @@ namespace ghostmedia::win {
 
 // What this computer has. An ID of 0 means that it is not there.
 struct LocalDevices {
+    std::string name = "Windows PC"; // This computer's own.
     uint64_t speakers = 0u; // What apps play here. Provided.
     std::string speakers_label = "Sound of this computer";
     std::function<std::unique_ptr<AudioSource>()> open_speakers; // For one stream.
@@ -44,6 +45,7 @@ struct LocalDevices {
 
 // What a computer says that it has.
 struct MemberDevices {
+    std::string name; // The computer's own.
     uint32_t input_state = GM_MEMBER_DEVICE_READY;
     uint32_t clipboard_state = GM_MEMBER_DEVICE_READY;
     std::vector<gm_member_device> devices; // In the order of their IDs.

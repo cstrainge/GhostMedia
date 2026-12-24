@@ -160,8 +160,8 @@ gm_status Streamer::edit(const std::function<gm_status(Membership &)> &change) {
     }
 }
 
-gm_status Streamer::apply(const SignedGroup::Ptr &seen, const gm_route_edit &wanted) {
-    return edit([&](Membership &member) { return member.apply(seen, wanted); });
+gm_status Streamer::apply(const SignedGroup::Ptr &seen, const gm_route_edit &wanted, const std::vector<gm_group_route> &moved) {
+    return edit([&](Membership &member) { return member.apply(seen, wanted, moved); });
 }
 
 gm_status Streamer::erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes) {
@@ -212,18 +212,32 @@ void Streamer::stream_while_paired() {
         pause(seconds(1));
         return;
     }
+    // The name that it gives itself, once it has been here. The pairing has only a placeholder.
+    const auto name_in = [&](const SignedGroup::Ptr &group) {
+        if (group) {
+            for (const GroupDraft::Member &each : GroupDraft(*group).members) {
+                if (key_digest(each.key) == server->digest) {
+                    return each.label;
+                }
+            }
+        }
+        return server->label;
+    };
+    const std::vector<SignedGroup::Ptr> saved = groups.load();
+    const std::string name = name_in(saved.empty() ? nullptr : saved.back());
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::connecting, server->label, false, false, false, false};
+        status_ = {State::connecting, name, false, false, false, false};
     }
 
-    desk_.open(encode_peer_id(server->digest), server->label);
+    desk_.open(encode_peer_id(server->digest), name);
 
     const RuntimeIdentity identity = store.load_or_create_identity();
     const auto log = [this](const std::string &message) { log_.write(message); };
 
     // Everything that the sessions use has to outlive the hub.
     LocalDevices devices;
+    devices.name = computer_name();
     LoopbackSource sound(log);
     devices.speakers = groups.device_id("speakers");
     devices.open_speakers = [&sound] { return sound.tap(); };
@@ -262,7 +276,7 @@ void Streamer::stream_while_paired() {
 
     MembershipConfig config;
     config.identity = identity.get();
-    config.label = computer_name();
+    config.label = devices.name;
     config.port = trial() ? kTrialPort : kPort;
     config.log = log;
     // The last address needs no search. Every other time, look whether there is a new one.
@@ -339,8 +353,10 @@ void Streamer::stream_while_paired() {
         hub->poll();
         if (step % 5 == 0) {
             const bool connected = !hub->connected().empty();
+            const std::string now = name_in(hub->group());
             const std::lock_guard lock(mutex_);
             status_.state = connected ? State::streaming : State::connecting;
+            status_.server = now;
             status_.microphone_in_use = connected && microphone.recording() != 0u;
             status_.camera_in_use = connected && camera && camera->in_use() != 0u;
             status_.mouse_away = mouse.away();

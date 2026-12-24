@@ -45,13 +45,14 @@ public:
     gm_status remove(const KeyDigest &digest);
 
     gm_status change(const std::function<void(GroupDraft &)> &change);
-    // An edit from gm_route_join on what the user saw. GM_STATE_CONFLICT if that has changed.
-    gm_status apply(const SignedGroup::Ptr &seen, const gm_route_edit &edit);
+    // An edit from gm_route_join on what the user saw. GM_STATE_CONFLICT if that has changed. To
+    // move a line, moved are its old routes, and the edit was made as if they were gone.
+    gm_status apply(const SignedGroup::Ptr &seen, const gm_route_edit &edit, const std::vector<gm_group_route> &moved = {});
     gm_status erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes);
     // Makes a connected computer the hub. This one refuses every change from now on.
     gm_status move_hub(const MemberKey &to);
 
-    // Call it often: finishes what a new configuration asks of this computer.
+    // Call it often: finishes what a new configuration asks of this computer, and keeps its name.
     void poll();
 
     struct Known {
@@ -81,6 +82,7 @@ private:
     uint32_t role() const; // GM_GROUP_NOBODY if it is in no group.
     bool moving() const;
     gm_status edit(const std::function<void(GroupDraft &)> &change);
+    void rename(const MemberKey &key, const std::string &name);
     void keep_approvals(std::vector<Approval> next);
     void log(const std::string &line) const;
     static std::vector<SignedGroup::Ptr> load(const MembershipConfig &config, const GroupStore &store);

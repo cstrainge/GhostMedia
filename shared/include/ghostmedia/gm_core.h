@@ -1066,6 +1066,7 @@ typedef struct gm_member_message {
     gm_audio_profile audio;
     gm_video_profile video;
     gm_member_device devices[GM_MEMBER_MAX_DEVICES];
+    char name[GM_GROUP_LABEL_BYTES + 1u];          /* With a list of devices: the computer's own name. */
     char token[GM_CONTROL_TOKEN_MAX_BYTES + 1u];   /* Of a ping. */
     char reason[GM_CONTROL_REASON_MAX_BYTES + 1u]; /* Empty if there is none. */
     char error_code[GM_CONTROL_REASON_MAX_BYTES + 1u];

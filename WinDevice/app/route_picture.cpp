@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace Gdiplus { // Its headers expect these.
@@ -115,9 +116,8 @@ void RoutePicture::add_ports(uint32_t member) {
         }
     }
     add(GM_GROUP_INPUT, GM_MEMBER_PROVIDES, 0u, L"Mouse and keyboard", true);
-    add(GM_GROUP_INPUT, GM_MEMBER_USES, 0u, L"Being controlled", false);
-    add(GM_GROUP_CLIPBOARD, 0u, 0u, L"Clipboard", true);
-    add(GM_GROUP_CLIPBOARD, 0u, 0u, L"Clipboard", false);
+    add(GM_GROUP_INPUT, GM_MEMBER_USES, 0u, L"Mouse and keyboard", false);
+    add(GM_GROUP_CLIPBOARD, 0u, 0u, L"Clipboard (both ways)", true);
 }
 
 // A device that only a route knows, because its computer is away or has lost it, gets a port too.
@@ -183,13 +183,13 @@ void RoutePicture::add_lines() {
         if (sharing.size() == 2u) {
             line.routes.push_back(sharing[0]); // One alone shares with nobody.
         }
-        const auto find = [&](uint32_t member, bool left) {
+        const auto find = [&](uint32_t member) {
             return static_cast<size_t>(std::find_if(ports_.begin(), ports_.end(), [&](const Port &each) {
-                return each.port.kind == GM_GROUP_CLIPBOARD && each.port.member == member && each.left == left;
+                return each.port.kind == GM_GROUP_CLIPBOARD && each.port.member == member;
             }) - ports_.begin());
         };
-        line.from = find(sharing[0].from, true);
-        line.to = find(sharing[index].from, false);
+        line.from = find(sharing[0].from);
+        line.to = find(sharing[index].from);
         uint32_t first = 0u, second = 0u;
         const uint32_t own = state_of(sharing[0], first), other = state_of(sharing[index], second);
         line.state = std::max(own, other);
@@ -202,15 +202,31 @@ void RoutePicture::add_lines() {
 std::wstring RoutePicture::describe(const Port &port) const {
     const std::wstring computer = name(port.port.member);
     if (port.port.kind == GM_GROUP_INPUT || port.port.kind == GM_GROUP_CLIPBOARD) {
-        return computer + L": " + (port.port.kind == GM_GROUP_INPUT && port.port.part == GM_MEMBER_PROVIDES ? L"Mouse and keyboard" : port.label);
+        return computer + L": " + kind_name(port.port.kind);
     }
     return computer + L": " + port.label + L" (" + kind_name(port.port.kind) + L")";
 }
 
-gm_route_edit RoutePicture::join(size_t a, size_t b) const {
+gm_route_edit RoutePicture::join(size_t a, size_t b, std::optional<size_t> moved) const {
     gm_route_edit edit{};
-    if (!view_.group || a >= ports_.size() || b >= ports_.size() ||
-        gm_route_join(&view_.group->config(), known_.data(), known_.size(), &ports_[a].port, &ports_[b].port, &edit) != GM_OK) {
+    if (!view_.group) {
+        return edit;
+    }
+    gm_group_config config = view_.group->config();
+    std::vector<gm_group_route> others;
+    if (moved) {
+        const std::vector<gm_group_route> &gone = lines_[*moved].routes;
+        std::copy_if(config.routes, config.routes + config.route_count, std::back_inserter(others), [&](const gm_group_route &each) {
+            return std::none_of(gone.begin(), gone.end(), [&](const gm_group_route &other) {
+                return each.kind == other.kind && each.from == other.from && each.to == other.to && each.from_device == other.from_device &&
+                       each.to_device == other.to_device;
+            });
+        });
+        config.routes = others.data();
+        config.route_count = others.size();
+    }
+    if (a >= ports_.size() || b >= ports_.size() ||
+        gm_route_join(&config, known_.data(), known_.size(), &ports_[a].port, &ports_[b].port, &edit) != GM_OK) {
         return {}; // A device that is gone takes no new connections.
     }
     return edit;
@@ -222,7 +238,7 @@ std::wstring RoutePicture::remark(const gm_route_edit &edit) const {
     case GM_ROUTE_REPLACES: return L"This replaces the connection from " + name(edit.remove.from) + L".";
     case GM_ROUTE_EXISTS: return L"These are connected already.";
     case GM_ROUTE_OTHER_KIND: return L"These are two different kinds of device.";
-    case GM_ROUTE_SAME_SIDE: return L"Connect something on the left with something on the right.";
+    case GM_ROUTE_SAME_SIDE: return L"Connect something that one computer sends with something that another receives.";
     case GM_ROUTE_SAME_COMPUTER: return L"Both of these are on the same computer.";
     case GM_ROUTE_FULL: return L"The group has as many connections as it can hold.";
     default: return L"This device is not there at the moment.";
@@ -241,7 +257,7 @@ int RoutePicture::lay_out(int width, UINT dpi) {
         order.insert(own(member) ? order.begin() : order.end(), member);
     }
     for (const uint32_t member : order) {
-        const int first = top + scaled(40);
+        const int first = top + scaled(64); // Below its name and the two headings.
         int left_rows = 0, right_rows = 0;
         for (Port &each : ports_) {
             if (each.port.member == member) {
@@ -259,7 +275,9 @@ int RoutePicture::lay_out(int width, UINT dpi) {
 
 std::optional<size_t> RoutePicture::port_at(POINT at) const {
     for (size_t index = 0u; index < ports_.size(); ++index) {
-        if (PtInRect(&ports_[index].area, at)) {
+        RECT area = ports_[index].area; // With all of its dot, which stands out.
+        (ports_[index].left ? area.right : area.left) += MulDiv(ports_[index].left ? 9 : -9, static_cast<int>(dpi_), 96);
+        if (PtInRect(&area, at)) {
             return index;
         }
     }
@@ -271,9 +289,13 @@ POINT RoutePicture::end_of(size_t port) const {
     return {ports_[port].left ? area.right : area.left, (area.top + area.bottom) / 2};
 }
 
-std::vector<POINT> RoutePicture::curve(POINT from, POINT to) const {
-    const LONG reach = std::max<LONG>(std::abs(to.x - from.x) / 2, MulDiv(30, static_cast<int>(dpi_), 96));
-    return {from, {from.x + reach, from.y}, {to.x - reach, to.y}, to};
+std::vector<POINT> RoutePicture::curve(POINT from, POINT to, bool bracket) const {
+    const LONG reach = std::max<LONG>(std::abs(to.x - from.x) / 2, MulDiv(bracket ? 90 : 30, static_cast<int>(dpi_), 96));
+    return {from, {from.x + reach, from.y}, {bracket ? to.x + reach : to.x - reach, to.y}, to};
+}
+
+std::vector<POINT> RoutePicture::curve(const Line &line) const {
+    return curve(end_of(line.from), end_of(line.to), ports_[line.to].left);
 }
 
 std::optional<size_t> RoutePicture::line_at(POINT at) const {
@@ -281,7 +303,7 @@ std::optional<size_t> RoutePicture::line_at(POINT at) const {
     double best = near_enough;
     std::optional<size_t> found;
     for (size_t index = 0u; index < lines_.size(); ++index) {
-        const std::vector<POINT> points = curve(end_of(lines_[index].from), end_of(lines_[index].to));
+        const std::vector<POINT> points = curve(lines_[index]);
         double last_x = points[0].x, last_y = points[0].y;
         for (int step = 1; step <= 40; ++step) {
             const double t = step / 40.0, u = 1.0 - t;
@@ -302,12 +324,35 @@ std::optional<size_t> RoutePicture::line_at(POINT at) const {
     return found;
 }
 
+std::optional<size_t> RoutePicture::grip_at(POINT at, std::optional<size_t> preferred) const {
+    const std::optional<size_t> port = port_at(at);
+    if (!port) {
+        return line_at(at);
+    }
+    const POINT dot = end_of(*port);
+    if ((ports_[*port].left && ports_[*port].port.kind != GM_GROUP_CLIPBOARD) || std::hypot(at.x - dot.x, at.y - dot.y) > MulDiv(12, static_cast<int>(dpi_), 96)) {
+        return std::nullopt; // One device can provide to many, so its dot starts another line.
+    }
+    std::optional<size_t> found;
+    for (size_t index = 0u; index < lines_.size(); ++index) {
+        if (lines_[index].to == *port && (!found || preferred == index)) {
+            found = index;
+        }
+    }
+    return found;
+}
+
+size_t RoutePicture::loose_end(size_t line, POINT at) const {
+    const POINT from = end_of(lines_[line].from), to = end_of(lines_[line].to);
+    return std::hypot(at.x - from.x, at.y - from.y) < std::hypot(at.x - to.x, at.y - to.y) ? lines_[line].from : lines_[line].to;
+}
+
 void RoutePicture::draw(HDC target, const Drawing &how, HFONT text, HFONT heading) const {
     const auto scaled = [&](int value) { return MulDiv(value, static_cast<int>(dpi_), 96); };
     std::vector<bool> fits(ports_.size(), true);
     if (how.dragged) {
         for (size_t index = 0u; index < ports_.size(); ++index) {
-            fits[index] = index == *how.dragged || join(*how.dragged, index).add_count != 0u;
+            fits[index] = index == *how.dragged || join(*how.dragged, index, how.moved).add_count != 0u;
         }
     }
     SetViewportOrgEx(target, 0, -how.scroll, nullptr);
@@ -323,20 +368,22 @@ void RoutePicture::draw(HDC target, const Drawing &how, HFONT text, HFONT headin
             graphics.FillPath(&card, &path);
             graphics.DrawPath(&border, &path);
         }
-        const auto line = [&](POINT from, POINT to, const Color &color, float width, bool waiting) {
+        const auto line = [&](const std::vector<POINT> &at, const Color &color, float width, bool waiting) {
             Pen pen(color, width);
             if (waiting) {
                 pen.SetDashStyle(DashStyleDash);
             }
-            const std::vector<POINT> at = curve(from, to);
             graphics.DrawBezier(&pen, static_cast<INT>(at[0].x), static_cast<INT>(at[0].y), static_cast<INT>(at[1].x), static_cast<INT>(at[1].y),
                                 static_cast<INT>(at[2].x), static_cast<INT>(at[2].y), static_cast<INT>(at[3].x), static_cast<INT>(at[3].y));
         };
         for (size_t index = 0u; index < lines_.size(); ++index) {
+            if (how.moved == index) {
+                continue; // It hangs on the mouse.
+            }
             const Line &each = lines_[index];
             const bool selected = how.selected == index;
             const bool ready = each.state == GM_ROUTE_READY;
-            line(end_of(each.from), end_of(each.to), ready ? kind_color(ports_[each.from].port.kind) : kWaiting,
+            line(curve(each), ready ? kind_color(ports_[each.from].port.kind) : kWaiting,
                  static_cast<float>(scaled(selected ? 5 : 2)), !ready);
         }
         for (size_t index = 0u; index < ports_.size(); ++index) {
@@ -352,7 +399,7 @@ void RoutePicture::draw(HDC target, const Drawing &how, HFONT text, HFONT headin
         if (how.dragged) {
             const POINT start = end_of(*how.dragged);
             const bool left = ports_[*how.dragged].left;
-            line(left ? start : how.mouse, left ? how.mouse : start, kind_color(ports_[*how.dragged].port.kind), static_cast<float>(scaled(3)), false);
+            line(curve(left ? start : how.mouse, left ? how.mouse : start, false), kind_color(ports_[*how.dragged].port.kind), static_cast<float>(scaled(3)), false);
         }
     }
     const HGDIOBJ before = SelectObject(target, heading);
@@ -371,6 +418,15 @@ void RoutePicture::draw(HDC target, const Drawing &how, HFONT text, HFONT headin
         DrawTextW(target, title.c_str(), static_cast<int>(title.size()), &where, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     SelectObject(target, text);
+    SetTextColor(target, RGB(96, 96, 106));
+    for (const Card &each : cards_) {
+        const int inside = scaled(14), middle = (each.area.left + each.area.right) / 2;
+        const std::wstring sends = L"What " + name(each.member) + L" sends", receives = L"What " + name(each.member) + L" receives";
+        RECT left{each.area.left + inside, each.area.top + scaled(36), middle, each.area.top + scaled(60)};
+        RECT right{middle, left.top, each.area.right - inside, left.bottom};
+        DrawTextW(target, sends.c_str(), static_cast<int>(sends.size()), &left, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(target, receives.c_str(), static_cast<int>(receives.size()), &right, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
     for (size_t index = 0u; index < ports_.size(); ++index) {
         const Port &each = ports_[index];
         std::wstring label = each.label;

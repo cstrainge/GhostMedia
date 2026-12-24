@@ -133,6 +133,23 @@ gm_status Membership::edit(const std::function<void(GroupDraft &)> &change) {
     return role() == GM_GROUP_HUB && !moving() ? edit_group(groups_, config_.identity, change) : GM_STATE_CONFLICT;
 }
 
+// Every computer names itself, and the hub writes it down. A backup or a member leaves it to the hub.
+void Membership::rename(const MemberKey &key, const std::string &name) {
+    const SignedGroup::Ptr group = groups_.current();
+    const uint32_t place = group ? group->place_of(key) : GM_GROUP_NOBODY;
+    if (place == GM_GROUP_NOBODY || name.empty() || name == group->config().members[place].label || role() != GM_GROUP_HUB || moving()) {
+        return;
+    }
+    const gm_status status = edit([&](GroupDraft &draft) {
+        if (GroupDraft::Member *const member = draft.find(key)) {
+            member->label = name;
+        }
+    });
+    if (status != GM_OK) {
+        log(std::string("the name of a computer could not be changed: ") + gm_status_string(status));
+    }
+}
+
 // Saved first, so that a used approval cannot come back.
 void Membership::keep_approvals(std::vector<Approval> next) {
     store_.save_approvals(next);
@@ -171,12 +188,15 @@ gm_status Membership::change(const std::function<void(GroupDraft &)> &change) {
     return edit(change);
 }
 
-gm_status Membership::apply(const SignedGroup::Ptr &seen, const gm_route_edit &wanted) {
+gm_status Membership::apply(const SignedGroup::Ptr &seen, const gm_route_edit &wanted, const std::vector<gm_group_route> &moved) {
     const std::lock_guard lock(mutex_);
     if (!seen || groups_.current() != seen) {
         return GM_STATE_CONFLICT; // The positions could mean other computers now.
     }
     return edit([&](GroupDraft &draft) {
+        for (const gm_group_route &each : moved) {
+            std::erase(draft.routes, named(*seen, each));
+        }
         if (wanted.verdict == GM_ROUTE_REPLACES) {
             std::erase(draft.routes, named(*seen, wanted.remove));
         }
@@ -217,6 +237,7 @@ void Membership::poll() {
         require(take_over(groups_, config_.identity), "becoming the hub");
         log("this computer is the hub now");
     }
+    rename(own_, devices_.name);
     const uint32_t now = role();
     if (!approvals_.empty() && now == GM_GROUP_MEMBER) {
         keep_approvals({}); // It has joined. Only a hub approves others.
@@ -243,6 +264,7 @@ bool Membership::admit(const MemberKey &key) {
 void Membership::listed(const MemberKey &key, const MemberDevices &devices) {
     const std::lock_guard lock(mutex_);
     lists_[key] = devices;
+    rename(key, devices.name);
     // The approval lasts until here, so that a restart in between does not lose the first routes.
     const auto found = std::find_if(approvals_.begin(), approvals_.end(), [digest = key_digest(key)](const Approval &each) { return each.digest == digest; });
     if (found == approvals_.end() || role() != GM_GROUP_HUB) {

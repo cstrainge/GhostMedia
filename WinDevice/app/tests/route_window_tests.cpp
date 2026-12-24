@@ -4,6 +4,7 @@
 #include "route_window.h"
 #include "window_picture.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -127,7 +128,7 @@ void run(const char *file) {
         Membership::View made = group.view();
         for (size_t index = 0u; index < made.members.size(); ++index) {
             if (index == made.group->place_of(mac.key)) {
-                made.members[index] = {true, true, {GM_MEMBER_DEVICE_READY, GM_MEMBER_DEVICE_READY, devices}};
+                made.members[index] = {true, true, {"MacBook Pro", GM_MEMBER_DEVICE_READY, GM_MEMBER_DEVICE_READY, devices}};
             }
         }
         made.hub = !as_member;
@@ -136,7 +137,11 @@ void run(const char *file) {
     int pairings = 0, arrangements = 0;
     RouteWindowActions actions;
     actions.view = view;
-    actions.apply = [&](const SignedGroup::Ptr &seen, const gm_route_edit &edit) { return stale ? GM_STATE_CONFLICT : group.apply(seen, edit); };
+    int applied = 0;
+    actions.apply = [&](const SignedGroup::Ptr &seen, const gm_route_edit &edit, const std::vector<gm_group_route> &moved) {
+        ++applied;
+        return stale ? GM_STATE_CONFLICT : group.apply(seen, edit, moved);
+    };
     actions.erase = [&](const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes) { return group.erase(seen, routes); };
     actions.pair = [&] { ++pairings; };
     actions.arrange = [&] { ++arrangements; };
@@ -177,9 +182,9 @@ void run(const char *file) {
     SendMessageW(screen.canvas(), WM_LBUTTONUP, 0u, Screen::middle(picture, port(mac_at, GM_GROUP_INPUT, false)));
     check(routes().size() == 2u, "a drag that was interrupted does nothing");
 
-    screen.drag(port(mac_at, GM_GROUP_CLIPBOARD, true), port(pc_at, GM_GROUP_CLIPBOARD, false));
+    screen.drag(port(mac_at, GM_GROUP_CLIPBOARD, true), port(pc_at, GM_GROUP_CLIPBOARD, true));
     check(routes().size() == 4u && screen.rows() == 3, "the clipboard of both is one line");
-    screen.drag(port(pc_at, GM_GROUP_CLIPBOARD, true), port(laptop_at, GM_GROUP_CLIPBOARD, false));
+    screen.drag(port(pc_at, GM_GROUP_CLIPBOARD, true), port(laptop_at, GM_GROUP_CLIPBOARD, true));
     check(routes().size() == 5u && screen.rows() == 4, "a third one joins it");
 
     // With the keyboard alone: the lists instead of the picture.
@@ -221,10 +226,65 @@ void run(const char *file) {
     check(SendMessageW(screen.window, WM_VKEYTOITEM, MAKEWPARAM(VK_DELETE, 0), reinterpret_cast<LPARAM>(GetDlgItem(screen.window, kRouteList))) == -2, "Delete is taken");
     check(routes().size() == 3u, "and the last two leave it together");
 
+    // A line can be taken by either end, as if it were a cable.
+    const auto line_of = [&](uint32_t kind) {
+        const RoutePicture made = screen.picture();
+        for (size_t index = 0u; index < made.lines().size(); ++index) {
+            if (made.lines()[index].routes.front().kind == kind) {
+                return index;
+            }
+        }
+        throw std::runtime_error("no such line");
+    };
+    const auto pull = [&](POINT from, POINT to, bool let_go = true) {
+        SendMessageW(screen.canvas(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(from.x, from.y));
+        SendMessageW(screen.canvas(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(to.x, to.y));
+        if (let_go) {
+            SendMessageW(screen.canvas(), WM_LBUTTONUP, 0u, MAKELPARAM(to.x, to.y));
+        }
+    };
+    const auto end = [&](size_t port) { return screen.picture().end_of(port); };
+    const auto input = [&](const Identity &from, const Identity &to) { return GroupDraft::Route{GM_GROUP_INPUT, from.key, to.key}; };
+    const auto has = [&](const GroupDraft::Route &route) {
+        const std::vector<GroupDraft::Route> all = routes();
+        return std::find(all.begin(), all.end(), route) != all.end();
+    };
+    const size_t laptop_input = Screen::port(screen.picture(), laptop_at, GM_GROUP_INPUT, false), mac_input = Screen::port(screen.picture(), mac_at, GM_GROUP_INPUT, false);
+    const bool to_mac = has(input(pc, mac));
+    const size_t here = to_mac ? mac_input : laptop_input, there = to_mac ? laptop_input : mac_input;
+    applied = 0;
+    pull(end(here), end(here));
+    check(applied == 0 && routes().size() == 3u && screen.offers(kRouteDisconnect), "a click on the dot only chooses the line");
+    pull(end(here), end(there));
+    check(applied == 1 && routes().size() == 3u && has(input(pc, to_mac ? laptop : mac)) && !has(input(pc, to_mac ? mac : laptop)), "its end moves to another computer in one step");
+    pull(end(there), end(Screen::port(screen.picture(), pc_at, GM_GROUP_MICROPHONE, false)));
+    check(applied == 1 && routes().size() == 3u && screen.hint().find(L"different kinds") != std::wstring::npos, "a place that does not fit leaves it as it was");
+    {
+        const RoutePicture made = screen.picture();
+        const RoutePicture::Line &line = made.lines()[line_of(GM_GROUP_INPUT)];
+        const POINT start = made.end_of(line.from);
+        pull({start.x + 14, start.y}, end(Screen::port(made, to_mac ? mac_at : laptop_at, GM_GROUP_INPUT, true)));
+        check(routes().size() == 3u && has(input(to_mac ? mac : laptop, to_mac ? laptop : mac)), "its beginning moves as well");
+    }
+    const POINT empty{end(there).x - 60, 12}; // In the first card's title, which is always in view.
+    pull(end(there), empty, false);
+    check(screen.hint().find(L"disconnect") != std::wstring::npos, "it says that letting go ends it");
+    screen.tick();
+    screen.command(IDCANCEL);
+    SendMessageW(screen.canvas(), WM_LBUTTONUP, 0u, MAKELPARAM(empty.x, empty.y));
+    check(routes().size() == 3u, "Escape puts it back");
+    pull(end(there), {empty.x, 30000});
+    check(routes().size() == 3u, "so does letting go outside the picture");
+    pull(end(there), empty);
+    check(routes().size() == 2u, "letting go in an empty place disconnects it");
+    screen.drag(Screen::port(screen.picture(), pc_at, GM_GROUP_INPUT, true), mac_input);
+    check(routes().size() == 3u, "and it can be drawn again");
+
     const RoutePicture now = screen.picture();
     const RoutePicture::Line &sound = now.lines()[0];
     const POINT a = now.end_of(sound.from), b = now.end_of(sound.to);
     SendMessageW(screen.canvas(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((a.x + b.x) / 2, (a.y + b.y) / 2));
+    SendMessageW(screen.canvas(), WM_LBUTTONUP, 0u, MAKELPARAM((a.x + b.x) / 2, (a.y + b.y) / 2));
     check(SendDlgItemMessageW(screen.window, kRouteList, LB_GETCURSEL, 0, 0) == 0, "clicking a line chooses it in the list");
     devices.erase(devices.begin());
     screen.tick();

@@ -127,7 +127,7 @@ void open_pairing(HWND window) {
 void open_connections(HWND window) {
     RouteWindowActions actions;
     actions.view = [] { return streamer->group(); };
-    actions.apply = [](const SignedGroup::Ptr &seen, const gm_route_edit &edit) { return streamer->apply(seen, edit); };
+    actions.apply = [](const SignedGroup::Ptr &seen, const gm_route_edit &edit, const std::vector<gm_group_route> &moved) { return streamer->apply(seen, edit, moved); };
     actions.erase = [](const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes) { return streamer->erase(seen, routes); };
     actions.pair = [window] { open_pairing(window); };
     actions.arrange = [] { open_desk_window(GetModuleHandleW(nullptr), *desk); };
