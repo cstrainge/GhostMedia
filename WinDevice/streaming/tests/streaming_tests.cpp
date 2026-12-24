@@ -1735,7 +1735,7 @@ void test_camera_old_server() {
 class TestInput final : public InputEndpoint {
 public:
     bool enabled() const override { return on; }
-    void begin(Send send) override {
+    void begin(const InputPeer &, Send send) override {
         const std::lock_guard lock(mutex_);
         send_ = std::move(send);
         ++begins;

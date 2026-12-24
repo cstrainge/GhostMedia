@@ -26,7 +26,7 @@ public:
     bool controlled() const; // By the other computer.
 
     bool enabled() const override { return share_ || allow_control_; }
-    void begin(Send send) override;
+    void begin(const InputPeer &peer, Send send) override;
     void received(const InputItem &item) override;
     bool failed() const override;
     void end() override;

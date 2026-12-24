@@ -813,10 +813,10 @@ void test_network_join() {
     Node::Shared shared;
     std::atomic<bool> approved{false};
     Node on_hub(hub, shared, make_group(1u, 1u, {&hub}), 1u, [&](MemberNetworkConfig &config, GroupHolder &groups) {
-        config.approved = [&] { return approved ? std::vector<MemberKey>{fresh.key} : std::vector<MemberKey>{}; };
-        config.admit = [&](const MemberKey &) { return groups.offer(make_group(1u, 2u, {&hub, &fresh})) == GM_OK; };
+        config.approved = [&] { return approved ? std::vector<KeyDigest>{fresh.digest} : std::vector<KeyDigest>{}; };
+        config.admit = [&](const MemberKey &key) { return key == fresh.key && groups.offer(make_group(1u, 2u, {&hub, &fresh})) == GM_OK; };
     });
-    Node on_new(fresh, shared, nullptr, 2u, [&](MemberNetworkConfig &config, GroupHolder &) { config.approved = [&] { return std::vector<MemberKey>{hub.key}; }; });
+    Node on_new(fresh, shared, nullptr, 2u, [&](MemberNetworkConfig &config, GroupHolder &) { config.approved = [&] { return std::vector<KeyDigest>{hub.digest}; }; });
     std::this_thread::sleep_for(700ms);
     check(on_hub.starts() == 0 && on_new.starts() == 0 && on_new.groups.current() == nullptr, "nothing happens without the hub's approval");
     approved = true;
@@ -1334,6 +1334,149 @@ void test_camera_changes() {
     check(screen.wrong == 0, "never two at once");
 }
 
+// A computer with nothing but a mouse. It follows the routes as the app does.
+class Hands final : public InputEndpoint {
+public:
+    bool enabled() const override { return on; }
+    void begin(const InputPeer &peer, Send send) override {
+        const std::lock_guard lock(mutex_);
+        wrong += send_ ? 1 : 0;
+        peer_ = peer;
+        send_ = std::move(send);
+        control_ = peer.first ? 1u : 2u;
+        ++begins;
+    }
+    void received(const InputItem &item) override {
+        const auto &message = std::get<gm_input_message>(item);
+        const std::lock_guard lock(mutex_);
+        const bool theirs = message.control % 2u == (peer_.first ? 0u : 1u);
+        if (message.kind == GM_INPUT_ENTER) {
+            wrong += theirs ? 0 : 1;
+            put(peer_.routes->from_peer ? GM_INPUT_ACCEPT : GM_INPUT_REFUSE, message.control, peer_.routes->from_peer ? 0u : GM_INPUT_REFUSED_PERMISSION);
+        } else if (message.kind == GM_INPUT_ACCEPT) {
+            ++accepted;
+        } else if (message.kind == GM_INPUT_REFUSE) {
+            ++refused;
+        } else if (message.kind == GM_INPUT_MOVE) {
+            moved = message.total_x;
+        } else if (message.kind == GM_INPUT_BUTTON) {
+            ++clicks;
+        }
+    }
+    bool failed() const override { return broken; }
+    void end() override {
+        const std::lock_guard lock(mutex_);
+        send_ = nullptr;
+        broken = false;
+        ++ends;
+    }
+    bool connected() const { return begins > ends; }
+    void ask() {
+        const std::lock_guard lock(mutex_);
+        control_ += 2u;
+        put(GM_INPUT_ENTER, control_, GM_INPUT_EDGE_LEFT);
+    }
+    void drag(int32_t steps) {
+        const std::lock_guard lock(mutex_);
+        for (int32_t x = 1; x <= steps; ++x) {
+            put(GM_INPUT_MOVE, control_, 0u, x);
+        }
+        put(GM_INPUT_BUTTON, control_, 1u, steps);
+    }
+    std::atomic<bool> on{true}, broken{false};
+    std::atomic<int> begins{0}, ends{0}, wrong{0}, accepted{0}, refused{0}, clicks{0}, moved{0};
+
+private:
+    void put(uint32_t kind, uint32_t control, uint32_t state, int32_t x = 0) {
+        gm_input_message message{};
+        message.struct_size = sizeof(message);
+        message.abi_version = GM_ABI_VERSION;
+        message.kind = kind;
+        message.control = control;
+        message.state = state;
+        message.total_x = x;
+        message.monitor = kind == GM_INPUT_ENTER ? 1u : 0u;
+        message.code = kind == GM_INPUT_BUTTON ? 1u : 0u;
+        if (send_) {
+            send_(message);
+        }
+    }
+    std::mutex mutex_;
+    Send send_;
+    InputPeer peer_;
+    uint32_t control_ = 0u;
+};
+
+struct Mouse {
+    Mouse(const Computer &computer, Node::Shared &shared, SignedGroup::Ptr group, uint8_t boot, bool connects = true) {
+        devices.input = &hands;
+        node = std::make_unique<Node>(computer, shared, std::move(group), boot, [&, connects](MemberNetworkConfig &config, GroupHolder &) {
+            config.start = [this, name = computer.name](const MemberLink &link) {
+                return std::make_unique<DeviceSession>(link, devices, [name](const std::string &line) { std::cout << name + ": " + line + "\n"; });
+            };
+            if (!connects) {
+                config.find = nullptr;
+            }
+        });
+    }
+    Hands hands;
+    LocalDevices devices;
+    std::unique_ptr<Node> node;
+};
+
+void test_input() {
+    const Computer a("a"), b("b");
+    const gm_group_route there{GM_GROUP_INPUT, 0u, 1u, 0u, 0u}, back{GM_GROUP_INPUT, 1u, 0u, 0u, 0u};
+    const auto group = [&](uint32_t revision, std::vector<gm_group_route> routes) { return make_group(1u, revision, {&a, &b}, false, routes); };
+    for (const bool a_connects : {true, false}) {
+        Node::Shared shared;
+        Mouse on_a(a, shared, group(1u, {there}), 1u, a_connects), on_b(b, shared, group(1u, {there}), 2u, !a_connects);
+        Hands &from = on_a.hands, &to = on_b.hands;
+        const auto connected = [&] { return from.connected() && to.connected(); };
+        check(eventually(connected), "the mouse can cross, whoever opened the session");
+        from.ask();
+        to.ask();
+        check(eventually([&] { return from.accepted == 1 && to.refused == 1; }), "only the way that has a route");
+        from.drag(5'000);
+        check(eventually([&] { return to.clicks == 1; }) && to.moved == 5'000, "all of the movement arrives before the click");
+        check(on_a.node->groups.offer(group(2u, {there, back})) == GM_OK, "the hub adds the way back");
+        check(eventually([&] { to.ask(); std::this_thread::sleep_for(20ms); return to.accepted > 0; }), "then it works too");
+        check(from.begins == 1 && to.begins == 1, "over the same connection");
+        check(on_a.node->groups.offer(group(3u, {back})) == GM_OK, "the hub takes the first way back");
+        check(eventually([&] { from.ask(); std::this_thread::sleep_for(20ms); return from.refused > 0; }), "it is refused");
+        check(from.begins == 1 && to.begins == 1, "still over the same connection");
+        to.broken = true;
+        check(eventually([&] { return from.begins == 2 && to.begins == 2 && connected(); }), "a broken connection is made again");
+        for (Hands *const each : {&from, &to}) {
+            each->on = false;
+            check(eventually([&] { return !from.connected() && !to.connected(); }), "either end can switch it off");
+            each->on = true;
+            check(eventually(connected), "and on");
+        }
+        check(on_a.node->groups.offer(group(4u, {})) == GM_OK, "the hub removes the routes");
+        check(eventually([&] { return !from.connected() && !to.connected(); }), "nothing is left");
+        check(from.wrong == 0 && to.wrong == 0, "the two never take the same number");
+    }
+}
+
+// The app's mouse serves one computer at a time.
+void test_input_changes() {
+    const Computer pc("pc"), one("one"), two("two");
+    const std::vector<const Computer *> all{&pc, &one, &two};
+    const auto to = [&](uint32_t revision, uint32_t member) { return make_group(1u, revision, all, false, {{GM_GROUP_INPUT, 0u, member, 0u, 0u}}); };
+    Node::Shared shared;
+    Mouse here(pc, shared, to(1u, 1u), 1u), first(one, shared, to(1u, 1u), 2u), second(two, shared, to(1u, 1u), 3u);
+    check(eventually([&] { return here.hands.connected() && first.hands.connected(); }), "one is beside this computer");
+    for (uint32_t revision = 2u; revision < 8u; ++revision) {
+        Hands &wanted = revision % 2u == 0u ? second.hands : first.hands, &other = revision % 2u == 0u ? first.hands : second.hands;
+        check(here.node->groups.offer(to(revision, revision % 2u == 0u ? 2u : 1u)) == GM_OK, "the hub moves the route");
+        const int before = here.hands.accepted;
+        check(eventually([&] { here.hands.ask(); std::this_thread::sleep_for(20ms); return here.hands.accepted > before && wanted.connected() && !other.connected(); }),
+              "the other one takes its place");
+    }
+    check(here.hands.wrong + first.hands.wrong + second.hands.wrong == 0, "never two at once");
+}
+
 // Only the right connection reaches a stream.
 void test_attach() {
     AttachPoints points;
@@ -1648,7 +1791,8 @@ int main(int argc, char **argv) {
                                                   {"devices", test_devices}, {"clipboard", test_clipboard},
                                                   {"clipboard_changes", test_clipboard_changes}, {"attach", test_attach},
                                                   {"network_late_answer", test_network_late_answer},
-                                                  {"camera", test_camera}, {"camera_changes", test_camera_changes}};
+                                                  {"camera", test_camera}, {"camera_changes", test_camera_changes},
+                                                  {"input", test_input}, {"input_changes", test_input_changes}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {
             std::map<std::string, std::string> args;

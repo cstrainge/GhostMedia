@@ -39,6 +39,8 @@ public:
     virtual void poll() {} // Every few milliseconds.
 };
 
+using KeyDigest = std::array<uint8_t, GM_SPKI_DIGEST_BYTES>; // What a pairing stores.
+
 struct MemberNetworkConfig {
     const gm_runtime_identity *identity = nullptr;
     std::array<uint8_t, 16> boot_id{}; // New whenever the program starts.
@@ -49,9 +51,9 @@ struct MemberNetworkConfig {
     std::function<std::vector<ServerAddress>(const std::atomic<bool> &stop)> find;
     // The member was reached at this address, for the next time.
     std::function<void(const MemberKey &, const ServerAddress &)> reached;
-    // Keys outside the group that the user has just approved. On a hub: the computers that may
+    // Computers outside the group that the user has just approved. On a hub: the computers that may
     // join. On a computer without a group: the hub that it joins.
-    std::function<std::vector<MemberKey>()> approved;
+    std::function<std::vector<KeyDigest>()> approved;
     // On a hub: signs a configuration with this approved computer, and offers it to the holder.
     std::function<bool(const MemberKey &)> admit;
     std::function<void(const std::string &)> log;
@@ -76,11 +78,12 @@ private:
     struct Connection;
     struct Known {
         MemberKey key{};
-        std::array<uint8_t, GM_SPKI_DIGEST_BYTES> digest{};
+        KeyDigest digest{};
     };
 
-    std::vector<Known> known() const;
-    std::vector<Known> missing() const;
+    std::vector<KeyDigest> known() const;
+    std::vector<KeyDigest> missing() const;
+    static Known identify(const gm_runtime_tls_session *tls);
     void listen_loop();
     void dial_loop();
     void dial(const ServerAddress &address);

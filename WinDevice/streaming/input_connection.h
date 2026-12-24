@@ -6,12 +6,19 @@
 
 #include <atomic>
 #include <functional>
-#include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
 
 namespace ghostmedia::win {
+
+// Little enough that a slow network merges movement here instead of delaying it there.
+constexpr uint32_t kInputSendBufferBytes = 4'096u;
+
+// Shares input over a connection that is attached already, whoever opened it. Returns soon
+// after it is cancelled, which also signals wake, and throws when the connection ends or the
+// other end breaks a rule.
+void share_input(gm_runtime_tls_session *tls, const InputPeer &peer, InputEndpoint &endpoint, Wake &wake,
+                 const std::atomic<bool> &cancelled, const std::function<void(const std::string &)> &log);
 
 // The input connection (docs/12). It runs on its own thread and ends by itself when
 // anything is wrong.
@@ -31,15 +38,11 @@ public:
 private:
     void run();
     void exchange();
-    void queue(const InputItem &item);
 
     const AttachTarget target_;
     InputEndpoint &endpoint_;
     const Log log_;
-    std::mutex mutex_;
     Wake wake_;
-    std::vector<InputItem> outgoing_;
-    bool overflowed_ = false;
     std::atomic<bool> cancelled_{false};
     std::atomic<bool> finished_{false};
     std::thread thread_;

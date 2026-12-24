@@ -5,6 +5,7 @@
 #include "camera_sink.h"
 #include "audio_streams.h"
 #include "clipboard_connection.h"
+#include "input_connection.h"
 #include "member_network.h"
 #include "microphone_feeder.h"
 
@@ -29,6 +30,8 @@ struct LocalDevices {
     CameraSink *camera_sink = nullptr;
     ClipboardEndpoint *clipboard = nullptr; // One for all sessions.
 
+    InputEndpoint *input = nullptr; // One for all sessions, but it serves only one at a time.
+
     // When a route moves, the session that had the device can end after the next one has begun.
     struct Turn {
         std::mutex mutex;
@@ -36,9 +39,11 @@ struct LocalDevices {
     };
     mutable Turn microphone_turn;
     mutable std::mutex camera_turn; // Held as long as video arrives.
+    mutable std::mutex input_turn;  // Held as long as the endpoint is connected.
 };
 
-// Runs the sound, microphone, camera and clipboard routes between this computer and one other.
+// Runs the sound, microphone, camera, clipboard and input routes between this computer and one
+// other.
 // Sound plays as long as the configuration has the route. The microphone and camera are only
 // asked for while an app uses them.
 class DeviceSession final : public MemberPeer {
@@ -62,7 +67,8 @@ private:
     void follow_routes();
     void follow_microphone();
     void follow_camera();
-    void follow_clipboard();
+    void follow_shared();
+    void share(uint32_t kind, bool wanted, bool &shared);
     std::optional<AttachedJob> job(const AttachedRoute &route);
     void list_devices(const gm_member_message &message);
 
@@ -79,7 +85,9 @@ private:
     std::shared_ptr<std::atomic<bool>> needs_keyframe_;
     std::chrono::steady_clock::time_point next_keyframe_{};
     bool clipboard_ = false; // The configuration has it for both ends.
-    bool sharing_ = false;
+    bool clipboard_shared_ = false;
+    const std::shared_ptr<InputRoutes> input_routes_ = std::make_shared<InputRoutes>();
+    bool input_shared_ = false;
     SignedGroup::Ptr followed_;
     const std::function<void(const std::string &)> log_;
     AttachedStreams attached_;

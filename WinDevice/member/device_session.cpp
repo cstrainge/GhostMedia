@@ -1,6 +1,11 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "device_session.h"
 
 #include "camera_connection.h"
+
+#include <windows.h>
 
 #include <utility>
 
@@ -12,6 +17,16 @@ using std::chrono::milliseconds;
 constexpr milliseconds kCameraSilence{3'000};
 constexpr milliseconds kKeyframeInterval{1'000};
 constexpr gm_video_profile kVideo{GM_VIDEO_CODEC_H264, 1280u, 720u, 30u};
+
+// Without a lock if it was cancelled first.
+std::unique_lock<std::mutex> take_turn(std::mutex &mutex, Wake &wake, const std::atomic<bool> &cancelled) {
+    std::unique_lock turn(mutex, std::try_to_lock);
+    while (!turn && !cancelled) {
+        wake.wait(milliseconds(10));
+        (void)turn.try_lock();
+    }
+    return turn;
+}
 
 AudioStreamsConfig streams_config(const MemberLink &link, std::function<void(const std::string &)> log) {
     AudioStreamsConfig config;
@@ -91,7 +106,7 @@ void DeviceSession::poll() {
     }
     follow_microphone();
     follow_camera();
-    follow_clipboard();
+    follow_shared();
     streams_.poll();
     attached_.poll();
 }
@@ -102,9 +117,11 @@ void DeviceSession::follow_routes() {
     uint64_t microphone = 0u;
     camera_from_ = 0u;
     clipboard_ = false;
+    bool to_peer = false, from_peer = false;
     if (followed_) {
         const gm_group_config &config = followed_->config();
         const uint32_t peer = followed_->place_of(peer_);
+        const uint32_t own = followed_->place_of(own_);
         bool here = false, there = false;
         for (size_t index = 0u; index < config.route_count; ++index) {
             const gm_group_route &route = config.routes[index];
@@ -116,12 +133,17 @@ void DeviceSession::follow_routes() {
             } else if (route.kind == GM_GROUP_CAMERA && route.from == peer && route.to_device == devices_.camera && devices_.camera != 0u) {
                 camera_from_ = route.from_device;
             } else if (route.kind == GM_GROUP_CLIPBOARD) {
-                here = here || route.from == followed_->place_of(own_);
+                here = here || route.from == own;
                 there = there || route.from == peer;
+            } else if (route.kind == GM_GROUP_INPUT) {
+                to_peer = to_peer || (route.from == own && route.to == peer);
+                from_peer = from_peer || (route.from == peer && route.to == own);
             }
         }
         clipboard_ = here && there;
     }
+    input_routes_->to_peer = to_peer;
+    input_routes_->from_peer = from_peer;
     for (auto each = speakers_.begin(); each != speakers_.end();) {
         if (wanted.count(each->first) == 0u) {
             streams_.stop({GM_GROUP_SOUND, devices_.speakers, each->first});
@@ -186,11 +208,7 @@ void DeviceSession::follow_camera() {
     needs_keyframe_ = std::make_shared<std::atomic<bool>>(false);
     attached_.want({GM_GROUP_CAMERA, wanted, devices_.camera},
                    {[&devices = devices_, needs_keyframe = needs_keyframe_, log = log_](gm_runtime_tls_session *tls, Wake &wake, const std::atomic<bool> &cancelled) {
-                        std::unique_lock turn(devices.camera_turn, std::try_to_lock);
-                        while (!turn && !cancelled) {
-                            wake.wait(milliseconds(10));
-                            (void)turn.try_lock();
-                        }
+                        const auto turn = take_turn(devices.camera_turn, wake, cancelled);
                         *needs_keyframe = false;
                         if (turn) {
                             receive_camera(tls, *devices.camera_sink, *needs_keyframe, cancelled, kCameraSilence, log);
@@ -199,32 +217,47 @@ void DeviceSession::follow_camera() {
                    kVideo);
 }
 
+void DeviceSession::follow_shared() {
+    share(GM_GROUP_CLIPBOARD, clipboard_, clipboard_shared_);
+    share(GM_GROUP_INPUT, input_routes_->to_peer || input_routes_->from_peer, input_shared_);
+}
+
 // The session's opener asks for the stream. The other end only allows it.
-void DeviceSession::follow_clipboard() {
-    const bool share = clipboard_ && devices_.clipboard != nullptr && devices_.clipboard->enabled();
-    if (std::exchange(sharing_, share) == share) {
+void DeviceSession::share(uint32_t kind, bool wanted, bool &shared) {
+    const AttachedRoute route{kind, 0u, 0u};
+    std::optional<AttachedJob> work = wanted ? job(route) : std::nullopt;
+    if (std::exchange(shared, work.has_value()) == work.has_value()) {
         return;
     }
-    const AttachedRoute route{GM_GROUP_CLIPBOARD, 0u, 0u};
     if (!channel_.opener()) {
-        if (!share) {
-            attached_.withdraw(GM_GROUP_CLIPBOARD, "permission_withdrawn");
+        if (!work) {
+            attached_.withdraw(kind, "permission_withdrawn");
         }
-    } else if (share) {
-        attached_.want(route, *job(route));
+    } else if (work) {
+        attached_.want(route, std::move(*work));
     } else {
         attached_.stop(route);
     }
 }
 
 std::optional<AttachedJob> DeviceSession::job(const AttachedRoute &route) {
-    if (route.kind != GM_GROUP_CLIPBOARD || devices_.clipboard == nullptr || !devices_.clipboard->enabled()) {
-        return std::nullopt;
+    if (route.kind == GM_GROUP_CLIPBOARD && devices_.clipboard != nullptr && devices_.clipboard->enabled()) {
+        return AttachedJob{[endpoint = devices_.clipboard, peer = peer_](gm_runtime_tls_session *tls, Wake &wake, const std::atomic<bool> &cancelled) {
+                               share_clipboard(tls, peer, *endpoint, wake, cancelled);
+                           },
+                           kClipboardSendBufferBytes};
     }
-    return AttachedJob{[endpoint = devices_.clipboard, peer = peer_](gm_runtime_tls_session *tls, Wake &wake, const std::atomic<bool> &cancelled) {
-                           share_clipboard(tls, peer, *endpoint, wake, cancelled);
-                       },
-                       kClipboardSendBufferBytes};
+    if (route.kind == GM_GROUP_INPUT && devices_.input != nullptr && devices_.input->enabled()) {
+        return AttachedJob{[&devices = devices_, peer = InputPeer{channel_.opener(), input_routes_}, log = log_](
+                               gm_runtime_tls_session *tls, Wake &wake, const std::atomic<bool> &cancelled) {
+                               SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                               if (const auto turn = take_turn(devices.input_turn, wake, cancelled)) {
+                                   share_input(tls, peer, *devices.input, wake, cancelled, log);
+                               }
+                           },
+                           kInputSendBufferBytes};
+    }
+    return std::nullopt;
 }
 
 void DeviceSession::request(const gm_member_message &message) {

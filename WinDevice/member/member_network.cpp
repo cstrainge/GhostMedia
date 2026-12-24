@@ -32,10 +32,20 @@ struct Destroy : DestroySocket {
     void operator()(gm_runtime_udp_socket *value) const { gm_runtime_udp_socket_destroy(value); }
 };
 
-std::array<uint8_t, GM_SPKI_DIGEST_BYTES> digest_of(const MemberKey &key) {
-    std::array<uint8_t, GM_SPKI_DIGEST_BYTES> digest{};
+KeyDigest digest_of(const MemberKey &key) {
+    KeyDigest digest{};
     require(gm_group_key_digest({key.data(), key.size()}, {digest.data(), digest.size()}), "hashing a key");
     return digest;
+}
+
+bool contains(const std::vector<KeyDigest> &all, const KeyDigest &digest) { return std::find(all.begin(), all.end(), digest) != all.end(); }
+
+std::vector<uint8_t> in_a_row(const std::vector<KeyDigest> &all) {
+    std::vector<uint8_t> bytes;
+    for (const KeyDigest &each : all) {
+        bytes.insert(bytes.end(), each.begin(), each.end());
+    }
+    return bytes;
 }
 
 }
@@ -149,34 +159,42 @@ void MemberNetwork::look_now() {
 }
 
 // Everybody who may have a session with this computer at the moment.
-std::vector<MemberNetwork::Known> MemberNetwork::known() const {
-    std::vector<MemberKey> keys;
+std::vector<KeyDigest> MemberNetwork::known() const {
+    std::vector<KeyDigest> all;
     if (const SignedGroup::Ptr group = groups_.current(); group && group->place_of(own_key_) != GM_GROUP_NOBODY) {
         for (size_t index = 0u; index < group->config().member_count; ++index) {
             MemberKey key{};
             std::copy_n(group->config().members[index].public_key, key.size(), key.begin());
-            keys.push_back(key);
+            all.push_back(digest_of(key));
         }
     }
     if (config_.approved) {
-        const std::vector<MemberKey> more = config_.approved();
-        keys.insert(keys.end(), more.begin(), more.end());
+        const std::vector<KeyDigest> more = config_.approved();
+        all.insert(all.end(), more.begin(), more.end());
     }
-    std::vector<Known> result;
-    for (const MemberKey &key : keys) {
-        const bool seen = std::any_of(result.begin(), result.end(), [&](const Known &each) { return each.key == key; });
-        if (key != own_key_ && !seen && result.size() < GM_RUNTIME_TLS_MAX_PEERS) {
-            result.push_back({key, digest_of(key)});
+    std::vector<KeyDigest> result;
+    for (const KeyDigest &digest : all) {
+        if (digest != own_digest_ && !contains(result, digest) && result.size() < GM_RUNTIME_TLS_MAX_PEERS) {
+            result.push_back(digest);
         }
     }
     return result;
 }
 
-std::vector<MemberNetwork::Known> MemberNetwork::missing() const {
-    std::vector<Known> all = known();
+std::vector<KeyDigest> MemberNetwork::missing() const {
+    std::vector<KeyDigest> all = known();
     const std::lock_guard lock(mutex_);
-    std::erase_if(all, [&](const Known &each) { return places_.count(each.key) != 0u; });
+    for (const auto &place : places_) {
+        std::erase(all, digest_of(place.first));
+    }
     return all;
+}
+
+MemberNetwork::Known MemberNetwork::identify(const gm_runtime_tls_session *tls) {
+    Known other;
+    require(gm_runtime_tls_peer_spki(tls, {other.digest.data(), other.digest.size()}), "reading the other key");
+    require(gm_runtime_tls_peer_public_key(tls, {other.key.data(), other.key.size()}), "reading the other key");
+    return other;
 }
 
 void MemberNetwork::listen_loop() {
@@ -207,19 +225,15 @@ void MemberNetwork::dial_loop() {
     std::minstd_rand engine(std::random_device{}());
     std::uniform_real_distribution<double> random(0.0, 1.0);
     ReconnectBackoff backoff;
-    std::vector<MemberKey> before;
+    std::vector<KeyDigest> before;
     while (!stop_) {
         try {
-            const std::vector<Known> wanted = missing();
-            std::vector<MemberKey> keys;
-            for (const Known &each : wanted) {
-                keys.push_back(each.key);
-            }
+            const std::vector<KeyDigest> wanted = missing();
             // Somebody new to look for: start again with short pauses.
-            if (std::any_of(keys.begin(), keys.end(), [&](const MemberKey &key) { return std::find(before.begin(), before.end(), key) == before.end(); })) {
+            if (std::any_of(wanted.begin(), wanted.end(), [&](const KeyDigest &digest) { return !contains(before, digest); })) {
                 backoff.reset();
             }
-            before = keys;
+            before = wanted;
             if (!wanted.empty() && config_.find) {
                 for (const ServerAddress &address : config_.find(stop_)) {
                     if (stop_ || missing().empty()) {
@@ -240,7 +254,7 @@ void MemberNetwork::dial_loop() {
 
 // Nobody can say who is at an address before the handshake.
 void MemberNetwork::dial(const ServerAddress &address) {
-    const std::vector<Known> allowed = known();
+    const std::vector<KeyDigest> allowed = known();
     if (allowed.empty()) {
         return;
     }
@@ -252,26 +266,21 @@ void MemberNetwork::dial(const ServerAddress &address) {
     if (gm_runtime_tcp_set_timeout(made, static_cast<uint32_t>(config_.io_timeout.count())) != GM_OK) {
         return;
     }
-    std::vector<uint8_t> digests;
-    for (const Known &each : allowed) {
-        digests.insert(digests.end(), each.digest.begin(), each.digest.end());
-    }
+    const std::vector<uint8_t> digests = in_a_row(allowed);
     gm_runtime_tls_session *session = nullptr;
     if (gm_runtime_tls_client_create_any(made, config_.identity, {digests.data(), digests.size()}, &session) != GM_OK) {
         return;
     }
     std::unique_ptr<gm_runtime_tls_session, Destroy> tls(session);
-    std::array<uint8_t, GM_SPKI_DIGEST_BYTES> digest{};
-    if (gm_runtime_tls_handshake(session) != GM_OK || gm_runtime_tls_peer_spki(session, {digest.data(), digest.size()}) != GM_OK) {
+    if (gm_runtime_tls_handshake(session) != GM_OK) {
         return; // A stranger, an older version, or this computer itself.
     }
-    const std::vector<Known> wanted = missing();
-    const auto found = std::find_if(wanted.begin(), wanted.end(), [&](const Known &each) { return each.digest == digest; });
-    if (found == wanted.end()) {
+    const Known other = identify(session);
+    if (!contains(missing(), other.digest)) {
         return; // There is a session with it already.
     }
     if (config_.reached) {
-        config_.reached(found->key, address);
+        config_.reached(other.key, address);
     }
     add(socket.release(), tls.release(), true);
 }
@@ -312,16 +321,13 @@ void MemberNetwork::run(Connection &connection) {
     std::string name = "another computer";
     try {
         gm_runtime_tcp_socket *socket = connection.socket.get();
-        const std::vector<Known> allowed = known();
+        const std::vector<KeyDigest> allowed = known();
         if (!connection.tls) {
             if (allowed.empty()) {
                 return;
             }
             require(gm_runtime_tcp_set_timeout(socket, static_cast<uint32_t>(config_.io_timeout.count())), "setting a time limit");
-            std::vector<uint8_t> digests;
-            for (const Known &each : allowed) {
-                digests.insert(digests.end(), each.digest.begin(), each.digest.end());
-            }
+            const std::vector<uint8_t> digests = in_a_row(allowed);
             gm_runtime_tls_session *made = nullptr;
             require(gm_runtime_tls_server_create_any(socket, config_.identity, {digests.data(), digests.size()}, &made), "TLS");
             connection.tls.reset(made);
@@ -329,14 +335,10 @@ void MemberNetwork::run(Connection &connection) {
                 return; // A stranger, or only a test of the port. Not worth a line each.
             }
         }
-        std::array<uint8_t, GM_SPKI_DIGEST_BYTES> digest{};
-        require(gm_runtime_tls_peer_spki(connection.tls.get(), {digest.data(), digest.size()}), "reading the other key");
-        const std::vector<Known> now = known(); // The group may have changed during the handshake.
-        const auto found = std::find_if(now.begin(), now.end(), [&](const Known &each) { return each.digest == digest; });
-        if (found == now.end()) {
+        connection.other = identify(connection.tls.get());
+        if (!contains(known(), connection.other.digest)) { // The group may have changed during the handshake.
             return;
         }
-        connection.other = *found;
         char host[64]{};
         uint16_t port = 0u;
         require(gm_runtime_tcp_peer_ipv4(socket, host, sizeof(host), &port), "reading the address");
@@ -362,8 +364,7 @@ void MemberNetwork::run(Connection &connection) {
         config.boot_id = config_.boot_id;
         require(gm_runtime_udp_local_port(udp, &config.udp_port), "reading the UDP port");
         config.admit = [this](const MemberKey &key) {
-            const std::vector<MemberKey> approved = config_.approved ? config_.approved() : std::vector<MemberKey>{};
-            return config_.admit && std::find(approved.begin(), approved.end(), key) != approved.end() && config_.admit(key);
+            return config_.admit && config_.approved && contains(config_.approved(), digest_of(key)) && config_.admit(key);
         };
         config.log = [this, name](const std::string &line) { log(name + ": " + line); };
         connection.channel = std::make_unique<MemberChannel>(connection.tls.get(), config, groups_, connection);
