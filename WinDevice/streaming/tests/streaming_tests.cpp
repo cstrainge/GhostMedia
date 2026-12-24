@@ -1386,7 +1386,10 @@ void test_microphone_regranted() {
     bool ended = false;
     uint32_t begins_before_repeat = 0u;
     uint32_t begins_after_repeat = 0u;
-    with_microphone(server, make_config(server, server_identity, client), microphone, milliseconds(4300), [&] {
+    StreamConfig config = make_config(server, server_identity, client);
+    // At 500 ms this long run would use up the 8 challenges that a stream may send in a minute.
+    config.path_refresh_interval = milliseconds(800);
+    with_microphone(server, config, microphone, milliseconds(4300), [&] {
         const auto wait = [] { std::this_thread::sleep_for(milliseconds(650)); };  // Two pings.
         microphone.current = 1u;
         wait();

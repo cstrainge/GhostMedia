@@ -12,6 +12,7 @@
 namespace ghostmedia::win {
 namespace {
 
+constexpr std::chrono::seconds kProvedFor{30};
 constexpr size_t kMaxChallengeAttempts = 3u;
 constexpr size_t kMaxChallengesPerMinute = 8u;
 constexpr auto kOldEpochGrace = std::chrono::milliseconds(GM_REKEY_GRACE_MS);
@@ -34,21 +35,24 @@ MediaChannel::Epoch::~Epoch() {
     SecureZeroMemory(&reverse, sizeof(reverse));
 }
 
-MediaChannel::MediaChannel(const MediaLink &link, uint32_t stream_id, uint32_t audio_direction, uint32_t key_epoch)
-    : link_(link), stream_id_(stream_id), audio_direction_(audio_direction), keys_installed_(Clock::now()),
+MediaChannel::MediaChannel(const MediaLink &link, uint32_t stream_id, uint32_t audio_direction, uint32_t key_epoch, uint32_t kind)
+    : link_(link), stream_id_(stream_id), audio_direction_(audio_direction), kind_(kind), keys_installed_(Clock::now()),
       epoch_(make_epoch(key_epoch)), refresh_started_(keys_installed_) {}
 
 MediaChannel::EpochPtr MediaChannel::make_epoch(uint32_t id) const {
     const auto created = std::make_shared<Epoch>();
     created->id = id;
-    created->forward = derive_stream_keys(link_.tls, link_.session_id, stream_id_, GM_MEDIA_DIRECTION_WIN_TO_APPLE, id,
-                                          link_.client_digest, link_.server_digest);
-    created->reverse = derive_stream_keys(link_.tls, link_.session_id, stream_id_, GM_MEDIA_DIRECTION_APPLE_TO_WIN, id,
-                                          link_.server_digest, link_.client_digest);
+    const uint32_t back = link_.own_direction == GM_MEDIA_DIRECTION_WIN_TO_APPLE ? GM_MEDIA_DIRECTION_APPLE_TO_WIN : GM_MEDIA_DIRECTION_WIN_TO_APPLE;
+    created->forward = derive_stream_keys(link_.tls, link_.session_id, stream_id_, link_.own_direction, id, link_.own_digest,
+                                          link_.peer_digest, link_.members);
+    created->reverse = derive_stream_keys(link_.tls, link_.session_id, stream_id_, back, id, link_.peer_digest, link_.own_digest,
+                                          link_.members);
     // The sequence must never wrap, so redraw the rare values near the top.
+    uint64_t first = 0u;
     do {
-        fill_random(reinterpret_cast<uint8_t *>(&created->next_sequence), sizeof(created->next_sequence));
-    } while (created->next_sequence > UINT64_MAX - UINT32_MAX);
+        fill_random(reinterpret_cast<uint8_t *>(&first), sizeof(first));
+    } while (first > UINT64_MAX - UINT32_MAX);
+    created->next_sequence = first;
     return created;
 }
 
@@ -97,14 +101,14 @@ MediaChannel::EpochPtr MediaChannel::find_epoch(uint32_t id) {
 gm_status MediaChannel::send(Epoch &keys, uint32_t kind, uint64_t timestamp, gm_bytes payload) {
     gm_media_header header{};
     header.kind = kind;
-    header.direction = GM_MEDIA_DIRECTION_WIN_TO_APPLE;
+    header.direction = link_.own_direction;
     std::memcpy(header.session_id, link_.session_id.data(), link_.session_id.size());
     header.stream_id = stream_id_;
     header.key_epoch = keys.id;
     header.sequence = keys.next_sequence++;
     header.media_timestamp = timestamp;
     const std::vector<uint8_t> datagram =
-        seal_datagram(header, payload, kind == GM_MEDIA_KIND_AUDIO ? keys.forward.media_key : keys.forward.path_key);
+        seal_datagram(header, payload, kind == GM_MEDIA_KIND_AUDIO || kind == GM_MEDIA_KIND_FEEDBACK ? keys.forward.media_key : keys.forward.path_key);
     return gm_runtime_udp_send_to(link_.udp, link_.host.c_str(), link_.port,
                                   gm_bytes{datagram.data(), datagram.size()});
 }
@@ -131,6 +135,9 @@ void MediaChannel::send_challenge() {
 }
 
 bool MediaChannel::poll_path(Clock::time_point now) {
+    if (!proves_path()) {
+        return true; // The other end does it, and stops the stream if it fails.
+    }
     std::unique_lock lock(mutex_);
     if (!refresh_started_) {
         if (now - last_validated_ < link_.refresh_interval) {
@@ -161,14 +168,30 @@ bool MediaChannel::ready() {
     return !next_epoch_ && paths_validated_ != 0u;
 }
 
+bool MediaChannel::peer_is_proved() {
+    const std::lock_guard lock(mutex_);
+    return paths_validated_ != 0u && Clock::now() - last_validated_ < kProvedFor;
+}
+
+// The other end now uses these keys, so they become the ones to send with here as well.
+void MediaChannel::follow_keys(const EpochPtr &used) {
+    const std::lock_guard lock(mutex_);
+    if (next_epoch_ == used) {
+        old_epoch_ = std::exchange(epoch_, std::exchange(next_epoch_, nullptr));
+        old_epoch_expires_ = Clock::now() + kOldEpochGrace;
+        ++rekeys_;
+    }
+}
+
 std::optional<uint32_t> MediaChannel::open(gm_bytes datagram, const gm_media_header &header,
                                            std::vector<uint8_t> &payload) {
-    if (header.direction != GM_MEDIA_DIRECTION_APPLE_TO_WIN ||
-        gm_media_header_check_stream(&header, stream_id_, audio_direction_) != GM_OK ||
+    if (header.direction == link_.own_direction ||
+        (link_.members ? gm_member_media_check(&header, stream_id_, kind_, audio_direction_)
+                       : gm_media_header_check_stream(&header, stream_id_, audio_direction_)) != GM_OK ||
         std::memcmp(header.session_id, link_.session_id.data(), link_.session_id.size()) != 0) {
         return std::nullopt;
     }
-    const bool is_path = header.kind == GM_MEDIA_KIND_PATH_RESPONSE;
+    const bool is_path = header.kind == GM_MEDIA_KIND_PATH_RESPONSE || header.kind == GM_MEDIA_KIND_PATH_CHALLENGE;
     const EpochPtr keys = find_epoch(header.key_epoch);
     uint32_t replay_result = 0u;
     if (!keys || !open_datagram(datagram, header, is_path ? keys->reverse.path_key : keys->reverse.media_key, payload) ||
@@ -176,9 +199,22 @@ std::optional<uint32_t> MediaChannel::open(gm_bytes datagram, const gm_media_hea
         replay_result != GM_REPLAY_ACCEPTED) {
         return std::nullopt;
     }
+    if (header.kind == GM_MEDIA_KIND_PATH_CHALLENGE) {
+        {
+            const std::lock_guard lock(mutex_);
+            last_validated_ = Clock::now();
+            ++paths_validated_;
+            path_changed_.notify_all();
+        }
+        (void)send(*keys, GM_MEDIA_KIND_PATH_RESPONSE, 0u, gm_bytes{payload.data(), payload.size()});
+        return std::nullopt;
+    }
     if (is_path) {
         accept_path_response(payload, *keys);
         return std::nullopt;
+    }
+    if (!proves_path()) {
+        follow_keys(keys);
     }
     return keys->id;
 }

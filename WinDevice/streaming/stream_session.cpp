@@ -926,9 +926,9 @@ void StreamSession::connect() {
     link.port = self.server_udp_port;
     link.session_id = decode_session_id(hello.session_id);
     require_runtime(gm_runtime_identity_spki_sha256(
-                        self.config.identity, gm_mut_bytes{link.client_digest.data(), link.client_digest.size()}),
+                        self.config.identity, gm_mut_bytes{link.own_digest.data(), link.own_digest.size()}),
                     "client identity");
-    link.server_digest = self.config.server_digest;
+    link.peer_digest = self.config.server_digest;
     link.refresh_interval = self.config.path_refresh_interval;
     link.retry_interval = self.config.path_retry_interval;
     link.deadline = self.config.path_deadline;

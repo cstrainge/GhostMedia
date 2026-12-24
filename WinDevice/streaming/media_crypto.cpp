@@ -39,7 +39,7 @@ SessionId decode_session_id(std::string_view hex) {
 
 gm_directional_keys derive_stream_keys(gm_runtime_tls_session *tls, const SessionId &session_id,
                                        uint32_t stream_id, uint32_t direction, uint32_t key_epoch,
-                                       const SpkiDigest &sender, const SpkiDigest &receiver) {
+                                       const SpkiDigest &sender, const SpkiDigest &receiver, bool members) {
     gm_crypto_exporter_context_input input{};
     input.struct_size = sizeof(input);
     input.abi_version = GM_ABI_VERSION;
@@ -52,7 +52,7 @@ gm_directional_keys derive_stream_keys(gm_runtime_tls_session *tls, const Sessio
 
     std::array<uint8_t, GM_TLS_EXPORTER_CONTEXT_BYTES> context{};
     size_t written = 0u;
-    require_ok(gm_crypto_build_exporter_context(
+    require_ok((members ? gm_member_exporter_context : gm_crypto_build_exporter_context)(
                    &input, gm_mut_bytes{context.data(), context.size()}, &written),
                "exporter context");
     std::array<uint8_t, GM_TLS_EXPORTER_OUTPUT_BYTES> output{};

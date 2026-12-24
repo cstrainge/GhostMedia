@@ -262,6 +262,33 @@ void test_headers() {
     };
     constexpr uint32_t to_apple = GM_MEDIA_DIRECTION_WIN_TO_APPLE;
     constexpr uint32_t to_win = GM_MEDIA_DIRECTION_APPLE_TO_WIN;
+    // Between members only the way of the audio counts, whichever end sends it.
+    for (const uint32_t audio : {uint32_t{to_apple}, uint32_t{to_win}}) {
+        const uint32_t back = audio == to_apple ? uint32_t{to_win} : uint32_t{to_apple};
+        const auto member = [&](uint32_t kind, uint32_t direction, uint32_t length, uint32_t stream_kind) {
+            gm_media_header header{};
+            header.struct_size = sizeof(header);
+            header.abi_version = GM_ABI_VERSION;
+            header.kind = kind;
+            header.direction = direction;
+            header.stream_id = 2u;
+            header.key_epoch = 1u;
+            header.payload_length = length;
+            check(gm_member_media_check(&header, 4u, stream_kind, audio) == GM_BAD_MESSAGE, "another member stream's packet");
+            return gm_member_media_check(&header, 2u, stream_kind, audio) == GM_OK;
+        };
+        check(member(GM_MEDIA_KIND_AUDIO, audio, 960u, GM_GROUP_SOUND) && !member(GM_MEDIA_KIND_AUDIO, back, 960u, GM_GROUP_SOUND), "sound goes one way");
+        check(member(GM_MEDIA_KIND_AUDIO, audio, 480u, GM_GROUP_MICROPHONE) && !member(GM_MEDIA_KIND_AUDIO, audio, 960u, GM_GROUP_MICROPHONE),
+              "a microphone has one length");
+        for (const uint32_t kind : {uint32_t{GM_GROUP_SOUND}, uint32_t{GM_GROUP_MICROPHONE}}) {
+            check(member(GM_MEDIA_KIND_PATH_CHALLENGE, audio, 12u, kind) && !member(GM_MEDIA_KIND_PATH_CHALLENGE, back, 12u, kind), "the sender challenges");
+            check(member(GM_MEDIA_KIND_PATH_RESPONSE, back, 12u, kind) && !member(GM_MEDIA_KIND_PATH_RESPONSE, audio, 12u, kind), "the receiver answers");
+        }
+        check(member(GM_MEDIA_KIND_FEEDBACK, back, GM_FEEDBACK_PAYLOAD_BYTES, GM_GROUP_SOUND) &&
+                  !member(GM_MEDIA_KIND_FEEDBACK, audio, GM_FEEDBACK_PAYLOAD_BYTES, GM_GROUP_SOUND) &&
+                  !member(GM_MEDIA_KIND_FEEDBACK, back, GM_FEEDBACK_PAYLOAD_BYTES, GM_GROUP_MICROPHONE),
+              "only sound has feedback");
+    }
     check(check_stream(GM_MEDIA_KIND_AUDIO, to_win, 480u, 2u, to_win) == GM_OK, "microphone audio fits its stream");
     check(check_stream(GM_MEDIA_KIND_AUDIO, to_apple, 960u, 2u, to_apple) == GM_OK, "speaker audio fits its stream");
     check(check_stream(GM_MEDIA_KIND_AUDIO, to_apple, 960u, 2u, to_win) == GM_BAD_MESSAGE, "speaker audio on the microphone");
