@@ -1,7 +1,9 @@
 import Foundation
+import GhostMediaClipboard
 import GhostMediaAppleSecurity
 @testable import GhostMediaAudio
 import GhostMediaProtocolBridge
+import GhostMediaVideo
 import Testing
 
 @testable import GhostMediaReceiver
@@ -95,6 +97,13 @@ private final class Station: @unchecked Sendable {
     let identity: AppleOutputIdentity
     let groups: GroupHolder
     let microphone = QuietMicrophone()
+    // Set these before the session.
+    var camera: LiveCamera?
+    var clipboard: LiveClipboard?
+    var port: UInt16 = 0  // Where the acceptor listens.
+    var acceptor: ConnectionAcceptor?
+    /// Gets the first bytes of a video connection to this computer.
+    var onVideo: @Sendable (SecureConnection) -> Void = { _ in }
     private let devices: [MemberDevice]
     private let socket: UDPSocket
     private let hub: MediaHub
@@ -116,11 +125,20 @@ private final class Station: @unchecked Sendable {
         _ connection: SecureConnection, peer: Data, isOpener: Bool, timing: MemberMedia.Timing
     ) {
         let started = Handover(connection)
+        let (host, port, identity) = (connection.host, port, identity)
+        let dial: @Sendable () throws -> SecureConnection = {
+            try SecureConnection(
+                connectingTo: host, port: port, identity: identity,
+                allowedSPKIDigests: [ProtocolCore.spkiDigest(forPublicKey: peer)], timeoutMilliseconds: 2_000)
+        }
+        let devices = MemberDevices(
+            list: { [devices] in devices }, microphone: microphone, camera: camera, clipboard: clipboard,
+            dial: isOpener ? dial : nil)
         Thread { [self] in
             do {
                 let streams = MemberStreams(
                     identity: identity, socket: socket, hub: hub,
-                    devices: MemberDevices(list: { [devices] in devices }, microphone: microphone),
+                    devices: devices,
                     mediaTiming: timing, onEvent: { [unowned self] in note("\($0)") })
                 let channel = try MemberChannel(
                     started.connection,
@@ -134,6 +152,7 @@ private final class Station: @unchecked Sendable {
                 }
                 note("end \(why)")
             } catch { note("failed \(error)") }
+            acceptor?.cancel()
             done.signal()
         }.start()
     }
@@ -187,31 +206,44 @@ private func group(_ first: Station, _ second: Station, revision: UInt32 = 1, ro
 }
 
 /// The first computer connects to the second.
-private func pair(timing: MemberMedia.Timing = .init()) throws -> (Station, Station) {
+private func pair(
+    timing: MemberMedia.Timing = .init(), prepare: (Station, Station) throws -> Void = { _, _ in }
+) throws -> (Station, Station) {
     let first = try Station(devices: [
         .init(id: 11, kind: .sound, part: .provides, state: .ready, label: "Sound"),
         .init(id: 12, kind: .sound, part: .uses, state: .ready, label: "Speakers"),
         .init(id: 13, kind: .microphone, part: .uses, state: .ready, label: "Virtual microphone"),
+        .init(id: 14, kind: .camera, part: .uses, state: .ready, label: "Virtual camera"),
+        .init(id: 15, kind: .camera, part: .provides, state: .ready, label: "Camera"),
     ])
     let second = try Station(devices: [
         .init(id: 22, kind: .sound, part: .uses, state: .ready, label: "Speakers"),
         .init(id: 23, kind: .sound, part: .provides, state: .ready, label: "Sound"),
         .init(id: 24, kind: .microphone, part: .provides, state: .ready, label: "Microphone"),
+        .init(id: 25, kind: .camera, part: .provides, state: .ready, label: "Camera"),
+        .init(id: 26, kind: .camera, part: .uses, state: .ready, label: "Virtual camera"),
     ])
     let signed = try group(first, second, routes: [
         GroupRoute(kind: .sound, from: 0, to: 1, fromDevice: 11, toDevice: 22),
         GroupRoute(kind: .sound, from: 1, to: 0, fromDevice: 23, toDevice: 12),
         GroupRoute(kind: .microphone, from: 1, to: 0, fromDevice: 24, toDevice: 13),
+        GroupRoute(kind: .camera, from: 1, to: 0, fromDevice: 25, toDevice: 14),
+        GroupRoute(kind: .camera, from: 0, to: 1, fromDevice: 15, toDevice: 26),
+        GroupRoute(kind: .clipboard, from: 0, to: GroupRoute.nobody),
+        GroupRoute(kind: .clipboard, from: 1, to: GroupRoute.nobody),
     ])
     for station in [first, second] {
         try station.groups.accept(signed, from: first.identity.publicKey, ownKey: station.identity.publicKey)
     }
     let listener = try TCPSocket.listen(port: 0, timeoutMilliseconds: 2_000)
     let port = try listener.localPort()
+    (first.port, second.port) = (port, port)
+    try prepare(first, second)
     let allowed = first.identity.spkiDigest
     let waiting = ConnectionAcceptor(
-        listener: listener, identity: second.identity, allowedSPKIDigests: { [allowed] }, timeoutMilliseconds: 2_000)
-    defer { waiting.cancel() }
+        listener: listener, identity: second.identity, allowedSPKIDigests: { [allowed] }, timeoutMilliseconds: 2_000,
+        onVideo: second.onVideo, onClipboard: { [clipboard = second.clipboard] in clipboard?.attach($0) })
+    second.acceptor = waiting
     Thread {
         do {
             let connection = try SecureConnection(
@@ -297,6 +329,107 @@ private func pair(timing: MemberMedia.Timing = .init()) throws -> (Station, Stat
     first.finish()
     second.finish()
     #expect(first.notes.last == "end test over")
+}
+
+private func readFrame(_ video: SecureConnection) throws {
+    let header = try video.read(count: 24)
+    #expect(header.prefix(4) == Data("GMVF".utf8))
+    _ = try video.read(count: header[8..<12].reduce(0) { $0 << 8 | Int($1) })
+}
+
+private func eventually(_ condition: () -> Bool) -> Bool {
+    for _ in 0..<1_000 where !condition() { Thread.sleep(forTimeInterval: 0.005) }
+    return condition()
+}
+
+/// The camera is on the computer that opened the session, or on the other one. Whoever has it,
+/// the connection for the pictures comes from the opener.
+@Test(arguments: [true, false]) func theCameraServesEitherEndOfASession(openerHasCamera: Bool) throws {
+    let capture = SharedCamera(), camera = LiveCamera(capture: capture)
+    camera.setPermitted(true)
+    LiveCamera.warmUp
+    let token = Data(repeating: 7, count: 32)
+    let shown = Answer<Data>(), framed = DispatchSemaphore(value: 0), over = DispatchSemaphore(value: 0)
+    let (first, second) = try pair { first, second in
+        (openerHasCamera ? first : second).camera = camera
+        second.onVideo = { connection in
+            guard openerHasCamera else { return camera.attach(connection) }
+            shown.value = try? connection.read(count: ProtocolCore.videoAttachLength)
+            shown.done.signal()
+            if (try? readFrame(connection)) != nil { framed.signal() }
+            while (try? readFrame(connection)) != nil {}
+            over.signal()
+        }
+    }
+    let (user, owner) = openerHasCamera ? (second, first) : (first, second)
+    let answer = Answer<(session: Data, stream: UInt32, token: Data?)>()
+    user.run { _, channel in
+        var open = MemberMessage.request(.streamOpen)
+        (open.streamKind, open.fromDevice, open.toDevice) = openerHasCamera ? (.camera, 15, 26) : (.camera, 25, 14)
+        open.videoProfile = MemberVideoProfile(width: 1_280, height: 720, framesPerSecond: 30)
+        channel.request(open) { opened in
+            guard opened.form == .result else { return user.note("refused \(opened.errorCode)") }
+            var start = MemberMessage.request(.streamStart)
+            start.streamID = opened.streamID
+            if openerHasCamera { try start.setAttachToken(token) }
+            channel.request(start) {
+                answer.value = (channel.sessionID, opened.streamID, $0.attachToken)
+                answer.done.signal()
+            }
+        }
+    }
+    try #require(answer.done.wait(timeout: .now() + 5) == .success, "\(user.notes) \(owner.notes)")
+    let (session, stream, given) = answer.value!
+    if openerHasCamera {
+        try #require(shown.done.wait(timeout: .now() + 5) == .success)
+        #expect(try ProtocolCore.parseVideoAttach(shown.value!)
+            == VideoAttach(sessionID: session, streamID: stream, token: token))
+        #expect(given == nil && framed.wait(timeout: .now() + 5) == .success)
+    } else {
+        let video = try SecureConnection(
+            connectingTo: "127.0.0.1", port: second.port, identity: first.identity,
+            allowedSPKIDigests: [second.identity.spkiDigest], timeoutMilliseconds: 2_000)
+        try video.tls.sendAll(ProtocolCore.encode(
+            VideoAttach(sessionID: session, streamID: stream, token: #require(given))))
+        try readFrame(video)
+    }
+    #expect(eventually { capture.heights == [720] })
+    // The owner takes the permission away, and the user hears of it.
+    camera.setPermitted(false)
+    #expect(owner.waits(for: "stoppedSending(streamID: \(stream))"))
+    #expect(eventually { capture.heights == [720, 0] })
+    if openerHasCamera { #expect(over.wait(timeout: .now() + 5) == .success) }
+    first.run { _, channel in try channel.close(reason: "test over") }
+    first.finish()
+    second.finish()
+}
+
+@Test func theClipboardIsSharedAndComesBackAfterALostConnection() throws {
+    let boards = [SharedBoard(), SharedBoard()]
+    let clipboards = boards.map { LiveClipboard(pasteboard: $0) }
+    clipboards.forEach { $0.setPermitted(true) }
+    let (first, second) = try pair { (first, second) in
+        (first.clipboard, second.clipboard) = (clipboards[0], clipboards[1])
+    }
+    first.run { streams, _ in streams.openClipboard() }
+    #expect(first.waits(for: "sending(streamID: 1") && second.waits(for: "sending(streamID: 1"))
+    func crosses(_ text: String, from: Int) -> Bool {
+        boards[from].copy(text)
+        return eventually { boards[1 - from].read(.text) == Data(text.utf8) }
+    }
+    Thread.sleep(forTimeInterval: 0.5)  // Both first offers.
+    #expect(crosses("from the opener", from: 0))
+    #expect(crosses("from the other", from: 1))
+    // Ends its connection, but not the stream. The opener starts it again after 2 seconds.
+    clipboards[1].stop()
+    let began = first.notes.count
+    #expect(eventually { first.notes.count > began })
+    Thread.sleep(forTimeInterval: 0.5)
+    #expect(crosses("again", from: 0) && crosses("and back", from: 1))
+    first.run { _, channel in try channel.close(reason: "test over") }
+    first.finish()
+    second.finish()
+    #expect(first.notes.last == "end test over" && second.notes.last == "end test over")
 }
 
 private let environment = ProcessInfo.processInfo.environment

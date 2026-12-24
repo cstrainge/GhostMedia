@@ -150,8 +150,15 @@ public final class LiveClipboard: @unchecked Sendable {
     /// Serves one connection until it ends. A wrong attach returns at once.
     func attach(_ connection: SecureConnection) {
         guard let bytes = try? connection.read(count: ClipboardLimits.attachBytes),
-              let attach = try? ProtocolCore.parseClipboardAttach(bytes),
-              let mine = lock.withLock({ () -> Run? in
+              let attach = try? ProtocolCore.parseClipboardAttach(bytes)
+        else { return }
+        serve(connection, as: attach)
+    }
+
+    /// The same for a connection that this Mac opened. `attach` has the token that `start`
+    /// returned here, not the one that the other computer wanted to see.
+    func serve(_ connection: SecureConnection, as attach: ClipboardAttach) {
+        guard let mine = lock.withLock({ () -> Run? in
                   guard let owner = sessions[attach.sessionID]?.owner,
                         sessions[attach.sessionID]!.ticket.use(
                             sessionID: attach.sessionID, streamID: attach.streamID,

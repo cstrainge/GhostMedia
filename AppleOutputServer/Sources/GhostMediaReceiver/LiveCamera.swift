@@ -109,12 +109,19 @@ public final class LiveCamera: @unchecked Sendable {
         return ticket.token
     }
 
-    /// Serves one video connection until it ends. A wrong attach returns at once. Dropping
-    /// the connection closes it.
+    /// Serves one video connection that came in, until it ends. A wrong attach returns at once.
+    /// Dropping the connection closes it.
     func attach(_ connection: SecureConnection) {
         guard let bytes = try? connection.read(count: ProtocolCore.videoAttachLength),
-              let attach = try? ProtocolCore.parseVideoAttach(bytes),
-              let profile = consume(attach),
+              let attach = try? ProtocolCore.parseVideoAttach(bytes)
+        else { return }
+        serve(connection, as: attach)
+    }
+
+    /// The same for one that this Mac opened. `attach` has the token that `start` returned here,
+    /// not the one that the other computer wanted to see.
+    func serve(_ connection: SecureConnection, as attach: VideoAttach) {
+        guard let profile = consume(attach),
               (try? connection.setLowLatency()) != nil,
               let created = try? VideoSender(profile: profile, send: connection.tls.sendAll)
         else { return }

@@ -10,7 +10,7 @@ import Testing
 
 @testable import GhostMediaReceiver
 
-private final class SharedCamera: CameraCapture, @unchecked Sendable {
+final class SharedCamera: CameraCapture, @unchecked Sendable {
     private let lock = NSLock()
     private var onPicture: (@Sendable (CVPixelBuffer, UInt64) -> Void)?
     private var changes: [Int] = []
@@ -67,7 +67,7 @@ private func eventually(_ condition: () -> Bool) -> Bool {
     return condition()
 }
 
-private final class SharedBoard: Pasteboard, @unchecked Sendable {
+final class SharedBoard: Pasteboard, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 1
     private var text: Data?

@@ -25,6 +25,10 @@ public struct ClipboardAttach: Equatable, Sendable {
     public let streamID: UInt32
     /// A secret. Never log it.
     public let token: Data
+
+    public init(sessionID: Data, streamID: UInt32, token: Data) {
+        (self.sessionID, self.streamID, self.token) = (sessionID, streamID, token)
+    }
 }
 
 public enum ClipboardLimits {
@@ -147,6 +151,22 @@ extension ClipboardMessage {
 }
 
 extension ProtocolCore {
+    /// What this end sends first on a clipboard connection that it opened.
+    public static func encode(_ attach: ClipboardAttach) throws -> Data {
+        var raw = gm_clipboard_attach()
+        raw.struct_size = MemoryLayout<gm_clipboard_attach>.size
+        raw.abi_version = UInt32(GM_ABI_VERSION)
+        raw.stream_id = attach.streamID
+        try setFixedBytes(&raw.session_id, to: attach.sessionID)
+        try setFixedBytes(&raw.token, to: attach.token)
+        var output = [UInt8](repeating: 0, count: ClipboardLimits.attachBytes)
+        let status = output.withUnsafeMutableBufferPointer {
+            gm_clipboard_encode_attach(&raw, gm_mut_bytes(data: $0.baseAddress, size: $0.count))
+        }
+        try requireOK(status, operation: "gm_clipboard_encode_attach")
+        return Data(output)
+    }
+
     public static func parseClipboardAttach(_ data: Data) throws -> ClipboardAttach {
         var raw = gm_clipboard_attach()
         raw.struct_size = MemoryLayout<gm_clipboard_attach>.size

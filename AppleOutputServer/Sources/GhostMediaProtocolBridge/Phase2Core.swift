@@ -661,6 +661,10 @@ public struct VideoAttach: Equatable, Sendable {
     public let streamID: UInt32
     /// Never log this.
     public let token: Data
+
+    public init(sessionID: Data, streamID: UInt32, token: Data) {
+        (self.sessionID, self.streamID, self.token) = (sessionID, streamID, token)
+    }
 }
 
 public extension ProtocolCore {
@@ -678,6 +682,22 @@ public extension ProtocolCore {
             sessionID: withUnsafeBytes(of: attach.session_id) { Data($0) },
             streamID: attach.stream_id, token: withUnsafeBytes(of: attach.token) { Data($0) }
         )
+    }
+
+    /// What this end sends first on a video connection that it opened.
+    static func encode(_ attach: VideoAttach) throws -> Data {
+        var raw = gm_video_attach()
+        raw.struct_size = MemoryLayout<gm_video_attach>.size
+        raw.abi_version = UInt32(GM_ABI_VERSION)
+        raw.stream_id = attach.streamID
+        try setFixedBytes(&raw.session_id, to: attach.sessionID)
+        try setFixedBytes(&raw.token, to: attach.token)
+        var output = Data(count: videoAttachLength)
+        try requireOK(output.withUnsafeMutableBytes {
+            gm_video_encode_attach(
+                &raw, gm_mut_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count))
+        }, operation: "gm_video_encode_attach")
+        return output
     }
 
     static func videoFrameHeader(

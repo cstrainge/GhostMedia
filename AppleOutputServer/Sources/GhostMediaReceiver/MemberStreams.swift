@@ -2,12 +2,18 @@ import Foundation
 import GhostMediaAppleSecurity
 import GhostMediaAudio
 import GhostMediaProtocolBridge
+import GhostMediaVideo
 
 /// What this computer has for the others.
 struct MemberDevices {
     /// Everything that `device.list` shows, as it is now.
     var list: () -> [MemberDevice] = { [] }
     var microphone: (any MicrophoneSource)?
+    var camera: LiveCamera?
+    var clipboard: LiveClipboard?
+    /// Opens another connection to the computer of this session. Only the end that opened the
+    /// session needs it. Called on a thread of its own.
+    var dial: (@Sendable () throws -> SecureConnection)?
 }
 
 /// Runs the streams of one session between members. The channel's thread owns it: create it,
@@ -23,12 +29,12 @@ final class MemberStreams: MemberHandler {
         /// Sound from the other computer has begun or ended here.
         case playing(streamID: UInt32)
         case silent(streamID: UInt32)
-        /// Audio that this end sends has begun or ended. An app may still want to send, and then
-        /// has to open a stream again.
+        /// Audio or video that this end sends has begun or ended, or a shared clipboard. An app
+        /// may still want to send, and then has to open a stream again.
         case sending(streamID: UInt32, DeviceKind)
         case stoppedSending(streamID: UInt32)
-        /// The other end did not take the sound that this one offered.
-        case refused(code: String, isRetryable: Bool)
+        /// The other end did not take the sound or clipboard that this one offered.
+        case refused(DeviceKind, code: String, isRetryable: Bool)
     }
 
     private struct Stream {
@@ -37,6 +43,21 @@ final class MemberStreams: MemberHandler {
         var isStarted = false
         var hasProvedPath = false
         var firstMediaTimestamp: UInt64 = 0
+        var video: VideoProfile?
+        /// Counts the connections that this end opened for it.
+        var connection = 0
+        var startAgainAt: ContinuousClock.Instant?
+    }
+
+    /// How long to wait before a lost connection is opened again.
+    private static let retryInterval = Duration.seconds(2)
+
+    /// Tells the channel's thread which of the connections that this end opened are over.
+    private final class Finished: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [(id: UInt32, connection: Int)] = []
+        func add(_ id: UInt32, _ connection: Int) { lock.withLock { all.append((id, connection)) } }
+        func take() -> [(id: UInt32, connection: Int)] { lock.withLock { defer { all = [] }; return all } }
     }
 
     private static let pollMilliseconds: UInt32 = 20
@@ -44,6 +65,8 @@ final class MemberStreams: MemberHandler {
     private(set) var media: MemberMedia?
     private var channel: MemberChannel!
     private let ownSPKIDigest: Data
+    private let ownKey: Data
+    private let finished = Finished()
     private let socket: UDPSocket
     private let hub: MediaHub
     private let devices: MemberDevices
@@ -55,7 +78,7 @@ final class MemberStreams: MemberHandler {
         identity: AppleOutputIdentity, socket: UDPSocket, hub: MediaHub, devices: MemberDevices,
         mediaTiming: MemberMedia.Timing = .init(), onEvent: @escaping (Event) -> Void = { _ in }
     ) {
-        ownSPKIDigest = identity.spkiDigest
+        (ownSPKIDigest, ownKey) = (identity.spkiDigest, identity.publicKey)
         (self.socket, self.hub, self.devices) = (socket, hub, devices)
         (self.mediaTiming, self.onEvent) = (mediaTiming, onEvent)
     }
@@ -91,7 +114,7 @@ final class MemberStreams: MemberHandler {
         open.playoutTargetMilliseconds = playoutTargetMilliseconds
         channel.request(open) { [unowned self] opened in
             guard opened.form == .result else {
-                return onEvent(.refused(code: opened.errorCode, isRetryable: opened.isRetryable))
+                return onEvent(.refused(.sound, code: opened.errorCode, isRetryable: opened.isRetryable))
             }
             // A new configuration may have ended it before the answer came.
             guard channel.stream(opened.streamID) != nil else { return }
@@ -128,7 +151,7 @@ final class MemberStreams: MemberHandler {
             guard streams[id] != nil else { return }
             guard started.form == .result else {
                 closeStream(id)
-                return onEvent(.refused(code: started.errorCode, isRetryable: started.isRetryable))
+                return onEvent(.refused(.sound, code: started.errorCode, isRetryable: started.isRetryable))
             }
             streams[id]!.isStarted = true
             media?.send(.start(streamID: id, firstMediaTimestamp: nil))
@@ -147,15 +170,115 @@ final class MemberStreams: MemberHandler {
         }
     }
 
+    // MARK: The clipboard and the camera, which have a connection of their own
+
+    /// Shares the clipboard. Only the end that opened the session does this, and only while both
+    /// ends have the same configuration. A lost connection is opened again.
+    func openClipboard() {
+        var open = MemberMessage.request(.streamOpen)
+        open.streamKind = .clipboard
+        channel.request(open) { [unowned self] opened in
+            guard opened.form == .result else {
+                return onEvent(.refused(.clipboard, code: opened.errorCode, isRetryable: opened.isRetryable))
+            }
+            guard channel.stream(opened.streamID) != nil else { return }
+            streams[opened.streamID] = Stream(kind: .clipboard, isSentHere: true)
+            startClipboard(opened.streamID)
+        }
+    }
+
+    private func startClipboard(_ id: UInt32) {
+        var start = MemberMessage.request(.streamStart)
+        start.streamID = id
+        channel.request(start) { [unowned self] started in
+            guard streams[id] != nil else { return }
+            guard started.form == .result, let token = started.attachToken else {
+                closeStream(id)
+                return onEvent(.refused(.clipboard, code: started.errorCode, isRetryable: started.isRetryable))
+            }
+            try connect(id, showing: token)
+            streams[id]!.isStarted = true
+            onEvent(.sending(streamID: id, .clipboard))
+        }
+    }
+
+    /// Makes the device wait for a connection, and returns the token that this one has to show.
+    private func prepare(_ id: UInt32) throws -> Data {
+        guard let stream = streams[id] else { throw ReceiverError.removed }
+        if stream.kind == .camera, let camera = devices.camera, let video = stream.video {
+            return try camera.start(sessionID: channel.sessionID, streamID: id, profile: video)
+        }
+        if stream.kind == .clipboard, let clipboard = devices.clipboard {
+            return clipboard.start(
+                sessionID: channel.sessionID, streamID: id, ownKey: ownKey, peerKey: channel.peerKey)
+        }
+        throw CameraCaptureError.unavailable
+    }
+
+    /// Opens the connection on a thread of its own, shows the other end its token, and serves it.
+    private func connect(_ id: UInt32, showing token: Data) throws {
+        guard let dial = devices.dial else { throw CameraCaptureError.unavailable }
+        let own = try prepare(id)
+        streams[id]!.connection += 1
+        let (number, sessionID, kind) = (streams[id]!.connection, channel.sessionID, streams[id]!.kind)
+        let thread = Thread { [devices = Handed(devices), finished] in
+            defer { finished.add(id, number) }
+            guard let connection = try? dial() else { return }
+            if kind == .camera {
+                guard let hello = try? ProtocolCore.encode(
+                    VideoAttach(sessionID: sessionID, streamID: id, token: token)),
+                    (try? connection.tls.sendAll(hello)) != nil else { return }
+                devices.value.camera?.serve(
+                    connection, as: VideoAttach(sessionID: sessionID, streamID: id, token: own))
+            } else {
+                guard let hello = try? ProtocolCore.encode(
+                    ClipboardAttach(sessionID: sessionID, streamID: id, token: token)),
+                    (try? connection.tls.sendAll(hello)) != nil else { return }
+                devices.value.clipboard?.serve(
+                    connection, as: ClipboardAttach(sessionID: sessionID, streamID: id, token: own))
+            }
+        }
+        thread.name = "GhostMedia \(kind)"
+        thread.start()
+    }
+
+    /// The camera and the clipboard may be used from any thread.
+    private struct Handed: @unchecked Sendable {
+        let value: MemberDevices
+        init(_ value: MemberDevices) { self.value = value }
+    }
+
+    private static func profile(_ asked: MemberVideoProfile) -> VideoProfile? {
+        [VideoProfile.hd720, .hd1080].first {
+            MemberVideoProfile(
+                width: UInt32($0.width), height: UInt32($0.height),
+                framesPerSecond: UInt32($0.framesPerSecond)) == asked
+        }
+    }
+
     // MARK: Between the messages
 
     private func advance() throws {
+        for (id, connection) in finished.take()
+        where streams[id]?.kind == .clipboard && streams[id]!.isStarted && streams[id]!.connection == connection {
+            streams[id]!.startAgainAt = .now + Self.retryInterval
+        }
+        for (id, stream) in streams {
+            guard let time = stream.startAgainAt, .now >= time, channel.isInStep else { continue }
+            streams[id]!.startAgainAt = nil
+            startClipboard(id)
+        }
         if let failure = media?.failureDescription { throw ReceiverError.mediaWorkerFailed(failure) }
         for event in media?.takeEvents() ?? [] {
             switch event {
             case .pathReady(let id, _): pathReady(id)
             case .pathLost(let id): try lose(id, reason: "path_lost")
             case .rekeyDue(let id): rekey(id)
+            }
+        }
+        if let camera = devices.camera, !camera.isRunning(for: channel.sessionID) {
+            for (id, stream) in streams where stream.kind == .camera && stream.isStarted {
+                try lose(id, reason: camera.isPermitted ? "capture_ended" : "permission_withdrawn")
             }
         }
         // The device can end on its own, or macOS can take away the permission.
@@ -181,7 +304,13 @@ final class MemberStreams: MemberHandler {
     /// Ends the media at once. The stream may be started again unless it is closed.
     private func end(_ id: UInt32, closes: Bool = false) {
         guard let stream = streams[id] else { return }
-        if stream.kind == .microphone { devices.microphone?.stop(for: channel.sessionID) }
+        switch stream.kind {
+        case .microphone: devices.microphone?.stop(for: channel.sessionID)
+        case .camera: devices.camera?.stop(for: channel.sessionID)
+        case .clipboard: devices.clipboard?.stop(for: channel.sessionID)
+        default: break
+        }
+        streams[id]!.startAgainAt = nil
         media?.send(closes ? .close(streamID: id) : .stop(streamID: id))
         streams[id]!.isStarted = false
         guard stream.isStarted else { return }
@@ -236,6 +365,9 @@ final class MemberStreams: MemberHandler {
             try channel.answer(.result(.streamRekey)) { [unowned self] id in
                 try media?.send(.install(streamID: id, epoch: keys(id, request.keyEpoch, isSentHere: false)))
             }
+        case .cameraKeyframe:
+            devices.camera?.requestKeyframe(for: channel.sessionID)
+            try channel.answer(.result(.cameraKeyframe))
         default: try channel.refuse("DEVICE_UNAVAILABLE", isRetryable: true)
         }
     }
@@ -266,6 +398,22 @@ final class MemberStreams: MemberHandler {
                 streams[id] = Stream(kind: .microphone, isSentHere: true)
                 try media?.send(.transmit(streamID: id, kind: .microphone, epoch: keys(id, 1, isSentHere: true)))
             }
+        case .camera where devices.camera != nil && isWorking(request.fromDevice, .camera, .provides):
+            guard let video = Self.profile(request.videoProfile) else {
+                return try channel.refuse("UNSUPPORTED_PROFILE")
+            }
+            // One picture size and connection for each session.
+            guard !streams.values.contains(where: { $0.kind == .camera }) else {
+                return try channel.refuse("RESOURCE_BUSY", isRetryable: true)
+            }
+            try channel.answer(.result(.streamOpen)) { [unowned self] id in
+                streams[id] = Stream(kind: .camera, isSentHere: true)
+                streams[id]!.video = video
+            }
+        case .clipboard where devices.clipboard != nil:
+            try channel.answer(.result(.streamOpen)) { [unowned self] id in
+                streams[id] = Stream(kind: .clipboard, isSentHere: true)
+            }
         default: try channel.refuse("DEVICE_UNAVAILABLE", isRetryable: true)
         }
     }
@@ -282,6 +430,15 @@ final class MemberStreams: MemberHandler {
                 answer.firstMediaTimestamp = try microphone.start(for: channel.sessionID) { [weak media] in
                     media?.transmit($0, on: id)
                 }
+            } catch {
+                return try channel.refuse("DEVICE_UNAVAILABLE", isRetryable: true)
+            }
+        }
+        if stream.kind == .camera || stream.kind == .clipboard {
+            do {
+                // The other end's token means that this end opens the connection.
+                if let token = request.attachToken { try connect(id, showing: token) }
+                else { try answer.setAttachToken(prepare(id)) }
             } catch {
                 return try channel.refuse("DEVICE_UNAVAILABLE", isRetryable: true)
             }

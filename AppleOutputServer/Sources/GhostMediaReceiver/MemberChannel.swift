@@ -118,6 +118,8 @@ final class MemberChannel {
     // MARK: For the owner
 
     /// Queues a request. If it cannot be made at all, `answer` gets an error at once.
+    var peerKey: Data { configuration.peerKey }
+
     func request(_ message: MemberMessage, answer: Answer? = nil) {
         // A ping must not wait behind a stream that takes long to open.
         queue.insert((message, answer), at: message.kind == .ping ? 0 : queue.count)
