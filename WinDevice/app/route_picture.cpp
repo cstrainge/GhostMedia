@@ -376,6 +376,14 @@ void RoutePicture::draw(HDC target, const Drawing &how, HFONT text, HFONT headin
             graphics.DrawBezier(&pen, static_cast<INT>(at[0].x), static_cast<INT>(at[0].y), static_cast<INT>(at[1].x), static_cast<INT>(at[1].y),
                                 static_cast<INT>(at[2].x), static_cast<INT>(at[2].y), static_cast<INT>(at[3].x), static_cast<INT>(at[3].y));
         };
+        // Every line ends level, so its arrow lies flat, with the tip at the edge of the dot.
+        const auto arrow = [&](POINT end, bool to_right, const Color &color, int size) {
+            const int back = to_right ? -1 : 1;
+            const int tip = static_cast<int>(end.x) + back * scaled(5), y = static_cast<int>(end.y);
+            const Point corners[]{{tip, y}, {tip + back * size, y - size * 3 / 5}, {tip + back * size, y + size * 3 / 5}};
+            const SolidBrush fill(color);
+            graphics.FillPolygon(&fill, corners, 3);
+        };
         for (size_t index = 0u; index < lines_.size(); ++index) {
             if (how.moved == index) {
                 continue; // It hangs on the mouse.
@@ -383,8 +391,13 @@ void RoutePicture::draw(HDC target, const Drawing &how, HFONT text, HFONT headin
             const Line &each = lines_[index];
             const bool selected = how.selected == index;
             const bool ready = each.state == GM_ROUTE_READY;
-            line(curve(each), ready ? kind_color(ports_[each.from].port.kind) : kWaiting,
-                 static_cast<float>(scaled(selected ? 5 : 2)), !ready);
+            const Color color = ready ? kind_color(ports_[each.from].port.kind) : kWaiting;
+            const int size = scaled(selected ? 18 : 13);
+            line(curve(each), color, static_cast<float>(scaled(selected ? 5 : 2)), !ready);
+            arrow(end_of(each.to), !ports_[each.to].left, color, size);
+            if (ports_[each.to].left) { // A clipboard goes both ways.
+                arrow(end_of(each.from), false, color, size);
+            }
         }
         for (size_t index = 0u; index < ports_.size(); ++index) {
             const Port &each = ports_[index];
@@ -399,7 +412,12 @@ void RoutePicture::draw(HDC target, const Drawing &how, HFONT text, HFONT headin
         if (how.dragged) {
             const POINT start = end_of(*how.dragged);
             const bool left = ports_[*how.dragged].left;
-            line(curve(left ? start : how.mouse, left ? how.mouse : start, false), kind_color(ports_[*how.dragged].port.kind), static_cast<float>(scaled(3)), false);
+            const Color color = kind_color(ports_[*how.dragged].port.kind);
+            line(curve(left ? start : how.mouse, left ? how.mouse : start, false), color, static_cast<float>(scaled(3)), false);
+            arrow(left ? how.mouse : start, true, color, scaled(15));
+            if (ports_[*how.dragged].port.kind == GM_GROUP_CLIPBOARD) {
+                arrow(start, false, color, scaled(15));
+            }
         }
     }
     const HGDIOBJ before = SelectObject(target, heading);

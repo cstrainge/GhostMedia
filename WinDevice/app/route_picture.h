@@ -14,8 +14,8 @@
 namespace ghostmedia::win {
 
 // The group as the routing screen shows it: a card for each computer, with what it sends on the
-// left and what it receives on the right, and a line for each connection. The clipboard has no
-// direction, so it is there once, on the left. It has no window.
+// left and what it receives on the right, and a line for each connection, with an arrow where it
+// arrives. The clipboard goes both ways, so it is there once, on the left. It has no window.
 class RoutePicture {
 public:
     struct Port {
