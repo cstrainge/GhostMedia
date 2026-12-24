@@ -3,11 +3,11 @@ import GhostMediaAppleSecurity
 import GhostMediaProtocolBridge
 import GhostMediaRuntime
 
-/// A connection from the paired client, after the pinned TLS handshake. Use it from one
-/// thread at a time.
+/// A connection to or from a paired computer, after the pinned TLS handshake. Use it from
+/// one thread at a time.
 final class SecureConnection: @unchecked Sendable {
     let host: String
-    /// Bytes already read from the client.
+    /// Bytes already read from the other computer.
     fileprivate(set) var received = Data()
 
     private let socket: TCPSocket
@@ -20,6 +20,25 @@ final class SecureConnection: @unchecked Sendable {
         let session = try AppleRuntimeTLSSession.accept(
             connection: socket.pointer, identity: identity,
             expectedClientSPKIDigest: clientSPKIDigest
+        )
+        try session.handshake()
+        self.session = session
+    }
+
+    /// Opens a connection. Blocks for at most the timeout for each step, and fails if the
+    /// computer there does not hold the expected key.
+    init(
+        connectingTo host: String, port: UInt16, identity: AppleOutputIdentity,
+        expectedSPKIDigest: Data, timeoutMilliseconds: UInt32
+    ) throws {
+        let socket = try TCPSocket.connect(
+            host: host, port: port, timeoutMilliseconds: timeoutMilliseconds
+        )
+        self.socket = socket
+        self.host = host
+        let session = try AppleRuntimeTLSSession.connect(
+            connection: socket.pointer, identity: identity,
+            expectedServerSPKIDigest: expectedSPKIDigest
         )
         try session.handshake()
         self.session = session

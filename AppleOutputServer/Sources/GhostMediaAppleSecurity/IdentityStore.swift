@@ -413,6 +413,34 @@ public final class AppleRuntimeTLSSession: @unchecked Sendable {
         return AppleRuntimeTLSSession(pointer: pointer)
     }
 
+    /// The end that opened the connection. `connection` must outlive the session.
+    public static func connect(
+        connection: OpaquePointer,
+        identity: AppleOutputIdentity,
+        expectedServerSPKIDigest: Data
+    ) throws -> AppleRuntimeTLSSession {
+        var pointer: OpaquePointer?
+        let status = expectedServerSPKIDigest.withUnsafeBytes { digestBytes in
+            gm_runtime_tls_client_create(
+                connection,
+                identity.runtimeIdentity.pointer,
+                gm_bytes(
+                    data: digestBytes.bindMemory(to: UInt8.self).baseAddress,
+                    size: digestBytes.count
+                ),
+                &pointer
+            )
+        }
+        try requireRuntimeOK(status, operation: "gm_runtime_tls_client_create")
+        guard let pointer else {
+            throw AppleCryptoError.runtimeFailure(
+                operation: "gm_runtime_tls_client_create",
+                status: "missing session"
+            )
+        }
+        return AppleRuntimeTLSSession(pointer: pointer)
+    }
+
     public func handshake() throws {
         try requireRuntimeOK(
             gm_runtime_tls_handshake(pointer),

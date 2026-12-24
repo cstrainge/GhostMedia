@@ -37,6 +37,17 @@ final class TCPSocket {
         return TCPSocket(pointer!)
     }
 
+    /// `host` is an IPv4 address. The timeout also applies to later I/O on the connection.
+    static func connect(
+        host: String, port: UInt16, timeoutMilliseconds: UInt32
+    ) throws -> TCPSocket {
+        var pointer: OpaquePointer?
+        try requireRuntime(
+            gm_runtime_tcp_connect(host, port, timeoutMilliseconds, &pointer), "connect"
+        )
+        return TCPSocket(pointer!)
+    }
+
     /// Returns nil on failure, which includes the wait timing out. The timeout also
     /// applies to later I/O on the connection.
     func accept(timeoutMilliseconds: UInt32) -> TCPSocket? {
