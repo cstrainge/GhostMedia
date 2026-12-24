@@ -1,6 +1,7 @@
 // The GhostMedia tray app: streams this PC's audio to the paired server while it runs.
 
 #include "desk_window.h"
+#include "pairing_store.h"
 #include "release_guard.h"
 #include "streamer.h"
 
@@ -11,7 +12,6 @@
 #include <windows.h>
 
 #include <shellapi.h>
-#include <shlobj.h>
 
 #include <algorithm>
 #include <memory>
@@ -21,10 +21,10 @@
 namespace {
 using namespace ghostmedia::win;
 
-constexpr wchar_t kName[] = L"GhostMedia";
-constexpr wchar_t kWindowClass[] = L"GhostMediaTray";
-constexpr wchar_t kSettingsKey[] = L"Software\\GhostMedia";
-constexpr wchar_t kDesksKey[] = L"Software\\GhostMedia\\Desks"; // One value per paired computer.
+const wchar_t *const kName = trial() ? L"GhostMedia trial" : L"GhostMedia";
+const wchar_t *const kWindowClass = trial() ? L"GhostMediaTrialTray" : L"GhostMediaTray";
+const wchar_t *const kSettingsKey = trial() ? L"Software\\GhostMedia trial" : L"Software\\GhostMedia";
+const wchar_t *const kDesksKey = trial() ? L"Software\\GhostMedia trial\\Desks" : L"Software\\GhostMedia\\Desks"; // One value per paired computer.
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr UINT kTrayMessage = WM_APP + 1u;
 constexpr UINT_PTR kRefreshTimer = 1u;
@@ -157,7 +157,9 @@ void show_menu(HWND window) {
     const HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0u, status.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
-    AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
+    if (!trial()) {
+        AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
+    }
     AppendMenuW(menu, MF_STRING | (shares_mouse() ? MF_CHECKED : 0u), kShareMouse, L"Share my mouse and keyboard");
     AppendMenuW(menu, MF_STRING | (allows_control() ? MF_CHECKED : 0u), kAllowControl, L"Let the server control this PC");
     AppendMenuW(menu, MF_STRING | (shares_clipboard() ? MF_CHECKED : 0u), kShareClipboard, L"Share my clipboard");
@@ -238,29 +240,19 @@ bool save_address_from_command_line() {
     return valid;
 }
 
-std::filesystem::path log_path() {
-    PWSTR folder = nullptr;
-    std::filesystem::path path;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder))) {
-        path = std::filesystem::path(folder) / kName / L"ghostmedia.log";
-    }
-    CoTaskMemFree(folder);
-    return path;
-}
-
 int run(HINSTANCE instance) {
     if (!save_address_from_command_line()) {
         MessageBoxW(nullptr, L"Usage: GhostMedia [--connect <ipv4> <port>]", kName, MB_ICONERROR);
         return 2;
     }
-    // One instance per user session; the Mac accepts only one connection anyway.
-    const HANDLE only = CreateMutexW(nullptr, FALSE, L"Local\\GhostMediaApp");
+    // One instance per user session.
+    const HANDLE only = CreateMutexW(nullptr, FALSE, trial() ? L"Local\\GhostMediaTrialApp" : L"Local\\GhostMediaApp");
     if (only == nullptr || GetLastError() == ERROR_ALREADY_EXISTS) {
         return 0;
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    log_file = std::make_unique<LogFile>(log_path());
+    log_file = std::make_unique<LogFile>(user_folder() / L"ghostmedia.log");
     log_file->write("GhostMedia started");
     const std::wstring host = read_text(kSettingsKey, L"Host");
     const std::wstring port = read_text(kSettingsKey, L"Port");

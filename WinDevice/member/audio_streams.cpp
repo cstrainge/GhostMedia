@@ -309,7 +309,10 @@ void AudioStreams::open(Wanted &wanted) {
             if (still != nullptr) {
                 still->next = Clock::now() + config_.open_again;
                 still->blocked = answer.retryable == 0u;
-                log(name(route.kind) + " was refused: " + answer.error_code);
+                if (still->refusal != answer.error_code) {
+                    still->refusal = answer.error_code;
+                    log(name(route.kind) + " was refused: " + answer.error_code);
+                }
             }
             return;
         }
@@ -320,6 +323,7 @@ void AudioStreams::open(Wanted &wanted) {
             return;
         }
         still->next = {};
+        still->refusal.clear();
         still->stream = make(answer.stream_id, route, true, still->source, still->sink);
     });
 }

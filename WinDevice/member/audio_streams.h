@@ -120,6 +120,7 @@ private:
         StreamPtr stream;
         bool busy = false;    // A request is on its way.
         bool blocked = false; // Refused for good, until the configuration changes.
+        std::string refusal;  // So that retries do not fill the log.
         MediaChannel::Clock::time_point next{};
     };
 

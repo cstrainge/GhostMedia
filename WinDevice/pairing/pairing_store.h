@@ -33,6 +33,10 @@ struct PairedServer {
     std::string label;
 };
 
+// With GHOSTMEDIA_TRIAL set in the environment, a new version runs beside the installed one, for
+// tests: with files, settings, a port and a pairing of its own.
+bool trial();
+
 // Where GhostMedia keeps the files of the present user.
 std::filesystem::path user_folder();
 

@@ -96,6 +96,8 @@ std::optional<SpkiDigest> decode_peer_id(std::string_view text) {
 
 PairingStore::PairingStore(std::filesystem::path directory) : directory_(std::move(directory)) {}
 
+bool trial() { return GetEnvironmentVariableW(L"GHOSTMEDIA_TRIAL", nullptr, 0u) != 0u; }
+
 std::filesystem::path user_folder() {
     // Local, not roaming: the identity belongs to this machine.
     PWSTR folder = nullptr;
@@ -105,7 +107,7 @@ std::filesystem::path user_folder() {
     if (FAILED(result)) {
         throw std::runtime_error("could not find the local application data folder");
     }
-    return path / L"GhostMedia";
+    return path / (trial() ? L"GhostMedia trial" : L"GhostMedia");
 }
 
 PairingStore PairingStore::for_current_user() { return PairingStore(user_folder()); }
