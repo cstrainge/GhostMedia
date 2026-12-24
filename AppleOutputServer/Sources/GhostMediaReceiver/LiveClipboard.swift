@@ -426,8 +426,12 @@ public final class LiveClipboard: @unchecked Sendable {
         checkReading()
         let isSharing = lock.withLock { permitted && mayRead }
         guard isSharing else { return withdraw() }
-        wasSharing = true
         let change = pasteboard.changeCount
+        guard wasSharing else {
+            // It may have been copied since the last look, but before the owner allowed this.
+            (wasSharing, lastChange) = (true, change)
+            return
+        }
         guard change != lastChange else { return }
         lastChange = change
         guard change != ourChange else { return }  // It came from another computer.

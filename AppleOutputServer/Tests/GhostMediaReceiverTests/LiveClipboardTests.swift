@@ -282,3 +282,17 @@ private final class Rig {
     try again.send(.request(change: 8, .text, onlyIfSmall: true))
     #expect(try again.next() == .data(change: 8, .text, Data("next".utf8), isLast: true))
 }
+
+@Test func whatWasCopiedJustBeforeSharingBeganIsNotAnnounced() throws {
+    let rig = try Rig(permitted: false)
+    let wire = try rig.connect()
+    for number: UInt32 in [1, 3] {
+        rig.board.copy([.text: Data("private".utf8)])
+        rig.clipboard.setPermitted(true)
+        Thread.sleep(forTimeInterval: 0.6)
+        rig.board.copy([.text: Data("shared".utf8), .png: Data([1])])
+        #expect(try wire.next() == .offer(change: number, seen: number, [.text, .png]))
+        rig.clipboard.setPermitted(false)
+        #expect(try wire.next() == .offer(change: number + 1, seen: number + 1, []))
+    }
+}
