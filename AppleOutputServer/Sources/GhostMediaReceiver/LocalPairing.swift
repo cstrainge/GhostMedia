@@ -57,7 +57,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
             try groups.forget()
         }
         return MemberConfiguration(server: .init(
-            identity: identity, groups: groups, hub: client.spkiDigest, hubLabel: client.label,
+            identity: identity, groups: groups, approved: { [client.spkiDigest: client.label] },
             tcpPort: tcpPort, udpPort: udpPort))
     }
 

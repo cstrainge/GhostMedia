@@ -9,9 +9,12 @@ final class MemberServer: @unchecked Sendable {
     struct Configuration: Sendable {
         var identity: AppleOutputIdentity
         var groups: GroupHolder
-        /// The SPKI digest of the hub that the user approved, and what they called it.
-        var hub: Data
-        var hubLabel: String
+        /// Computers outside the group that the user approved, by SPKI digest, and what they
+        /// called them: the hub to join, or on a hub those that may join.
+        var approved: @Sendable () -> [Data: String]
+        /// On a hub, once such a computer is a member. It must no longer be in `approved`, or it
+        /// would come back after the user removes it.
+        var onAdmitted: @Sendable (Data) -> Void = { _ in }
         /// Zero picks a free port.
         var tcpPort: UInt16 = 51_837
         var udpPort: UInt16 = 51_838
@@ -72,6 +75,7 @@ final class MemberServer: @unchecked Sendable {
         let peers = Peers()
         peersByKey = peers
         let (identity, groups) = (configuration.identity, configuration.groups)
+        try groups.takeOver(by: identity)  // If the app ended before it could.
         network = try MemberNetwork(
             port: configuration.tcpPort,
             configuration: .init(
@@ -91,6 +95,8 @@ final class MemberServer: @unchecked Sendable {
                             default: break
                             }
                         }
+                        // Without storage it stays a member, and tries again at the next start.
+                        if event == .groupChanged { _ = try? groups.takeOver(by: identity) }
                         if isNew { onEvent(.changed) }
                     }
                 },
@@ -99,13 +105,25 @@ final class MemberServer: @unchecked Sendable {
                     _ = peers.change(link.channel.peerKey) { $0.metrics = metrics }
                 },
                 find: find,
-                approved: { [configuration.hub] },
+                approved: { Array(configuration.approved().keys) },
+                admit: { key in
+                    guard groups.current?.configuration.hub?.publicKey == identity.publicKey else { return false }
+                    let digest = try ProtocolCore.spkiDigest(forPublicKey: key)
+                    let label = configuration.approved()[digest]
+                    try groups.edit(by: identity) { draft in
+                        if let label { draft.add(key, label: label) }
+                    }
+                    if label != nil { configuration.onAdmitted(digest) }
+                    return groups.current?.configuration.position(ofPublicKey: key) != nil
+                },
                 onVideo: { devices.camera?.attach($0) },
                 onInput: { devices.input?.attach($0) },
                 onClipboard: { devices.clipboard?.attach($0) },
                 onBegin: { key in
                     let group = groups.current?.configuration
-                    let label = group?.members.first { $0.publicKey == key }?.label ?? configuration.hubLabel
+                    let label = group?.members.first { $0.publicKey == key }?.label
+                        ?? (try? ProtocolCore.spkiDigest(forPublicKey: key)).flatMap { configuration.approved()[$0] }
+                        ?? "Computer"
                     peers.add(key, label)
                     onEvent(.joined(label: label))
                 },

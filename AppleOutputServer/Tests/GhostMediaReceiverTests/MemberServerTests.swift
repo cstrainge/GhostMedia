@@ -26,7 +26,7 @@ private final class Desk: @unchecked Sendable {
     func start(hub: Desk, finds addresses: [MemberNetwork.Address]) throws {
         server = try MemberServer(
             .init(
-                identity: identity, groups: groups, hub: hub.identity.spkiDigest, hubLabel: "Hub",
+                identity: identity, groups: groups, approved: { [hub.identity.spkiDigest: "Hub"] },
                 tcpPort: 0, udpPort: 0),
             sink: SilentOutput(), devices: .init(list: { [] }, clipboard: clipboard), find: { addresses },
             onEvent: { [unowned self] event in lock.withLock { log.append(event) } })

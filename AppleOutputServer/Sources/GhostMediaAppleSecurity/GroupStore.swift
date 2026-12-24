@@ -84,6 +84,9 @@ public struct GroupStore: Sendable {
         try save(first, for: Self.key)
     }
 
+    /// Keeps the first one of a group that this computer has just made.
+    func found(_ first: SignedGroup) throws { try save(first, for: Self.key) }
+
     /// Only when the owner leaves the group or this computer was removed from it.
     public func forget() throws { try store.set(Data(), for: Self.key) }
 
@@ -143,6 +146,16 @@ public final class GroupHolder: @unchecked Sendable {
             }
             if isNew { applied = next }
             return isNew
+        }
+    }
+
+    /// Stores what this computer signed itself, before anybody can read it here. Nil changes nothing.
+    func replace(_ next: (SignedGroup?) throws -> SignedGroup?) throws -> Bool {
+        try lock.withLock {
+            guard let next = try next(applied) else { return false }
+            if applied == nil { try store.found(next) } else { try store.accept(next) }
+            applied = next
+            return true
         }
     }
 

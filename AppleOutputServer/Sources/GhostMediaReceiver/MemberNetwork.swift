@@ -247,9 +247,14 @@ final class MemberNetwork: @unchecked Sendable {
                 configuration: .init(
                     ownKey: ownKey, peerKey: peer, isOpener: address != nil, bootID: configuration.bootID,
                     udpPort: configuration.udpPort,
-                    admit: { [configuration] key in
-                        guard try configuration.approved().contains(ProtocolCore.spkiDigest(forPublicKey: key)) else { return false }
-                        return try configuration.admit?(key) ?? false
+                    admit: { [configuration, groups] key in
+                        guard let admit = configuration.admit else { return false }
+                        // A member that lost its copy of the group gets it again.
+                        if groups.current?.configuration.position(ofPublicKey: key) == nil {
+                            guard try configuration.approved().contains(ProtocolCore.spkiDigest(forPublicKey: key))
+                            else { return false }
+                        }
+                        return try admit(key)
                     }),
                 groups: groups, handler: mine)
             mine.channel = channel
