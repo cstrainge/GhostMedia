@@ -87,14 +87,18 @@ public struct ControlStatus: Equatable, Sendable {
     public let isAllowed: Bool
     /// The client's mouse is moving this Mac's pointer now.
     public let isControlling: Bool
+    /// macOS lets this app move the pointer and type.
+    public let hasPermission: Bool
 
-    public init(isAllowed: Bool, isControlling: Bool) {
+    public init(isAllowed: Bool, isControlling: Bool, hasPermission: Bool = true) {
+        self.hasPermission = hasPermission
         self.isAllowed = isAllowed
         self.isControlling = isControlling
     }
 
     public var statusText: String {
         if !isAllowed { return "Control stopped" }
+        if !hasPermission { return "Control needs permission from macOS" }
         return isControlling ? "The client is controlling this Mac" : "Control ready"
     }
 }

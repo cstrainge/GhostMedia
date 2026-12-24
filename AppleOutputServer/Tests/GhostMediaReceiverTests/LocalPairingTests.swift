@@ -79,3 +79,21 @@ func whatWasOffInTheOldVersionStartsAsStopped() async throws {
     #expect(try !clients.isAllowed(.provideMicrophone) && !clients.isAllowed(.shareClipboard))
     #expect(try LocalPairing(store: store).stopped() == [.camera, .control])
 }
+
+private final class Access: @unchecked Sendable { var isGranted = false }
+
+@Test func oneClickUsesControlAgainEvenBeforeMacOSAllowsIt() async throws {
+    let access = Access()
+    let mac = SharedMac()
+    let input = LiveInput(
+        injector: mac, environment: mac, requestAccess: { access.isGranted }, hasAccess: { access.isGranted })
+    let pairing = LocalPairing(store: MemoryStore(), input: input)
+    try await pairing.approve(peerID: AppleOutputIdentity.ephemeral().peerID, label: "PC")
+    try await pairing.setStopped(.control, true)
+    #expect(input.deviceState == .stopped && input.status.statusText == "Control stopped")
+    await #expect(throws: PairingInputError.controlBlocked) { try await pairing.setStopped(.control, false) }
+    #expect(try pairing.stopped().isEmpty)
+    #expect(input.deviceState == .notPermitted && input.status.statusText == "Control needs permission from macOS")
+    access.isGranted = true
+    #expect(input.deviceState == .ready && input.status.statusText == "Control ready")
+}

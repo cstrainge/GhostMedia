@@ -112,14 +112,16 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     }
 
     public func setStopped(_ device: StoppableDevice, _ isStopped: Bool) async throws {
-        if isStopped { permit(device, false) } else { try await askMacOS(for: device) }
+        if isStopped { permit(device, false) }
         try lock.withLock {
             var all = try stoppedWhileLocked()
             if isStopped { all.insert(device) } else { all.remove(device) }
             try write(all)
         }
         if !isStopped { permit(device, true) }
-        if device == .clipboard, !isStopped { clipboard?.requestReading() }
+        // It counts as used again even if macOS does not allow it yet: the others see that state,
+        // and it works as soon as macOS does.
+        if !isStopped { try await askMacOS(for: device) }
     }
 
     private func askMacOS(for device: StoppableDevice) async throws {
@@ -130,7 +132,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
             guard await AVCaptureDevice.requestAccess(for: .video) else { throw PairingInputError.cameraBlocked }
         case .control:
             guard input?.requestAccess() ?? true else { throw PairingInputError.controlBlocked }
-        case .clipboard: break
+        case .clipboard: clipboard?.requestReading()
         }
     }
 

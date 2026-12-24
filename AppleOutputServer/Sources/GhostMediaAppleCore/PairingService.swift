@@ -38,19 +38,24 @@ public enum PairingInputError: Error, Equatable, Sendable {
     case cameraBlocked
     case controlBlocked
 
+    /// As the lists in System Settings show it. A trial version has a name of its own.
+    public static var appName: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "GhostMedia"
+    }
+
     public var message: String {
         switch self {
         case .invalidPeerID: "That isn't a complete GhostMedia ID. Copy all 52 characters."
         case .ownPeerID: "That's this server's own ID. Enter the ID shown on the client."
         case .microphoneBlocked:
-            "macOS is blocking the microphone. Allow GhostMedia in System Settings > "
-                + "Privacy & Security > Microphone, then try again."
+            "macOS is blocking the microphone. Allow \(Self.appName) in System Settings > "
+                + "Privacy & Security > Microphone."
         case .cameraBlocked:
-            "macOS is blocking the camera. Allow GhostMedia in System Settings > "
-                + "Privacy & Security > Camera, then try again."
+            "macOS is blocking the camera. Allow \(Self.appName) in System Settings > "
+                + "Privacy & Security > Camera."
         case .controlBlocked:
-            "macOS has to allow this first. Turn on GhostMedia in System Settings > "
-                + "Privacy & Security > Accessibility, then try again."
+            "macOS has to allow this first. Turn on \(Self.appName) in System Settings > "
+                + "Privacy & Security > Accessibility."
         }
     }
 }

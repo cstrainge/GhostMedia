@@ -50,6 +50,7 @@ struct ClientView: View {
     let model: OutputServerModel
     let arrange: () -> Void
 
+    @Environment(\.openURL) private var openURL
     @State private var enteredID = ""
     @State private var label = "Windows client"
     @State private var candidate: String?
@@ -125,7 +126,14 @@ struct ClientView: View {
             .control, control.statusText, symbol: "cursorarrow", isStopped: !control.isAllowed,
             isLive: control.isControlling
         ) {
-            Button("Arrange Monitors…") { arrange() }
+            if control.hasPermission {
+                Button("Arrange Monitors…") { arrange() }
+            } else {
+                Button("Open System Settings…") {
+                    openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                }
+                .help("Turn on \(PairingInputError.appName) under Accessibility.")
+            }
         }
     }
 
@@ -135,7 +143,7 @@ struct ClientView: View {
                 .clipboard, clipboard.isAllowed && clipboard.mayRead ? "Clipboard ready" : clipboard.statusText,
                 symbol: "doc.on.clipboard", isStopped: !clipboard.isAllowed)
             if clipboard.isAllowed, !clipboard.mayRead {
-                Text("To share what you copy on this Mac, set GhostMedia to Allow in System "
+                Text("To share what you copy on this Mac, set \(PairingInputError.appName) to Allow in System "
                     + "Settings, under Privacy & Security, Paste from Other Apps.")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)

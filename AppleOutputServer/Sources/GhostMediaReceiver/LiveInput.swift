@@ -93,7 +93,10 @@ public final class LiveInput: @unchecked Sendable {
     }
 
     public var status: ControlStatus {
-        lock.withLock { ControlStatus(isAllowed: permitted, isControlling: controlling) }
+        let hasPermission = hasAccess()
+        return lock.withLock {
+            ControlStatus(isAllowed: permitted, isControlling: controlling, hasPermission: hasPermission)
+        }
     }
 
     /// `body` runs on whichever thread made the change.
