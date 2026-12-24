@@ -72,6 +72,9 @@ covers. If the older end cannot accept the newer one within 10 seconds, it sends
 `session.close` with the reason `group_invalid`, `group_unknown_hub` or `group_not_a_member`,
 and both computers show it.
 
+An end whose new configuration no longer has the other end as a member sends `session.close`
+with the reason `removed`, and then drops the session.
+
 ```json
 {"v":2,"id":2,"type":"group.read","term":1,"revision":4,"offset":0}
 {"v":2,"id":2,"type":"result","result":{"revision":4,"size":552,"data":"<base64>","signature":"<base64>"}}
