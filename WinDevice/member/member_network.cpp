@@ -19,6 +19,7 @@ constexpr uint32_t kUdpPollMs = 20u;
 constexpr size_t kMaxStrangers = 8u; // Connections at once that have not become a session yet.
 constexpr auto kHandOver = milliseconds(3'000);
 constexpr auto kGoodbye = milliseconds(500);
+constexpr auto kFirstMessage = milliseconds(2'000);
 
 void require(gm_status status, const char *operation) {
     if (status != GM_OK) {
@@ -26,9 +27,8 @@ void require(gm_status status, const char *operation) {
     }
 }
 
-struct Destroy {
-    void operator()(gm_runtime_tcp_socket *value) const { gm_runtime_tcp_socket_destroy(value); }
-    void operator()(gm_runtime_tls_session *value) const { gm_runtime_tls_session_destroy(value); }
+struct Destroy : DestroySocket {
+    using DestroySocket::operator();
     void operator()(gm_runtime_udp_socket *value) const { gm_runtime_udp_socket_destroy(value); }
 };
 
@@ -49,6 +49,7 @@ struct MemberNetwork::Connection final : MemberHandler {
     std::unique_ptr<gm_runtime_udp_socket, Destroy> udp;
     Known other;
     std::string host;
+    uint16_t port = 0u;
     std::unique_ptr<MemberChannel> channel;
     std::unique_ptr<MemberPeer> peer;
     bool duplicate = false; // This thread only.
@@ -63,7 +64,7 @@ struct MemberNetwork::Connection final : MemberHandler {
             duplicate = true;
             return;
         }
-        peer = network->config_.start({*channel, tls.get(), udp.get(), host, other.key, network->own_digest_, other.digest});
+        peer = network->config_.start({*channel, tls.get(), udp.get(), host, port, network->config_.identity, &network->points_, network->own_key_, other.key, network->own_digest_, other.digest});
         peer->ready();
     }
     void request(const gm_member_message &message) override {
@@ -340,17 +341,21 @@ void MemberNetwork::run(Connection &connection) {
         uint16_t port = 0u;
         require(gm_runtime_tcp_peer_ipv4(socket, host, sizeof(host), &port), "reading the address");
         connection.host = host;
+        connection.port = port;
         name = connection.host;
         if (const SignedGroup::Ptr group = groups_.current()) {
             if (const uint32_t place = group->place_of(connection.other.key); place != GM_GROUP_NOBODY) {
                 name = group->config().members[place].label;
             }
         }
+        MemberChannelConfig config;
+        if (!connection.opener && !pass_on(connection, config.received)) {
+            return;
+        }
         gm_runtime_udp_socket *udp = nullptr;
         require(gm_runtime_udp_bind_ipv4(0u, kUdpPollMs, &udp), "UDP bind");
         connection.udp.reset(udp);
 
-        MemberChannelConfig config;
         config.opener = connection.opener;
         config.own_key = own_key_;
         config.peer_key = connection.other.key;
@@ -371,6 +376,7 @@ void MemberNetwork::run(Connection &connection) {
             if (!leaving && (stop_ || connection.retire || connection.duplicate)) {
                 // The devices are free before the goodbye, so that a new session need not wait.
                 connection.peer.reset();
+                connection.channel->drop_answers();
                 leave_place(connection);
                 connection.channel->close(stop_ ? "goodbye" : "duplicate");
                 leaving = Clock::now() + kGoodbye;
@@ -396,6 +402,39 @@ void MemberNetwork::run(Connection &connection) {
     // The other end sees at once that it is over.
     connection.tls.reset();
     connection.socket.reset();
+}
+
+// A session begins with the length of its first message, and that starts with a zero. Returns
+// false if the connection is for a stream or says nothing.
+bool MemberNetwork::pass_on(Connection &connection, std::vector<uint8_t> &begin) {
+    gm_runtime_tls_session *const tls = connection.tls.get();
+    const auto collect = [&](size_t size) {
+        const auto deadline = Clock::now() + kFirstMessage;
+        while (begin.size() < size && Clock::now() < deadline && !stop_) {
+            const size_t before = begin.size();
+            begin.resize(size);
+            size_t count = 0u;
+            const gm_status status = gm_runtime_tls_receive_within(tls, 50u, {begin.data() + before, size - before}, &count);
+            begin.resize(before + count);
+            if (status != GM_OK) {
+                return false;
+            }
+        }
+        return begin.size() == size;
+    };
+    if (!collect(GM_CONTROL_FRAME_HEADER_BYTES)) {
+        return false;
+    }
+    if (begin[0] == 0u) {
+        return true;
+    }
+    AttachMessage message;
+    if (collect(kAttachBytes) && decode_attach(begin, message)) {
+        AttachedSocket socket{std::unique_ptr<gm_runtime_tcp_socket, DestroySocket>(connection.socket.release()),
+                              std::unique_ptr<gm_runtime_tls_session, DestroySocket>(connection.tls.release())};
+        (void)points_.attach(connection.other.key, message, std::move(socket));
+    }
+    return false;
 }
 
 bool MemberNetwork::take_place(Connection &connection) {

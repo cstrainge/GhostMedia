@@ -32,6 +32,7 @@ struct MemberChannelConfig {
     MemberKey peer_key{};
     std::array<uint8_t, 16> boot_id{};
     uint16_t udp_port = 0u;
+    std::vector<uint8_t> received; // What was read from the connection already.
     // For a hub: the user has just approved this computer. Adds it to the group first.
     std::function<bool(const MemberKey &)> admit;
     std::function<void(const std::string &)> log;
@@ -67,6 +68,8 @@ public:
     void tell(gm_member_message event);
     // After this, work() goes on until the other end has answered, or it returns false.
     void close(const std::string &reason = {});
+    // Whoever asked is gone. No answer calls anybody any more.
+    void drop_answers();
 
     bool is_ready() const { return ready_; }
     bool in_step() const { return gm_session_in_step(&session_) != 0u; }
