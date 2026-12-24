@@ -4,6 +4,7 @@
 
 #include <openssl/asn1.h>
 #include <openssl/bn.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
@@ -368,6 +369,26 @@ gm_status Ed25519Identity::sign(gm_bytes message, std::vector<uint8_t> &signatur
     }
     signature.resize(signature_size);
     return GM_OK;
+}
+
+gm_status Ed25519Identity::public_key_raw(std::array<uint8_t, GM_GROUP_KEY_BYTES> &bytes) const {
+    size_t size = bytes.size();
+    return impl_ && EVP_PKEY_get_raw_public_key(impl_->key.get(), bytes.data(), &size) == 1 && size == bytes.size()
+               ? GM_OK
+               : GM_INTERNAL;
+}
+
+gm_status ed25519_verify(gm_bytes public_key_raw, gm_bytes message, gm_bytes signature) {
+    if (public_key_raw.data == nullptr || public_key_raw.size != GM_GROUP_KEY_BYTES || message.data == nullptr ||
+        signature.data == nullptr || signature.size != GM_GROUP_SIGNATURE_BYTES) {
+        return GM_BAD_ARGUMENT;
+    }
+    PublicKey key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, public_key_raw.data, public_key_raw.size), EVP_PKEY_free);
+    DigestContext context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    const bool good = key && context && EVP_DigestVerifyInit(context.get(), nullptr, nullptr, nullptr, key.get()) == 1 &&
+                      EVP_DigestVerify(context.get(), signature.data, signature.size, message.data, message.size) == 1;
+    ERR_clear_error(); // A bad signature must not look like a later TLS failure.
+    return good ? GM_OK : GM_UNAUTHORIZED;
 }
 
 void *Ed25519Identity::native_private_key() const {

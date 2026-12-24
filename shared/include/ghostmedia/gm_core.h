@@ -77,6 +77,20 @@
 #define GM_CLIPBOARD_MAX_PIXELS 64000000u
 #define GM_MONITOR_MAX_POSITION 1048576
 #define GM_AUDIO_OPUS_MAX_PAYLOAD_BYTES 1128u
+
+/* The group's signed configuration (docs/13 section 11). */
+#define GM_GROUP_ID_BYTES 16u
+#define GM_GROUP_KEY_BYTES 32u
+#define GM_GROUP_SPKI_BYTES 44u
+#define GM_GROUP_SIGNATURE_BYTES 64u
+#define GM_GROUP_LABEL_BYTES 64u
+#define GM_GROUP_HEADER_BYTES 40u
+#define GM_GROUP_MEMBER_BYTES 100u
+#define GM_GROUP_ROUTE_BYTES 24u
+#define GM_GROUP_PLACE_BYTES 20u
+#define GM_GROUP_MAX_MEMBERS 256u
+#define GM_GROUP_MAX_ROUTES 1024u
+#define GM_GROUP_NOBODY 0xFFFFu
 #define GM_FEEDBACK_PAYLOAD_BYTES 32u
 #define GM_AUDIO_SAMPLE_RATE_HZ 48000u
 #define GM_RECEIVER_JITTER_CAPACITY_MS 300u
@@ -895,6 +909,62 @@ typedef struct gm_desk_arrival {
     uint32_t position;
 } gm_desk_arrival;
 
+typedef enum gm_group_role {
+    GM_GROUP_MEMBER = 0,
+    GM_GROUP_HUB = 1,   /* Exactly one. It signed this configuration. */
+    GM_GROUP_BACKUP = 2 /* At most one. It may take over. */
+} gm_group_role;
+
+typedef enum gm_group_kind {
+    GM_GROUP_SOUND = 1,
+    GM_GROUP_MICROPHONE = 2,
+    GM_GROUP_CAMERA = 3,
+    GM_GROUP_INPUT = 4,     /* from may control to. No device IDs. */
+    GM_GROUP_CLIPBOARD = 5, /* from takes part in the shared clipboard. to is GM_GROUP_NOBODY. */
+    GM_GROUP_SCREEN = 6     /* to_device may be 0: the settings there choose the monitor. */
+} gm_group_kind;
+
+typedef struct gm_group_member {
+    uint8_t public_key[GM_GROUP_KEY_BYTES]; /* Raw Ed25519. This is the member's identity. */
+    uint32_t role; /* gm_group_role */
+    char label[GM_GROUP_LABEL_BYTES + 1u]; /* UTF-8 without control characters; not empty. */
+} gm_group_member;
+
+/* from and to are positions in the member list. */
+typedef struct gm_group_route {
+    uint32_t kind; /* gm_group_kind */
+    uint32_t from; /* Provides the device. */
+    uint32_t to; /* Uses it. */
+    uint64_t from_device;
+    uint64_t to_device;
+} gm_group_route;
+
+/* other's monitor touches that edge of member's monitor. Following these never leads in a
+ * circle, so all the computers that hang together have one position each. */
+typedef struct gm_group_place {
+    uint32_t member;
+    uint32_t other;
+    uint32_t edge; /* gm_input_edge */
+    uint32_t monitor;
+    uint32_t other_monitor;
+    int32_t offset; /* As in gm_desk_place. */
+} gm_group_place;
+
+/* The caller owns the three lists. For decoding, the counts are first their capacities. */
+typedef struct gm_group_config {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint8_t group_id[GM_GROUP_ID_BYTES];
+    uint32_t term; /* From 1. Rises when a backup takes over. */
+    uint32_t revision; /* From 1. Rises with every other change. */
+    gm_group_member *members;
+    size_t member_count;
+    gm_group_route *routes;
+    size_t route_count;
+    gm_group_place *places;
+    size_t place_count;
+} gm_group_config;
+
 GM_API gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys);
 /* Decoding a header cannot tell which way its stream runs, so every receiver also checks
@@ -934,6 +1004,29 @@ GM_API gm_status gm_input_decode_message(gm_bytes input, gm_input_message *out_m
 /* The same for the kinds that describe the desk. */
 GM_API gm_status gm_desk_encode_message(const gm_desk_message *message, gm_mut_bytes output);
 GM_API gm_status gm_desk_decode_message(gm_bytes input, gm_desk_message *out_message);
+
+/* The group's configuration. One configuration has exactly one encoding, and decoding accepts
+ * nothing else. Neither checks the signature: see gm_runtime_group_verify. */
+/* Sorts the lists into the order that encoding needs, and corrects the positions that routes
+ * and places use. Call it after a change. */
+GM_API gm_status gm_group_sort(gm_group_config *config);
+GM_API gm_status gm_group_validate(const gm_group_config *config);
+/* With an output of size 0 it only gives the size, as GM_BUFFER_TOO_SMALL. */
+GM_API gm_status gm_group_encode(const gm_group_config *config, gm_mut_bytes output, size_t *written);
+/* Lists that are too short give GM_BUFFER_TOO_SMALL and the counts that are needed. */
+GM_API gm_status gm_group_decode(gm_bytes input, gm_group_config *config);
+/* The member's position, or GM_GROUP_NOBODY. */
+GM_API uint32_t gm_group_find(const gm_group_config *config, gm_bytes public_key);
+/* The position of the hub, or GM_GROUP_NOBODY. */
+GM_API uint32_t gm_group_hub(const gm_group_config *config);
+/* 1 if a route covers exactly this. A member asks before it provides or accepts anything. */
+GM_API uint32_t gm_group_allows(const gm_group_config *config, const gm_group_route *wanted);
+/* Whether next may replace current, once next's signature by its own hub has been checked.
+ * GM_OK, GM_STATE_CONFLICT if it is not newer, or GM_UNAUTHORIZED if its hub had no right to
+ * change this group. */
+GM_API gm_status gm_group_check_next(const gm_group_config *current, const gm_group_config *next);
+/* The public key in the form that identities and TLS pins are made from. */
+GM_API gm_status gm_group_key_spki(gm_bytes public_key, gm_mut_bytes output);
 
 /* Where the monitors of two computers stand. Both sides get the same answer from the same
  * lists and place. "own" is the computer from whose side the place is described. */

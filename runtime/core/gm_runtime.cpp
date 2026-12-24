@@ -54,6 +54,30 @@ gm_status create_session(Create create, gm_runtime_tcp_socket *connection, const
     *out_session = handle.release();
     return GM_OK;
 }
+
+// Finds the key of the hub, and puts a context before the configuration, so that the signature
+// cannot be passed off as one for anything else that this key signs.
+gm_status group_statement(gm_bytes configuration, std::array<uint8_t, GM_GROUP_KEY_BYTES> &hub, std::vector<uint8_t> &statement) {
+    std::vector<gm_group_member> members(GM_GROUP_MAX_MEMBERS);
+    std::vector<gm_group_route> routes(GM_GROUP_MAX_ROUTES);
+    std::vector<gm_group_place> places(GM_GROUP_MAX_MEMBERS);
+    gm_group_config config{};
+    config.struct_size = sizeof(config);
+    config.members = members.data();
+    config.member_count = members.size();
+    config.routes = routes.data();
+    config.route_count = routes.size();
+    config.places = places.data();
+    config.place_count = places.size();
+    if (const gm_status status = gm_group_decode(configuration, &config); status != GM_OK) {
+        return status;
+    }
+    std::memcpy(hub.data(), config.members[gm_group_hub(&config)].public_key, hub.size());
+    constexpr char kContext[] = "ghostmedia group configuration 1"; // Its final zero is signed too.
+    statement.assign(kContext, kContext + sizeof(kContext));
+    statement.insert(statement.end(), configuration.data, configuration.data + configuration.size);
+    return GM_OK;
+}
 }
 
 extern "C" {
@@ -227,6 +251,54 @@ gm_status gm_runtime_identity_sign(const gm_runtime_identity *identity, gm_bytes
     std::vector<uint8_t> signature;
     const gm_status status = identity->value->sign(message, signature);
     return status == GM_OK ? copy_output(signature, output, written) : status;
+}
+
+gm_status gm_runtime_identity_public_key(const gm_runtime_identity *identity, gm_mut_bytes output) {
+    if (identity == nullptr || !identity->value || output.data == nullptr || output.size != GM_GROUP_KEY_BYTES) {
+        return GM_BAD_ARGUMENT;
+    }
+    std::array<uint8_t, GM_GROUP_KEY_BYTES> key{};
+    const gm_status status = identity->value->public_key_raw(key);
+    if (status == GM_OK) {
+        std::memcpy(output.data, key.data(), key.size());
+    }
+    return status;
+}
+
+gm_status gm_runtime_group_sign(const gm_runtime_identity *identity, gm_bytes configuration, gm_mut_bytes signature) {
+    if (identity == nullptr || !identity->value || signature.data == nullptr || signature.size != GM_GROUP_SIGNATURE_BYTES) {
+        return GM_BAD_ARGUMENT;
+    }
+    std::array<uint8_t, GM_GROUP_KEY_BYTES> hub{};
+    std::array<uint8_t, GM_GROUP_KEY_BYTES> own{};
+    std::vector<uint8_t> statement;
+    std::vector<uint8_t> signed_bytes;
+    if (const gm_status status = group_statement(configuration, hub, statement); status != GM_OK) {
+        return status;
+    }
+    if (const gm_status status = identity->value->public_key_raw(own); status != GM_OK) {
+        return status;
+    }
+    if (own != hub) {
+        return GM_UNAUTHORIZED;
+    }
+    if (const gm_status status = identity->value->sign({statement.data(), statement.size()}, signed_bytes); status != GM_OK) {
+        return status;
+    }
+    if (signed_bytes.size() != signature.size) {
+        return GM_INTERNAL;
+    }
+    std::memcpy(signature.data, signed_bytes.data(), signature.size);
+    return GM_OK;
+}
+
+gm_status gm_runtime_group_verify(gm_bytes configuration, gm_bytes signature) {
+    std::array<uint8_t, GM_GROUP_KEY_BYTES> hub{};
+    std::vector<uint8_t> statement;
+    if (const gm_status status = group_statement(configuration, hub, statement); status != GM_OK) {
+        return status;
+    }
+    return ghostmedia::runtime::ed25519_verify({hub.data(), hub.size()}, {statement.data(), statement.size()}, signature);
 }
 
 gm_status gm_runtime_aes256_gcm_encrypt(gm_bytes key, gm_bytes nonce, gm_bytes aad,

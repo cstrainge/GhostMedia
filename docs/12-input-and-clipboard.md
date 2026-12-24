@@ -181,8 +181,9 @@ The pointer looked stuck because it kept going back and forth. Test for bounces 
   300 ms, leaves the pointer where it was. It answers a late `accept` with `leave`.
 - The target knows where its pointer is, so it detects the way back and sends `leave`.
   The source puts its pointer at the matching place, and needs a new push to cross again.
-- Taking control wakes the target's display and keeps it awake. The source must also not
-  lock itself as idle while its keyboard and mouse are in use elsewhere.
+- Taking control wakes the target's display once. GhostMedia never locks a computer, and
+  never holds off its lock screen or sleep: that is up to each computer's own settings.
+  Movement and keys that a user makes count as use there, as they would on its own mouse.
 
 ### Arranging the monitors
 
