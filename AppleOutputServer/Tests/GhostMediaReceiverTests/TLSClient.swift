@@ -43,7 +43,7 @@ final class TLSClient {
         try requireRuntime(gm_runtime_tcp_connect("127.0.0.1", port, 5_000, &socket), "connect")
         var expected = [UInt8](server)
         try requireRuntime(expected.withUnsafeMutableBufferPointer {
-            gm_runtime_tls_client_create(
+            gm_runtime_tls_client_create_any(
                 socket, identity.pointer, gm_bytes(data: $0.baseAddress, size: 32), &tls
             )
         }, "TLS")

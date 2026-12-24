@@ -106,3 +106,50 @@ public struct GroupStore: Sendable {
 private func view(_ bytes: UnsafeRawBufferPointer) -> gm_bytes {
     gm_bytes(data: bytes.bindMemory(to: UInt8.self).baseAddress, size: bytes.count)
 }
+
+/// The configuration that this computer has applied, shared by all its sessions. Safe to use
+/// from any thread.
+public final class GroupHolder: @unchecked Sendable {
+    private let store: GroupStore
+    private let lock = NSLock()
+    private var applied: SignedGroup?  // Guarded by lock, as is every use of the store.
+
+    public init(store: GroupStore) throws {
+        self.store = store
+        applied = try store.current()
+    }
+
+    public var current: SignedGroup? { lock.withLock { applied } }
+
+    /// What this computer can pass on. Revision 0 means the last one of that term.
+    public func find(term: UInt32, revision: UInt32) throws -> SignedGroup? {
+        try lock.withLock {
+            let last = try applied?.version.term == term ? applied : store.last(ofTerm: term)
+            return revision == 0 || last?.version.revision == revision ? last : nil
+        }
+    }
+
+    /// Accepts a later one, or the first one from the hub that the user has just approved.
+    /// Says whether it is new here.
+    @discardableResult
+    public func accept(_ next: SignedGroup, from peer: Data, ownKey: Data) throws -> Bool {
+        try lock.withLock {
+            let isNew: Bool
+            if applied == nil {
+                try store.join(next, approvedHub: peer, ownKey: ownKey)
+                isNew = true
+            } else {
+                isNew = try store.accept(next)
+            }
+            if isNew { applied = next }
+            return isNew
+        }
+    }
+
+    public func forget() throws {
+        try lock.withLock {
+            try store.forget()
+            applied = nil
+        }
+    }
+}

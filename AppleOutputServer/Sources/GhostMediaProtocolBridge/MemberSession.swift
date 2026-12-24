@@ -34,8 +34,8 @@ public struct MemberSession: Sendable {
         case act(MemberMessage)
         /// Send this answer and do nothing else.
         case refuse(MemberMessage)
-        /// It concerns a stream that has ended here.
-        case ignore
+        /// It concerns a stream that has ended here. It may still answer a request.
+        case ignore(MemberMessage)
         case close(Problem)
     }
 
@@ -113,7 +113,7 @@ public struct MemberSession: Sendable {
         switch outcome {
         case UInt32(GM_SESSION_ACT.rawValue): return .act(message)
         case UInt32(GM_SESSION_REFUSE.rawValue): return .refuse(answer)
-        case UInt32(GM_SESSION_IGNORE.rawValue): return .ignore
+        case UInt32(GM_SESSION_IGNORE.rawValue): return .ignore(message)
         default: return .close(problem)
         }
     }
