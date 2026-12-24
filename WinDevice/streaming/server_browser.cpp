@@ -7,12 +7,14 @@
 #include <windows.h>
 
 #include <windns.h>
+#include <ws2tcpip.h>
 
 #include <algorithm>
 #include <memory>
 #include <mutex>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace ghostmedia::win {
 namespace {
@@ -20,9 +22,25 @@ namespace {
 constexpr size_t kMaxServers = 8u; // Limits what a hostile network can make us do.
 
 struct Found {
+    bool members = false; // Looks for 0.3 instead of 0.2.
     std::mutex mutex;
     std::vector<std::wstring> names;
     std::vector<ServerAddress> servers;
+    std::vector<std::pair<std::wstring, uint16_t>> hosts; // Windows gave an address of another network.
+
+    // Under the mutex.
+    bool add(uint32_t address, uint16_t port) {
+        if (!is_local_network_address(address)) {
+            return false;
+        }
+        const ServerAddress server{std::to_string(address >> 24u) + '.' + std::to_string(address >> 16u & 255u) + '.' +
+                                       std::to_string(address >> 8u & 255u) + '.' + std::to_string(address & 255u),
+                                   port};
+        if (servers.size() < kMaxServers && std::find(servers.begin(), servers.end(), server) == servers.end()) {
+            servers.push_back(server);
+        }
+        return true;
+    }
 };
 
 // Windows can call back until it reports the cancellation, so each request keeps its
@@ -63,17 +81,14 @@ bool has_property(const DNS_SERVICE_INSTANCE &instance, std::wstring_view key, s
 void WINAPI on_resolve(DWORD status, PVOID context, PDNS_SERVICE_INSTANCE instance) {
     auto *reference = static_cast<Reference *>(context);
     if (status == ERROR_SUCCESS && instance != nullptr && instance->ip4Address != nullptr && instance->wPort != 0u &&
-        has_property(*instance, L"v", L"1") && has_property(*instance, L"caps", L"audio-out")) {
-        const uint32_t address = ntohl(*instance->ip4Address);
-        if (is_local_network_address(address)) {
-            const ServerAddress server{std::to_string(address >> 24u) + '.' + std::to_string(address >> 16u & 255u) + '.' +
-                                           std::to_string(address >> 8u & 255u) + '.' + std::to_string(address & 255u),
-                                       instance->wPort};
-            const std::lock_guard lock((*reference)->mutex);
-            std::vector<ServerAddress> &servers = (*reference)->servers;
-            if (std::find(servers.begin(), servers.end(), server) == servers.end()) {
-                servers.push_back(server);
-            }
+        ((*reference)->members ? has_property(*instance, L"v", L"2")
+                               : has_property(*instance, L"v", L"1") && has_property(*instance, L"caps", L"audio-out"))) {
+        const std::lock_guard lock((*reference)->mutex);
+        auto &hosts = (*reference)->hosts;
+        const std::pair<std::wstring, uint16_t> host{instance->pszHostName != nullptr ? instance->pszHostName : L"", instance->wPort};
+        if (!(*reference)->add(ntohl(*instance->ip4Address), instance->wPort) && !host.first.empty() && hosts.size() < kMaxServers &&
+            std::find(hosts.begin(), hosts.end(), host) == hosts.end()) {
+            hosts.push_back(host);
         }
     }
     if (instance != nullptr) {
@@ -84,14 +99,36 @@ void WINAPI on_resolve(DWORD status, PVOID context, PDNS_SERVICE_INSTANCE instan
     }
 }
 
+// A computer with a VPN has several addresses, and Windows tells only one of them.
+void look_up(Found &found, const std::pair<std::wstring, uint16_t> &host) {
+    ADDRINFOW wanted{};
+    wanted.ai_family = AF_INET;
+    wanted.ai_socktype = SOCK_STREAM;
+    ADDRINFOW *all = nullptr;
+    if (GetAddrInfoW(host.first.c_str(), nullptr, &wanted, &all) != 0) {
+        return;
+    }
+    {
+        const std::lock_guard lock(found.mutex);
+        for (const ADDRINFOW *each = all; each != nullptr; each = each->ai_next) {
+            (void)found.add(ntohl(reinterpret_cast<const sockaddr_in *>(each->ai_addr)->sin_addr.s_addr), host.second);
+        }
+    }
+    FreeAddrInfoW(all);
 }
 
-bool is_local_network_address(uint32_t address) {
-    return address >> 24u == 10u || address >> 20u == 0xac1u || address >> 16u == 0xc0a8u || address >> 16u == 0xa9feu;
-}
-
-std::vector<ServerAddress> find_servers(std::chrono::milliseconds timeout, const std::atomic<bool> &stop) {
+std::vector<ServerAddress> find(bool members, std::chrono::milliseconds timeout, const std::atomic<bool> &stop) {
+    struct Sockets {
+        WSADATA data{};
+        const bool open = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+        ~Sockets() {
+            if (open) {
+                WSACleanup();
+            }
+        }
+    } const sockets;
     const auto found = std::make_shared<Found>();
+    found->members = members;
     DNS_SERVICE_BROWSE_REQUEST browse{};
     browse.Version = DNS_QUERY_REQUEST_VERSION1;
     browse.QueryName = L"_ghostmedia._tcp.local";
@@ -105,15 +142,22 @@ std::vector<ServerAddress> find_servers(std::chrono::milliseconds timeout, const
 
     std::vector<std::unique_ptr<DNS_SERVICE_CANCEL>> resolving;
     std::vector<std::wstring> asked;
+    size_t looked_up = 0u;
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (!stop && std::chrono::steady_clock::now() < deadline) {
         std::vector<std::wstring> names;
+        std::vector<std::pair<std::wstring, uint16_t>> hosts;
         {
             const std::lock_guard lock(found->mutex);
             names.assign(found->names.begin() + static_cast<std::ptrdiff_t>(asked.size()), found->names.end());
-            if (!found->servers.empty() && found->servers.size() >= found->names.size()) {
+            hosts.assign(found->hosts.begin() + static_cast<std::ptrdiff_t>(looked_up), found->hosts.end());
+            if (!members && !found->servers.empty() && found->servers.size() >= found->names.size()) {
                 break;
             }
+        }
+        for (const auto &host : hosts) {
+            ++looked_up;
+            look_up(*found, host);
         }
         for (std::wstring &name : names) {
             asked.push_back(name);
@@ -138,5 +182,14 @@ std::vector<ServerAddress> find_servers(std::chrono::milliseconds timeout, const
     const std::lock_guard lock(found->mutex);
     return found->servers;
 }
+
+}
+
+bool is_local_network_address(uint32_t address) {
+    return address >> 24u == 10u || address >> 20u == 0xac1u || address >> 16u == 0xc0a8u || address >> 16u == 0xa9feu;
+}
+
+std::vector<ServerAddress> find_servers(std::chrono::milliseconds timeout, const std::atomic<bool> &stop) { return find(false, timeout, stop); }
+std::vector<ServerAddress> find_members(std::chrono::milliseconds timeout, const std::atomic<bool> &stop) { return find(true, timeout, stop); }
 
 }

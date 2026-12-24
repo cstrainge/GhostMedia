@@ -75,6 +75,7 @@ private:
     std::optional<AttachedJob> job(const AttachedRoute &route);
     void list_devices(const gm_member_message &message);
     void follow_devices();
+    void report();
     void read_devices(uint64_t after);
 
     MemberChannel &channel_;
@@ -96,6 +97,8 @@ private:
     SignedGroup::Ptr followed_;
     const std::function<void(const std::string &)> log_;
     const Listed listed_;
+    std::chrono::steady_clock::time_point next_report_ = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    std::vector<std::pair<AudioRoute, AudioStreamStats>> reported_;
     std::vector<gm_member_device> list_; // As far as it has arrived.
     bool list_due_ = true;
     bool reading_ = false;

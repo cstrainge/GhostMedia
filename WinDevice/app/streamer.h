@@ -1,6 +1,7 @@
 #pragma once
 
 #include "desk_keeper.h"
+#include "server_browser.h"
 
 #include <atomic>
 #include <chrono>
@@ -29,8 +30,8 @@ private:
     std::ofstream file_;
 };
 
-// Streams this PC's audio to the paired Mac, and its microphone and camera back, for as
-// long as it exists. It waits for a pairing, and stops within about a second if that is removed.
+// Runs this PC as the hub of a group with the paired computer, for as long as it exists: its
+// sound goes there, and that computer's microphone and camera come here. It waits for a pairing, and stops within about a second if that is removed.
 class Streamer {
 public:
     enum class State { connecting, streaming, not_paired, failed };
@@ -43,7 +44,7 @@ public:
         bool controlled = false; // By the other computer.
     };
 
-    // save_address is called, on another thread, when the Mac was reached at a new address.
+    // save_address is called, on another thread, when the other computer was reached at a new address.
     using SaveAddress = std::function<void(const std::string &host, uint16_t port)>;
     Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool allow_control,
              bool share_clipboard, DeskKeeper &desk, LogFile &log);
@@ -66,9 +67,9 @@ private:
     void stream_while_paired();
     void set_state(State state);
     void pause(std::chrono::milliseconds length) const;
+    ServerAddress address() const;
 
-    std::string host_;  // Used only by the thread, like port_.
-    uint16_t port_;
+    ServerAddress address_; // The other computer's last one. Guarded by the mutex.
     const SaveAddress save_address_;
     DeskKeeper &desk_;
     LogFile &log_;

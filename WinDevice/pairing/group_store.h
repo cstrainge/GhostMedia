@@ -17,6 +17,7 @@ namespace ghostmedia::win {
 class GroupStore {
 public:
     explicit GroupStore(std::filesystem::path directory);
+    static GroupStore for_current_user();
 
     // For the holder: the last configuration of every term, oldest first.
     std::vector<SignedGroup::Ptr> load() const;

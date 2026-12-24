@@ -7,6 +7,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+
 #include <utility>
 
 namespace ghostmedia::win {
@@ -102,6 +104,40 @@ DeviceSession::DeviceSession(const MemberLink &link, const LocalDevices &devices
 
 DeviceSession::~DeviceSession() = default;
 
+// Once a minute, and only if something went wrong.
+void DeviceSession::report() {
+    if (std::chrono::steady_clock::now() < next_report_) {
+        return;
+    }
+    next_report_ += std::chrono::minutes(1);
+    std::vector<std::pair<AudioRoute, AudioStreamStats>> now;
+    for (const auto &each : speakers_) {
+        const AudioRoute route{GM_GROUP_SOUND, devices_.speakers, each.first};
+        now.emplace_back(route, streams_.stats(route));
+    }
+    if (recording_ != 0u) {
+        const AudioRoute route{GM_GROUP_MICROPHONE, microphone_from_, devices_.microphone};
+        now.emplace_back(route, streams_.stats(route));
+    }
+    for (const auto &[route, stats] : now) {
+        AudioStreamStats before;
+        for (const auto &[old_route, old] : reported_) {
+            if (old_route == route && old.sent <= stats.sent && old.received <= stats.received) { // Not a new stream.
+                before = old;
+            }
+        }
+        const uint64_t skipped = stats.skipped - std::min(before.skipped, stats.skipped);
+        const uint64_t failed = stats.send_failures - std::min(before.send_failures, stats.send_failures);
+        const uint64_t missing = stats.missing - std::min(before.missing, stats.missing);
+        if (route.kind == GM_GROUP_SOUND && (skipped != 0u || failed != 0u)) {
+            log_("last minute: skipped packets " + std::to_string(skipped) + ", failed sends " + std::to_string(failed));
+        } else if (route.kind == GM_GROUP_MICROPHONE && missing != 0u) {
+            log_("last minute: missing microphone packets " + std::to_string(missing));
+        }
+    }
+    reported_ = std::move(now);
+}
+
 // A computer that is just joining answers only once it has the group.
 void DeviceSession::follow_devices() {
     if (listed_ && list_due_ && !reading_ && channel_.in_step() && std::chrono::steady_clock::now() >= next_list_) {
@@ -145,6 +181,7 @@ void DeviceSession::poll() {
     follow_shared();
     streams_.poll();
     attached_.poll();
+    report();
 }
 
 void DeviceSession::follow_routes() {

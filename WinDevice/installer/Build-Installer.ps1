@@ -6,6 +6,7 @@ Needs the Release build, the signed driver package, and WiX with its extensions:
   dotnet tool install --global wix --version 4.0.6
   wix extension add -g WixToolset.UI.wixext/4.0.6
   wix extension add -g WixToolset.Util.wixext/4.0.6
+  wix extension add -g WixToolset.Firewall.wixext/4.0.6
 #>
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -49,7 +50,7 @@ Set-Content "$stage\license.rtf" "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs1
 
 $msi = "$out\GhostMedia-$version-x64.msi"
 & wix build "$PSScriptRoot\GhostMedia.wxs" -loc "$PSScriptRoot\GhostMedia.wxl" -arch x64 -culture en-US `
-    -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -d "Version=$version" -d "Stage=$stage" -d "Art=$PSScriptRoot" -pdbtype none -o $msi
+    -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -ext WixToolset.Firewall.wixext -d "Version=$version" -d "Stage=$stage" -d "Art=$PSScriptRoot" -pdbtype none -o $msi
 if ($LASTEXITCODE -ne 0) { throw 'WiX could not build the installer.' }
 "$msi"
 "SHA-256 $((Get-FileHash $msi).Hash)"
