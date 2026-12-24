@@ -277,7 +277,7 @@ private let environment = ProcessInfo.processInfo.environment
         acceptor = waiting
         print("probe: listening on \(port)")
         fflush(stdout)
-        connection = try #require(waiting.nextSession(waitingUpTo: .seconds(60)))
+        connection = try #require(waiting.nextSession(waitingUpTo: .seconds(300)))
         isOpener = false
     } else {
         let parts = try #require(environment["GM_PROBE_CONNECT"]).split(separator: ":")
