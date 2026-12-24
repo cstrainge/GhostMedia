@@ -130,19 +130,26 @@ void sha256_transform(const uint8_t *block, uint32_t *state) {
     }
 }
 
-void sha256_fixed(gm_bytes input, uint8_t *out_digest) {
+void sha256(gm_bytes input, uint8_t *out_digest) {
+    uint32_t state[8]{};
+    std::memcpy(state, kSha256InitialState, sizeof(state));
+    const size_t whole = input.size / 64u * 64u;
+    for (size_t offset = 0u; offset < whole; offset += 64u) {
+        sha256_transform(input.data + offset, state);
+    }
+    // The rest, the end mark and the size need one block or two.
     std::array<uint8_t, 128> padded{};
-    std::memcpy(padded.data(), input.data, input.size);
-    padded[input.size] = 0x80u;
-    const size_t padded_size = ((input.size + 1u + 8u + 63u) / 64u) * 64u;
+    const size_t rest = input.size - whole;
+    if (rest != 0u) {
+        std::memcpy(padded.data(), input.data + whole, rest);
+    }
+    padded[rest] = 0x80u;
+    const size_t padded_size = rest + 1u + 8u <= 64u ? 64u : 128u;
     const uint64_t bit_size = static_cast<uint64_t>(input.size) * 8u;
     for (size_t index = 0; index < 8u; ++index) {
         padded[padded_size - 1u - index] = static_cast<uint8_t>((bit_size >> (index * 8u)) & 0xffu);
     }
-
-    uint32_t state[8]{};
-    std::memcpy(state, kSha256InitialState, sizeof(state));
-    for (size_t offset = 0; offset < padded_size; offset += 64u) {
+    for (size_t offset = 0u; offset < padded_size; offset += 64u) {
         sha256_transform(padded.data() + offset, state);
     }
     for (size_t index = 0; index < 8u; ++index) {
@@ -305,7 +312,7 @@ static gm_status build_context(const char *prefix, const gm_crypto_exporter_cont
     if (offset != preimage.size()) {
         return GM_INTERNAL;
     }
-    sha256_fixed(gm_bytes{preimage.data(), preimage.size()}, output.data);
+    sha256(gm_bytes{preimage.data(), preimage.size()}, output.data);
     return GM_OK;
 }
 
@@ -347,5 +354,31 @@ gm_status gm_crypto_validate_aead_inputs(gm_bytes key, gm_bytes nonce, gm_bytes 
         tag.size != GM_MEDIA_TAG_BYTES || payload.size > GM_MEDIA_MAX_PAYLOAD_BYTES) {
         return GM_BAD_MESSAGE;
     }
+    return GM_OK;
+}
+
+gm_status gm_group_version(gm_bytes encoded, gm_member_group *version) {
+    if (encoded.data == nullptr || version == nullptr) {
+        return GM_BAD_ARGUMENT;
+    }
+    *version = {};
+    // Without lists it only reads the header.
+    gm_group_config config{};
+    config.struct_size = sizeof(config);
+    config.abi_version = GM_ABI_VERSION;
+    if (const gm_status status = gm_group_decode(encoded, &config); status != GM_BUFFER_TOO_SMALL) {
+        return status == GM_OK ? GM_BAD_MESSAGE : status; // There is always a member.
+    }
+    if (encoded.size > GM_MEMBER_GROUP_MAX_BYTES) {
+        return GM_LIMIT_EXCEEDED;
+    }
+    const auto word = [&](size_t at) {
+        return uint32_t{encoded.data[at]} << 24u | uint32_t{encoded.data[at + 1u]} << 16u | uint32_t{encoded.data[at + 2u]} << 8u |
+               encoded.data[at + 3u];
+    };
+    std::memcpy(version->id, encoded.data + 4u, sizeof(version->id));
+    version->term = word(20u);
+    version->revision = word(24u);
+    sha256(encoded, version->sha256);
     return GM_OK;
 }
