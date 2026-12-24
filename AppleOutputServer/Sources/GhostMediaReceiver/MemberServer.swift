@@ -41,6 +41,20 @@ final class MemberServer: @unchecked Sendable {
         case joined(label: String)
         case left(label: String, why: String)
         case changed
+        /// What the routes need from this computer, so that macOS can ask its user for it.
+        case needs(Set<DeviceKind>)
+    }
+
+    /// What others may use here, from the routes of a configuration.
+    static func needs(of key: Data, in group: GroupConfiguration?) -> Set<DeviceKind> {
+        guard let group, let own = group.position(ofPublicKey: key) else { return [] }
+        return Set(group.routes.compactMap {
+            switch $0.kind {
+            case .input: $0.to == own ? .input : nil
+            case .microphone, .camera, .clipboard: $0.from == own ? $0.kind : nil
+            case .sound, .screen: nil
+            }
+        })
     }
 
     private let network: MemberNetwork
@@ -96,7 +110,10 @@ final class MemberServer: @unchecked Sendable {
                             }
                         }
                         // Without storage it stays a member, and tries again at the next start.
-                        if event == .groupChanged { _ = try? groups.takeOver(by: identity) }
+                        if event == .groupChanged {
+                            _ = try? groups.takeOver(by: identity)
+                            onEvent(.needs(Self.needs(of: identity.publicKey, in: groups.current?.configuration)))
+                        }
                         if isNew { onEvent(.changed) }
                     }
                 },
@@ -126,6 +143,7 @@ final class MemberServer: @unchecked Sendable {
                         ?? "Computer"
                     peers.add(key, label)
                     onEvent(.joined(label: label))
+                    onEvent(.needs(Self.needs(of: identity.publicKey, in: group)))
                 },
                 onEnd: { key, why in
                     guard let peer = peers.remove(key) else { return }

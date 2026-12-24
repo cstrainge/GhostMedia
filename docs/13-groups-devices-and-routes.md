@@ -360,6 +360,24 @@ storage or if the hub and the backup both start the same term. Members therefore
 SHA-256 of the configuration too. If only that differs, neither replaces the other, and both
 computers show an error until the hub signs a higher one.
 
+**Moving the hub.** The user starts it on the present hub, and only towards a computer that is
+connected.
+
+1. The hub signs a revision that names the other computer as backup. From then on it refuses
+   every other change.
+2. A member that reads a configuration naming itself as backup signs the next term, revision 1,
+   at once: itself as the hub, the old hub as a member, and no backup. It also looks for this
+   when it starts, in case it was closed in between.
+3. A member that was away reads the last revision of the old term first, and then the new term.
+
+So for now a backup always means a move that is not finished. A standing backup hub would need
+a way to tell the two apart.
+
+If the connection drops, the move waits until the two meet again. The hub can take it back only
+by a separate step for a computer that is gone for good, with a warning. If the other one has
+signed the next term already, a higher revision in the old term would split the group: whoever
+has read it no longer accepts the new hub, and has to pair again.
+
 **A member that is no longer listed** ends all its sessions when it accepts that
 configuration, uses no routes any more, and says that it was removed. If it was away, no
 member accepts its connection, and it can say only that.

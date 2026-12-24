@@ -57,6 +57,7 @@ public final class LiveInput: @unchecked Sendable {
     private let injector: any InputInjector
     private let environment: any InputTargetEnvironment
     private let source: MacInputSource?
+    private let askForAccess: @Sendable () -> Bool
     private let hasAccess: @Sendable () -> Bool
     private let lock = NSLock()
 
@@ -80,9 +81,11 @@ public final class LiveInput: @unchecked Sendable {
     public init(
         injector: any InputInjector, environment: any InputTargetEnvironment,
         source: MacInputSource? = nil,
-        requestAccess: @escaping @Sendable () -> Bool = { true }
+        requestAccess: @escaping @Sendable () -> Bool = { true },
+        hasAccess: @escaping @Sendable () -> Bool = { true }
     ) {
-        hasAccess = requestAccess
+        askForAccess = requestAccess
+        self.hasAccess = hasAccess
         link = DeskLink(own: environment.monitors, saved: nil, isClient: false)
         self.injector = injector
         self.environment = environment
@@ -96,7 +99,13 @@ public final class LiveInput: @unchecked Sendable {
     /// `body` runs on whichever thread made the change.
     public func observe(_ body: @escaping @Sendable () -> Void) { lock.withLock { onChange = body } }
 
-    func requestAccess() -> Bool { hasAccess() }
+    func requestAccess() -> Bool { askForAccess() }
+
+    /// Whether others can control this Mac, as `device.list` tells them.
+    var deviceState: MemberDevice.State {
+        guard lock.withLock({ permitted }) else { return .stopped }
+        return hasAccess() ? .ready : .notPermitted
+    }
 
     // MARK: - The desk
 

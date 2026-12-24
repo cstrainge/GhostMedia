@@ -87,7 +87,7 @@ private func eventually(_ seconds: Double = 8, _ condition: () -> Bool) -> Bool 
         desk.clipboard.setPermitted(true)
         #expect(isShared("after a switch"))
     }
-    #expect(mac.events == [.joined(label: "The hub")], "one session all along")
+    #expect(mac.events == [.joined(label: "The hub"), .needs([.clipboard])], "one session all along")
 
     mac.server.stop()
     #expect(eventually { hub.events.last == .left(label: "The Mac", why: "goodbye") })

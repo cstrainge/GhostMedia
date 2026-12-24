@@ -571,6 +571,29 @@ extension ContinuousClock.Instant {
     fileprivate static var distantFuture: Self { .now + .seconds(86_400) }
 }
 
+@Test func theOtherComputerHearsWhatIsStoppedHere() throws {
+    let clipboard = LiveClipboard(pasteboard: SharedBoard())
+    clipboard.setPermitted(true)
+    let (first, second) = try pair { _, second in second.clipboard = clipboard }
+    func read(_ round: Int) {
+        first.run { [unowned first] _, channel in
+            channel.request(.request(.deviceList)) { answer in
+                first.note("\(round) clipboard \(answer.clipboardState!), input \(answer.inputState!)")
+            }
+        }
+    }
+    #expect(first.waits(for: "ready") && second.waits(for: "ready"))
+    read(1)
+    #expect(first.waits(for: "1 clipboard ready, input missing"))
+    clipboard.setPermitted(false)
+    #expect(first.waits(for: "devicesChanged"))
+    read(2)
+    #expect(first.waits(for: "2 clipboard stopped, input missing"))
+    first.run { _, channel in try channel.close(reason: "test over") }
+    first.finish()
+    second.finish()
+}
+
 @Test func theOtherComputerHearsWhenADeviceMayBeUsed() throws {
     let (first, second) = try pair { _, second in
         second.change { $0[2].state = .notPermitted }

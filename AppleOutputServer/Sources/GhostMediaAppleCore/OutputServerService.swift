@@ -32,7 +32,7 @@ public struct OutputServerHealth: Equatable, Sendable {
 }
 
 public struct MicrophoneStatus: Equatable, Sendable {
-    /// The owner approved it for the paired client.
+    /// The user of this Mac has not stopped it.
     public let isAllowed: Bool
     public let isMuted: Bool
     /// The device is open because an app on the client is recording.
@@ -45,7 +45,7 @@ public struct MicrophoneStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Microphone off" }
+        if !isAllowed { return "Microphone stopped" }
         if isMuted { return "Microphone muted" }
         return isLive ? "Microphone is live" : "Microphone ready"
     }
@@ -62,7 +62,7 @@ public struct CameraStatus: Equatable, Sendable {
         }
     }
 
-    /// The owner approved it for the paired client.
+    /// The user of this Mac has not stopped it.
     public let isAllowed: Bool
     /// An app on the client is using it.
     public let isLive: Bool
@@ -77,13 +77,13 @@ public struct CameraStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Camera off" }
+        if !isAllowed { return "Camera stopped" }
         return isLive ? "Camera is live" : "Camera ready"
     }
 }
 
 public struct ControlStatus: Equatable, Sendable {
-    /// The owner approved it for the paired client.
+    /// The user of this Mac has not stopped it.
     public let isAllowed: Bool
     /// The client's mouse is moving this Mac's pointer now.
     public let isControlling: Bool
@@ -94,13 +94,13 @@ public struct ControlStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Control off" }
+        if !isAllowed { return "Control stopped" }
         return isControlling ? "The client is controlling this Mac" : "Control ready"
     }
 }
 
 public struct ClipboardStatus: Equatable, Sendable {
-    /// The owner approved it for the paired client.
+    /// The user of this Mac has not stopped it.
     public let isAllowed: Bool
     /// macOS lets this app read the clipboard without asking each time.
     public let mayRead: Bool
@@ -114,7 +114,7 @@ public struct ClipboardStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Clipboard off" }
+        if !isAllowed { return "Clipboard stopped" }
         return problem ?? (mayRead ? "Clipboard shared" : "Only what the client copies is shared")
     }
 }

@@ -40,23 +40,42 @@ func nothingIsAcceptedUntilAClientIsApproved() async throws {
 }
 
 @Test
-func controlIsAChoiceOfItsOwn() async throws {
+func aNewPairingStopsNothingAndAStopSurvivesARestart() async throws {
+    let store = MemoryStore()
+    let client = try AppleOutputIdentity.ephemeral()
+    let clipboard = LiveClipboard(pasteboard: SharedBoard())
+    let pairing = LocalPairing(store: store, clipboard: clipboard)
+    #expect(try pairing.memberConfiguration() == nil && !clipboard.isPermitted)
+    try await pairing.approve(peerID: client.peerID, label: "PC")
+    #expect(try pairing.memberConfiguration() != nil && clipboard.isPermitted)
+    try await pairing.setStopped(.clipboard, true)
+    #expect(!clipboard.isPermitted)
+
+    let next = LiveClipboard(pasteboard: SharedBoard())
+    let relaunched = LocalPairing(store: store, clipboard: next)
+    #expect(try relaunched.memberConfiguration() != nil && !next.isPermitted)
+    #expect(try relaunched.stopped() == [.clipboard])
+    try await relaunched.setStopped(.clipboard, false)
+    #expect(try next.isPermitted && relaunched.stopped().isEmpty)
+    // Pairing again starts from nothing, and without a pairing nothing is usable.
+    try await relaunched.setStopped(.control, true)
+    try await relaunched.approve(peerID: client.peerID, label: "PC")
+    #expect(try relaunched.stopped().isEmpty)
+    try await relaunched.forget()
+    #expect(try !next.isPermitted && relaunched.memberConfiguration() == nil)
+}
+
+@Test
+func whatWasOffInTheOldVersionStartsAsStopped() async throws {
     let store = MemoryStore()
     let clients = PairedClientStore(store: store)
+    try clients.approve(spkiDigest: AppleOutputIdentity.ephemeral().spkiDigest, label: "PC")
+    try clients.setAllowed(.provideMicrophone, true)
+    try clients.setAllowed(.shareClipboard, true)
     let pairing = LocalPairing(store: store)
-    let client = try AppleOutputIdentity.ephemeral()
-    try await pairing.approve(peerID: client.peerID, label: "PC")
-    #expect(try !clients.isAllowed(.controlInput))
-    try clients.setAllowed(.provideCamera, true)
-    try await pairing.setControlAllowed(true)
-    #expect(try clients.isAllowed(.controlInput) && clients.isAllowed(.provideCamera))
-    #expect(try !clients.isAllowed(.provideMicrophone))
-    try clients.setAllowed(.provideCamera, false)
-    #expect(try clients.isAllowed(.controlInput))
-    #expect(try !clients.isAllowed(.shareClipboard))
-    try await pairing.setClipboardAllowed(true)
-    #expect(try clients.isAllowed(.shareClipboard) && clients.isAllowed(.controlInput))
-    // Pairing again starts from nothing.
-    try await pairing.approve(peerID: client.peerID, label: "PC")
-    #expect(try !clients.isAllowed(.controlInput) && !clients.isAllowed(.shareClipboard))
+    _ = try pairing.memberConfiguration()
+    #expect(try pairing.stopped() == [.camera, .control])
+    // The old choices are gone, and are never read again.
+    #expect(try !clients.isAllowed(.provideMicrophone) && !clients.isAllowed(.shareClipboard))
+    #expect(try LocalPairing(store: store).stopped() == [.camera, .control])
 }

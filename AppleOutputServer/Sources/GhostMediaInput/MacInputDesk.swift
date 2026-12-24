@@ -168,6 +168,9 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
+    /// The same without asking the user.
+    public static func hasAccess() -> Bool { AXIsProcessTrusted() }
+
     /// Only how many keys were pressed on this Mac, never which.
     private static var keyPresses: UInt32 {
         CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown)

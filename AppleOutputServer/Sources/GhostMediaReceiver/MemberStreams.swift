@@ -80,7 +80,7 @@ final class MemberStreams: MemberHandler {
     private let mediaTiming: MemberMedia.Timing
     private var streams: [UInt32: Stream] = [:]
     /// What the other end knows about the devices here. Nil until it asks.
-    private var listed: [MemberDevice]?
+    private var listed: MemberDeviceList?
     private var nextLook = ContinuousClock.now
     private var asking: Set<DeviceKind> = []
     private var asksAgainAt: [DeviceKind: ContinuousClock.Instant] = [:]
@@ -361,10 +361,25 @@ final class MemberStreams: MemberHandler {
         }
     }
 
+    /// A stop here counts before anything that macOS says.
+    private var deviceList: MemberDeviceList {
+        var all = devices.list()
+        for index in all.indices {
+            switch all[index].kind {
+            case .microphone where devices.microphone?.isPermitted == false: all[index].state = .stopped
+            case .camera where devices.camera?.isPermitted == false: all[index].state = .stopped
+            default: break
+            }
+        }
+        return MemberDeviceList(
+            devices: all, input: devices.input?.deviceState ?? .missing,
+            clipboard: devices.clipboard.map { $0.isPermitted ? .ready : .stopped } ?? .missing)
+    }
+
     private func tellAboutDevices() throws {
         guard let known = listed, .now >= nextLook else { return }
         nextLook = .now + Self.lookInterval
-        let now = devices.list()
+        let now = deviceList
         guard now != known else { return }
         listed = now
         try channel.tell(.event(.deviceChanged))
@@ -442,7 +457,7 @@ final class MemberStreams: MemberHandler {
         switch request.kind {
         case .deviceList:
             var answer = MemberMessage.result(.deviceList)
-            let list = devices.list()
+            let list = deviceList
             // What the first part of a list began with is what the other end knows.
             if request.after == 0 { (listed, nextLook) = (list, .now + Self.lookInterval) }
             try answer.setDevices(from: list, after: request.after)
@@ -468,7 +483,7 @@ final class MemberStreams: MemberHandler {
     }
 
     private func isWorking(_ id: UInt64, _ kind: DeviceKind, _ part: MemberDevice.Part) -> Bool {
-        devices.list().contains { $0.id == id && $0.kind == kind && $0.part == part && $0.state == .ready }
+        deviceList.devices.contains { $0.id == id && $0.kind == kind && $0.part == part && $0.state == .ready }
     }
 
     private func open(_ request: MemberMessage) throws {

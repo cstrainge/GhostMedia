@@ -1,7 +1,9 @@
 #if os(macOS)
+import AVFoundation
 import Foundation
 import GhostMediaAppleCore
 import GhostMediaAudio
+import GhostMediaProtocolBridge
 import os
 
 /// Keeps this Mac in its group for as long as the app is open, and tells the others where it is.
@@ -27,6 +29,7 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
     /// Where other computers announce GhostMedia.
     private var found: [MemberNetwork.Address] = []
     private var generation = 0
+    private var asked: Set<DeviceKind> = []
     private var state = OutputServerState.stopped
     private var continuations: [UUID: AsyncStream<OutputServerSnapshot>.Continuation] = [:]
 
@@ -220,10 +223,29 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         case .left(_, let why):
             Self.log.notice("session ended: \(why, privacy: .public)")
         case .changed: break
+        case .needs(let kinds): return askMacOS(for: kinds)
         }
         // The first session may begin before `start` has the server.
         guard let peers = lock.withLock({ server })?.peers else { return }
         follow(peers, event, generation: generation)
+    }
+
+    /// Asks once for each kind while the app runs. macOS remembers the answer for the microphone
+    /// and camera, and shows its question about Accessibility only until it is given.
+    private func askMacOS(for kinds: Set<DeviceKind>) {
+        let new = lock.withLock { () -> Set<DeviceKind> in
+            defer { asked.formUnion(kinds) }
+            return kinds.subtracting(asked)
+        }
+        for kind in new {
+            switch kind {
+            case .microphone where microphone?.isPermitted == true: AVCaptureDevice.requestAccess(for: .audio) { _ in }
+            case .camera where camera?.isPermitted == true: AVCaptureDevice.requestAccess(for: .video) { _ in }
+            case .input where input?.status.isAllowed == true: _ = input?.requestAccess()
+            case .clipboard where clipboard?.isPermitted == true: clipboard?.requestReading()
+            default: lock.withLock { _ = asked.remove(kind) }  // Stopped: ask when it is used again.
+            }
+        }
     }
 
     private func follow(_ peers: [MemberServer.Peer], _ event: MemberServer.Event?, generation: Int) {

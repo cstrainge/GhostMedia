@@ -185,9 +185,10 @@ private func openSound() -> MemberMessage {
         ask.after = found.last?.id ?? 0
         let asked = try acted(pair.toB(ask))
         var answer = MemberMessage.result(.deviceList)
-        try answer.setDevices(from: devices, after: asked.after)
+        try answer.setDevices(from: .init(devices: devices, input: .stopped, clipboard: .notPermitted), after: asked.after)
         let listed = try acted(pair.toA(answer))
         found += listed.devices
+        #expect(listed.inputState == .stopped && listed.clipboardState == .notPermitted)
         more = listed.hasMoreDevices
     }
     #expect(found == devices.reversed())

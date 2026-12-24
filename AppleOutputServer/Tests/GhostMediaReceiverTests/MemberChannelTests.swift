@@ -83,7 +83,7 @@ private final class End: MemberHandler, @unchecked Sendable {
     func received(request: MemberMessage) throws {
         note("asked \(request.kind!)")
         var result = MemberMessage.result(request.kind!)
-        if request.kind == .deviceList { try result.setDevices(from: [], after: 0) }
+        if request.kind == .deviceList { try result.setDevices(from: .init(devices: [], input: .ready, clipboard: .ready), after: 0) }
         try channel.answer(result)
     }
 }

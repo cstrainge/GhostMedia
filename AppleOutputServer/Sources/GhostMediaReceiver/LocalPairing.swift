@@ -45,11 +45,11 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     public func memberConfiguration(
         tcpPort: UInt16 = 51_837, udpPort: UInt16 = 51_838
     ) throws -> MemberConfiguration? {
-        microphone?.setPermitted(try clients.isAllowed(.provideMicrophone))
-        camera?.setPermitted(try clients.isAllowed(.provideCamera))
-        input?.setPermitted(try clients.isAllowed(.controlInput))
-        clipboard?.setPermitted(try clients.isAllowed(.shareClipboard))
-        guard let client = try clients.current() else { return nil }
+        guard let client = try clients.current() else {
+            permit([])
+            return nil
+        }
+        permit(Set(StoppableDevice.allCases).subtracting(try stopped()))
         restoreDesk(of: client)
         let identity = try identity(), groups = try groups()
         // A group that no longer has this Mac is of no use: it has to join again.
@@ -74,22 +74,17 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     }
 
     public func approve(peerID: String, label: String) async throws {
-        microphone?.setPermitted(false)  // Pairing never grants any of these.
-        camera?.setPermitted(false)
-        input?.setPermitted(false)
-        clipboard?.setPermitted(false)
+        permit([])
         try groups().forget()  // It joins the group of the computer that is approved now.
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
             spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows client" : name
         )
+        try save(stopped: [])  // The routes decide, until the user stops something here.
     }
 
     public func forget() async throws {
-        microphone?.setPermitted(false)
-        camera?.setPermitted(false)
-        input?.setPermitted(false)
-        clipboard?.setPermitted(false)
+        permit([])
         if let client = try clients.current() { defaults.removeObject(forKey: Self.deskKey(client)) }
         try clients.forget()
         try groups().forget()
@@ -116,46 +111,69 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         init(_ value: UserDefaults) { self.value = value }
     }
 
-    public func setMicrophoneAllowed(_ isAllowed: Bool) async throws {
-        guard isAllowed else {
-            microphone?.setPermitted(false)
-            return try clients.setAllowed(.provideMicrophone, false)
+    public func setStopped(_ device: StoppableDevice, _ isStopped: Bool) async throws {
+        if isStopped { permit(device, false) } else { try await askMacOS(for: device) }
+        try lock.withLock {
+            var all = try stoppedWhileLocked()
+            if isStopped { all.insert(device) } else { all.remove(device) }
+            try write(all)
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
-            throw PairingInputError.microphoneBlocked
-        }
-        try clients.setAllowed(.provideMicrophone, true)
-        microphone?.setPermitted(true)
+        if !isStopped { permit(device, true) }
+        if device == .clipboard, !isStopped { clipboard?.requestReading() }
     }
 
-    public func setCameraAllowed(_ isAllowed: Bool) async throws {
-        guard isAllowed else {
-            camera?.setPermitted(false)
-            return try clients.setAllowed(.provideCamera, false)
+    private func askMacOS(for device: StoppableDevice) async throws {
+        switch device {
+        case .microphone:
+            guard await AVCaptureDevice.requestAccess(for: .audio) else { throw PairingInputError.microphoneBlocked }
+        case .camera:
+            guard await AVCaptureDevice.requestAccess(for: .video) else { throw PairingInputError.cameraBlocked }
+        case .control:
+            guard input?.requestAccess() ?? true else { throw PairingInputError.controlBlocked }
+        case .clipboard: break
         }
-        guard await AVCaptureDevice.requestAccess(for: .video) else {
-            throw PairingInputError.cameraBlocked
-        }
-        try clients.setAllowed(.provideCamera, true)
-        camera?.setPermitted(true)
     }
 
-    public func setControlAllowed(_ isAllowed: Bool) async throws {
-        guard isAllowed else {
-            input?.setPermitted(false)
-            return try clients.setAllowed(.controlInput, false)
-        }
-        guard input?.requestAccess() ?? true else { throw PairingInputError.controlBlocked }
-        try clients.setAllowed(.controlInput, true)
-        input?.setPermitted(true)
+    private func permit(_ allowed: Set<StoppableDevice>) {
+        for device in StoppableDevice.allCases { permit(device, allowed.contains(device)) }
     }
 
-    public func setClipboardAllowed(_ isAllowed: Bool) async throws {
-        if !isAllowed { clipboard?.setPermitted(false) }
-        try clients.setAllowed(.shareClipboard, isAllowed)
-        guard isAllowed else { return }
-        clipboard?.setPermitted(true)
-        clipboard?.requestReading()
+    private func permit(_ device: StoppableDevice, _ isPermitted: Bool) {
+        switch device {
+        case .microphone: microphone?.setPermitted(isPermitted)
+        case .camera: camera?.setPermitted(isPermitted)
+        case .control: input?.setPermitted(isPermitted)
+        case .clipboard: clipboard?.setPermitted(isPermitted)
+        }
+    }
+
+    // MARK: What is stopped here
+
+    private static let stoppedKey = "stopped-devices"
+
+    func stopped() throws -> Set<StoppableDevice> { try lock.withLock { try stoppedWhileLocked() } }
+    private func save(stopped: Set<StoppableDevice>) throws { try lock.withLock { try write(stopped) } }
+
+    private func write(_ stopped: Set<StoppableDevice>) throws {
+        try store.set(JSONEncoder().encode(stopped.sorted { $0.rawValue < $1.rawValue }), for: Self.stoppedKey)
+    }
+
+    /// Unreadable data is an error, because it must not start something that was stopped.
+    private func stoppedWhileLocked() throws -> Set<StoppableDevice> {
+        if let data = try store.data(for: Self.stoppedKey) {
+            return Set(try JSONDecoder().decode([StoppableDevice].self, from: data))
+        }
+        // From 0.2: what its user had not allowed starts as stopped. Those choices are read
+        // only this once.
+        guard try clients.current() != nil else { return [] }
+        let choices: [(StoppableDevice, TrustPermissions)] = [
+            (.microphone, .provideMicrophone), (.camera, .provideCamera), (.control, .controlInput),
+            (.clipboard, .shareClipboard),
+        ]
+        let stopped = Set(try choices.filter { try !clients.isAllowed($0.1) }.map(\.0))
+        try write(stopped)
+        for (_, permission) in choices { try clients.setAllowed(permission, false) }
+        return stopped
     }
 
     private func digest(from text: String) throws -> Data {

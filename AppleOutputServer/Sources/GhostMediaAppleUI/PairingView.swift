@@ -62,6 +62,10 @@ struct ClientView: View {
                     if let camera = model.snapshot.camera { cameraControls(camera) }
                     if let control = model.snapshot.control { controlControls(control) }
                     if let clipboard = model.snapshot.clipboard { clipboardControls(clipboard) }
+                    Text("The routes on the hub decide which computers use these. Stop keeps all of them "
+                        + "out until you choose Use Again here.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     entry
                 }
@@ -75,98 +79,66 @@ struct ClientView: View {
         )) { approval($0.id) }
     }
 
+    /// The routes say who may use something. Here it can only be stopped, and used again.
+    private func stoppable(
+        _ device: StoppableDevice, _ status: String, symbol: String, isStopped: Bool, isLive: Bool = false,
+        @ViewBuilder more: () -> some View = { EmptyView() }
+    ) -> some View {
+        HStack {
+            Label(status, systemImage: symbol).foregroundStyle(isLive ? .red : isStopped ? .secondary : .primary)
+            Spacer()
+            if !isStopped { more() }
+            Button(isStopped ? "Use Again" : "Stop") { Task { await model.setStopped(device, !isStopped) } }
+                .accessibilityLabel("\(isStopped ? "Use" : "Stop") \(device.rawValue)")
+        }
+    }
+
     private func microphoneControls(_ microphone: MicrophoneStatus) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Let this client use this Mac's microphone", isOn: Binding(
-                get: { microphone.isAllowed },
-                set: { isAllowed in Task { await model.setMicrophoneAllowed(isAllowed) } }
-            ))
-            Text("Your Mac listens only while an app on the client is recording.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if microphone.isAllowed {
-                HStack {
-                    Label(
-                        microphone.statusText,
-                        systemImage: microphone.isMuted ? "mic.slash.fill" : "mic.fill"
-                    )
-                    .foregroundStyle(microphone.isLive && !microphone.isMuted ? .red : .secondary)
-                    Spacer()
-                    Button(microphone.isMuted ? "Unmute" : "Mute") { model.toggleMicrophoneMute() }
-                }
-            }
+        stoppable(
+            .microphone, microphone.statusText,
+            symbol: microphone.isMuted || !microphone.isAllowed ? "mic.slash.fill" : "mic.fill",
+            isStopped: !microphone.isAllowed, isLive: microphone.isLive && !microphone.isMuted
+        ) {
+            Button(microphone.isMuted ? "Unmute" : "Mute") { model.toggleMicrophoneMute() }
         }
     }
 
     private func cameraControls(_ camera: CameraStatus) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Let this client use this Mac's camera", isOn: Binding(
-                get: { camera.isAllowed },
-                set: { isAllowed in Task { await model.setCameraAllowed(isAllowed) } }
-            ))
-            Text("The camera is on only while an app on the client is using it.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if camera.isAllowed {
-                HStack {
-                    Label(camera.statusText, systemImage: "video.fill")
-                        .foregroundStyle(camera.isLive ? .red : .secondary)
-                    Spacer()
-                    if camera.cameras.count > 1 {
-                        Picker("Camera", selection: Binding(
-                            get: { camera.selectedID ?? "" }, set: { model.selectCamera(id: $0) }
-                        )) {
-                            ForEach(camera.cameras) { Text($0.name).tag($0.id) }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-                    }
+        stoppable(
+            .camera, camera.statusText, symbol: camera.isAllowed ? "video.fill" : "video.slash.fill",
+            isStopped: !camera.isAllowed, isLive: camera.isLive
+        ) {
+            if camera.cameras.count > 1 {
+                Picker("Camera", selection: Binding(
+                    get: { camera.selectedID ?? "" }, set: { model.selectCamera(id: $0) }
+                )) {
+                    ForEach(camera.cameras) { Text($0.name).tag($0.id) }
                 }
+                .labelsHidden()
+                .fixedSize()
             }
         }
     }
 
     private func controlControls(_ control: ControlStatus) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Let this client control this Mac with its mouse and keyboard", isOn: Binding(
-                get: { control.isAllowed },
-                set: { isAllowed in Task { await model.setControlAllowed(isAllowed) } }
-            ))
-            Text("Anyone using the client can then do almost anything on this Mac. Use this Mac's "
-                + "own mouse or keyboard to take control back.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if control.isAllowed {
-                HStack {
-                    Label(control.statusText, systemImage: "cursorarrow")
-                        .foregroundStyle(control.isControlling ? .red : .secondary)
-                    Spacer()
-                    Button("Arrange Monitors…") { arrange() }
-                }
-            }
+        stoppable(
+            .control, control.statusText, symbol: "cursorarrow", isStopped: !control.isAllowed,
+            isLive: control.isControlling
+        ) {
+            Button("Arrange Monitors…") { arrange() }
         }
     }
 
     private func clipboardControls(_ clipboard: ClipboardStatus) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Share the clipboard with this client", isOn: Binding(
-                get: { clipboard.isAllowed },
-                set: { isAllowed in Task { await model.setClipboardAllowed(isAllowed) } }
-            ))
-            Text("Text and images you copy on one computer can be pasted on the other. Files, and "
-                + "passwords that an app marks as secret, are not shared.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if clipboard.isAllowed {
-                if !clipboard.mayRead {
-                    Text("To share what you copy on this Mac, set GhostMedia to Allow in System "
-                        + "Settings, under Privacy & Security, Paste from Other Apps.")
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let problem = clipboard.problem {
-                    Label(problem, systemImage: "doc.on.clipboard").foregroundStyle(.secondary)
-                }
+            stoppable(
+                .clipboard, clipboard.isAllowed && clipboard.mayRead ? "Clipboard ready" : clipboard.statusText,
+                symbol: "doc.on.clipboard", isStopped: !clipboard.isAllowed)
+            if clipboard.isAllowed, !clipboard.mayRead {
+                Text("To share what you copy on this Mac, set GhostMedia to Allow in System "
+                    + "Settings, under Privacy & Security, Paste from Other Apps.")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -193,9 +165,10 @@ struct ClientView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Does this match the ID on the client?").font(.title2.bold())
             Text(groupedPeerID(peerID)).font(.title3.monospaced()).textSelection(.enabled)
-            Text("Compare every character. \(label) will be able to connect and play its "
-                + "sound on this Mac. It gets no access to your microphone or camera, and can't control "
-                + "this Mac.")
+            Text("Compare every character. This Mac then joins that computer's group. Whoever controls "
+                + "its hub decides which computers use this Mac's sound, microphone, camera, clipboard, "
+                + "mouse and keyboard. You can stop each of them here.")
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { candidate = nil }

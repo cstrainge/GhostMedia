@@ -13,6 +13,11 @@ public struct PairingStatus: Equatable, Sendable {
     }
 }
 
+/// What the user of this Mac can stop here, whatever the routes say.
+public enum StoppableDevice: String, CaseIterable, Codable, Sendable {
+    case microphone, camera, control, clipboard
+}
+
 /// Local approval of one Windows client. Nothing here uses the network.
 public protocol PairingService: Sendable {
     func status() async throws -> PairingStatus
@@ -21,17 +26,9 @@ public protocol PairingService: Sendable {
     /// Call only after the user has compared and approved the complete ID.
     func approve(peerID: String, label: String) async throws
     func forget() async throws
-    /// Remembers whether the paired client may use this Mac's microphone. Allowing it may
-    /// show the macOS permission prompt; refusing takes effect at once.
-    func setMicrophoneAllowed(_ isAllowed: Bool) async throws
-    /// The same for the camera, which is a separate choice.
-    func setCameraAllowed(_ isAllowed: Bool) async throws
-    /// Remembers whether the paired client may control this Mac. Allowing it may show the
-    /// macOS message about Accessibility; refusing takes effect at once.
-    func setControlAllowed(_ isAllowed: Bool) async throws
-    /// The same for the clipboard, in both directions. Allowing it may make macOS ask whether
-    /// this app may read it.
-    func setClipboardAllowed(_ isAllowed: Bool) async throws
+    /// Stops something on this Mac for everyone, or lets the routes use it again. Remembered
+    /// across restarts. Stopping takes effect at once; using it again may make macOS ask.
+    func setStopped(_ device: StoppableDevice, _ isStopped: Bool) async throws
 }
 
 public enum PairingInputError: Error, Equatable, Sendable {

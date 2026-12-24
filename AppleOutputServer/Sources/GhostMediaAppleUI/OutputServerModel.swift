@@ -69,20 +69,8 @@ public final class OutputServerModel {
         await whileStopped { try await $0.forget() }
     }
 
-    func setMicrophoneAllowed(_ isAllowed: Bool) async {
-        await reportingErrors { try await $0.setMicrophoneAllowed(isAllowed) }
-    }
-
-    func setCameraAllowed(_ isAllowed: Bool) async {
-        await reportingErrors { try await $0.setCameraAllowed(isAllowed) }
-    }
-
-    func setControlAllowed(_ isAllowed: Bool) async {
-        await reportingErrors { try await $0.setControlAllowed(isAllowed) }
-    }
-
-    func setClipboardAllowed(_ isAllowed: Bool) async {
-        await reportingErrors { try await $0.setClipboardAllowed(isAllowed) }
+    func setStopped(_ device: StoppableDevice, _ isStopped: Bool) async {
+        await reportingErrors { try await $0.setStopped(device, isStopped) }
     }
 
     func selectCamera(id: String) { service?.selectCamera(id: id) }

@@ -10,7 +10,13 @@ public enum MemberMessageKind: UInt32, Sendable {
 /// A device as `device.list` describes it.
 public struct MemberDevice: Equatable, Sendable {
     public enum Part: UInt32, Sendable { case provides = 1, uses }
-    public enum State: UInt32, Sendable { case ready = 1, missing, notPermitted }
+    public enum State: UInt32, Sendable {
+        case ready = 1, missing
+        /// By the operating system there.
+        case notPermitted
+        /// By the user of that computer, who alone can undo it.
+        case stopped
+    }
 
     public var id: UInt64
     public var kind: DeviceKind
@@ -20,6 +26,18 @@ public struct MemberDevice: Equatable, Sendable {
 
     public init(id: UInt64, kind: DeviceKind, part: Part, state: State, label: String) {
         (self.id, self.kind, self.part, self.state, self.label) = (id, kind, part, state, label)
+    }
+}
+
+/// Everything that `device.list` tells about a computer.
+public struct MemberDeviceList: Equatable, Sendable {
+    public var devices: [MemberDevice]
+    /// Whether the computer can be controlled, and whether its clipboard can take part.
+    public var input: MemberDevice.State
+    public var clipboard: MemberDevice.State
+
+    public init(devices: [MemberDevice], input: MemberDevice.State, clipboard: MemberDevice.State) {
+        (self.devices, self.input, self.clipboard) = (devices, input, clipboard)
     }
 }
 
@@ -193,9 +211,14 @@ public struct MemberMessage: Sendable {
             }
         }
     }
+    /// Nil in a message that holds no list.
+    public var inputState: MemberDevice.State? { MemberDevice.State(rawValue: raw.input_state) }
+    public var clipboardState: MemberDevice.State? { MemberDevice.State(rawValue: raw.clipboard_state) }
+
     /// Fills in the answer to a `device.list` that asked for what comes after an ID.
-    public mutating func setDevices(from all: [MemberDevice], after: UInt64) throws {
-        let rest = all.filter { $0.id > after }.sorted { $0.id < $1.id }
+    public mutating func setDevices(from all: MemberDeviceList, after: UInt64) throws {
+        (raw.input_state, raw.clipboard_state) = (all.input.rawValue, all.clipboard.rawValue)
+        let rest = all.devices.filter { $0.id > after }.sorted { $0.id < $1.id }
         let listed = try rest.prefix(Self.maximumDevices).map { device in
             var entry = gm_member_device()
             (entry.id, entry.kind, entry.part) = (device.id, device.kind.rawValue, device.part.rawValue)
