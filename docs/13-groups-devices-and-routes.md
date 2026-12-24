@@ -100,10 +100,10 @@ of one kind, or none. A headless computer has no real speakers, and that is norm
 Being in the group does not share anything by itself. Each computer has one switch for each
 thing it gives away or allows.
 
-- Sound, the clipboard and the screen have one switch for the whole group.
-- The microphone, the camera and being controlled are allowed for chosen computers, from a
+- Sound and the clipboard have one switch for the whole group.
+- The microphone, the camera, the screen and being controlled are allowed for chosen computers, from a
   list. With one switch for all, a single member that someone has broken into, such as a
-  Raspberry Pi, could listen to the Mac's microphone or type on the PC. A computer added
+  Raspberry Pi, could listen to the Mac's microphone, watch the PC's screen or type on it. A computer added
   to the group later is not chosen. This is proposed, and the owner decides (section 10).
 
 Members see each other's labels and kinds of device, but not hardware serial numbers or what
@@ -263,6 +263,6 @@ old roles would have to be built twice.
 2. Which Raspberry Pi is it, and does it run a desktop?
 3. Does crossing to a headless screen change one monitor or all of them?
 4. Does 0.3 have to work with 0.2?
-5. Are the microphone, the camera and being controlled allowed for each computer
+5. Are the microphone, the camera, the screen and being controlled allowed for each computer
    separately, as proposed in section 4, or by one switch for the group?
 6. Does the owner want a paid Apple membership? The virtual camera needs it.
