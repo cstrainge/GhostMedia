@@ -21,7 +21,7 @@ struct GhostMediaMacApp: App {
 
     var body: some Scene {
         Window(Self.name, id: "main") {
-            OutputServerRootView(configuration: configuration, model: delegate.model, arrange: arrange, showRoutes: showRoutes)
+            OutputServerRootView(configuration: configuration, model: delegate.model, open: actions)
         }
         .windowResizability(.contentSize)
 
@@ -31,18 +31,17 @@ struct GhostMediaMacApp: App {
         Window("Arrange Monitors", id: "arrange") {
             ArrangementView(
                 service: delegate.input,
-                clientName: delegate.model.pairing?.pairedLabel ?? "Windows client")
+                clientName: delegate.model.pairing?.pairedLabel ?? "The other computer")
         }
         .windowResizability(.contentSize)
+
+        Window("Pair with a Computer", id: "pair") { PairingView(model: delegate.model) }
+            .windowResizability(.contentSize)
 
         MenuBarExtra {
             OutputServerMenu(
                 model: delegate.model,
-                arrange: arrange, showRoutes: showRoutes,
-                showDetails: {
-                    openWindow(id: "main")  // Or brings the open one forward.
-                    NSApplication.shared.activate(ignoringOtherApps: true)
-                },
+                open: actions,
                 quit: { NSApplication.shared.terminate(nil) }
             )
         } label: {
@@ -51,14 +50,15 @@ struct GhostMediaMacApp: App {
         }
     }
 
-    private func showRoutes() {
-        openWindow(id: "routes")
-        NSApplication.shared.activate(ignoringOtherApps: true)
-    }
-
-    private func arrange() {
-        openWindow(id: "arrange")
-        NSApplication.shared.activate(ignoringOtherApps: true)
+    private var actions: WindowActions {
+        // Opens it, or brings the open one forward.
+        func show(_ id: String) {
+            openWindow(id: id)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        return WindowActions(
+            status: { show("main") }, connections: { show("routes") }, arrange: { show("arrange") },
+            pair: { show("pair") })
     }
 
     /// The ghost, faded while nothing is connected; a symbol when paused or failed. macOS shows

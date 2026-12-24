@@ -41,7 +41,20 @@ public final class OutputServerModel {
         for await snapshot in snapshots { show(snapshot) }
     }
 
+    /// What the sound from other computers is doing.
+    var soundText: String {
+        if snapshot.isPaused { return "Paused" }
+        return switch snapshot.state {
+        case .streaming(let name): "Playing from \(name)"
+        case .connected: "Ready"
+        case .listening, .needsPairing: "Waiting for the other computer"
+        case .stopped, .failed: "Not running"
+        }
+    }
+
     func show(_ next: OutputServerSnapshot) {
+        // A computer may have told its own name since the pairing was read.
+        if snapshot.state != next.state { Task { await loadPairing() } }
         if health != next.health { health = next.health }
         let next = next.withoutHealth
         if snapshot != next { snapshot = next }
@@ -63,11 +76,11 @@ public final class OutputServerModel {
         return result
     }
 
-    func approveClient(peerID: String, label: String) async {
-        await whileStopped { try await $0.approve(peerID: peerID, label: label) }
+    func approveComputer(peerID: String) async {
+        await whileStopped { try await $0.approve(peerID: peerID, label: "") }
     }
 
-    func forgetClient() async {
+    func forgetComputer() async {
         await whileStopped { try await $0.forget() }
     }
 

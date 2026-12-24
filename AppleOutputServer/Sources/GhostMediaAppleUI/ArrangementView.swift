@@ -42,13 +42,13 @@ public struct ArrangementView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 drawing(picture)
                 Text(isClientHere
-                    ? "You can also arrange them on the client."
+                    ? "You can also arrange them on the other computer."
                     : "\(clientName) isn't connected. It gets your changes when it is back.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 ContentUnavailableView(
-                    "No client yet", systemImage: "display.2",
-                    description: Text("Connect a client once, and its monitors appear here."))
+                    "No other computer yet", systemImage: "display.2",
+                    description: Text("Connect a computer once, and its monitors appear here."))
                     .frame(width: Self.size.width, height: Self.size.height)
             }
         }

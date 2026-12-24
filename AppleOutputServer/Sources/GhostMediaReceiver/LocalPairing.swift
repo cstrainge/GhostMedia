@@ -63,8 +63,10 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
 
     public func status() async throws -> PairingStatus {
         let client = try clients.current()
+        // The group knows what the computer calls itself.
+        let name = try client.flatMap { try groups().current?.configuration.member(withSPKIDigest: $0.spkiDigest)?.label }
         return try PairingStatus(
-            localPeerID: identity().peerID, pairedLabel: client?.label,
+            localPeerID: identity().peerID, pairedLabel: name ?? client?.label,
             pairedPeerID: client.map { try ProtocolCore.peerID(forSPKIDigest: $0.spkiDigest) }
         )
     }
@@ -78,7 +80,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         try groups().forget()  // It joins the group of the computer that is approved now.
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
-            spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows client" : name
+            spkiDigest: digest(from: peerID), label: name.isEmpty ? "the other computer" : name
         )
         try save(stopped: [])  // The routes decide, until the user stops something here.
     }

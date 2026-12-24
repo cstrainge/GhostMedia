@@ -45,9 +45,9 @@ public struct MicrophoneStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Microphone stopped" }
-        if isMuted { return "Microphone muted" }
-        return isLive ? "Microphone is live" : "Microphone ready"
+        if !isAllowed { return "Stopped" }
+        if isMuted { return "Muted" }
+        return isLive ? "Recording on another computer" : "Ready"
     }
 }
 
@@ -77,8 +77,8 @@ public struct CameraStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Camera stopped" }
-        return isLive ? "Camera is live" : "Camera ready"
+        if !isAllowed { return "Stopped" }
+        return isLive ? "In use on another computer" : "Ready"
     }
 }
 
@@ -97,9 +97,9 @@ public struct ControlStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Control stopped" }
-        if !hasPermission { return "Control needs permission from macOS" }
-        return isControlling ? "The client is controlling this Mac" : "Control ready"
+        if !isAllowed { return "Stopped" }
+        if !hasPermission { return "Needs permission from macOS" }
+        return isControlling ? "Another computer is controlling this Mac" : "Ready"
     }
 }
 
@@ -118,8 +118,8 @@ public struct ClipboardStatus: Equatable, Sendable {
     }
 
     public var statusText: String {
-        if !isAllowed { return "Clipboard stopped" }
-        return problem ?? (mayRead ? "Clipboard shared" : "Only what the client copies is shared")
+        if !isAllowed { return "Stopped" }
+        return problem ?? (mayRead ? "Shared" : "Only what others copy is shared")
     }
 }
 
@@ -175,11 +175,11 @@ public struct OutputServerSnapshot: Equatable, Sendable {
     public var statusText: String {
         switch state {
         case .stopped: "Not running"
-        case .needsPairing: "Not paired with a client"
+        case .needsPairing: "Not paired with a computer"
         case .listening(connectionLost: true): "Connection lost"
-        case .listening(connectionLost: false): isPaused ? "Audio paused" : "Ready to receive"
+        case .listening(connectionLost: false): isPaused ? "Sound paused" : "Ready to receive"
         case .connected(let client): "Connected to \(client)"
-        case .streaming(let client): isPaused ? "Audio paused" : "Streaming from \(client)"
+        case .streaming(let client): isPaused ? "Sound paused" : "Streaming from \(client)"
         case .failed(let message): message
         }
     }

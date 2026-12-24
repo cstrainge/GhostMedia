@@ -119,7 +119,7 @@ private func eventually(_ seconds: Double = 12, _ condition: () -> Bool) -> Bool
     #expect(eventually { pc.isHub && mac.configuration?.hub?.publicKey == pc.key })
     #expect(mac.configuration?.term == 2 && mac.configuration?.members.contains { $0.role == .backup } == false)
     #expect(throws: GroupEditError.notTheHub) { try mac.groups.edit(by: mac.identity) { $0.remove(pc.key) } }
-    try pc.groups.edit(by: pc.identity) { $0.rename(mac.key, to: "Old hub") }
+    mac.rename("Old hub")
     try third.start()
     #expect(eventually { homes.allSatisfy { $0.labels == ["Old hub", "PC", "Third"] } }, "\(homes.map(\.labels))")
 

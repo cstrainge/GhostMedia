@@ -52,16 +52,16 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Apps on your paired client can record from this Mac's microphone, only after you allow it in GhostMedia.</string>
+    <string>Computers that you pair with GhostMedia can use this Mac's microphone if you connect it to them.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Apps on your paired client can use this Mac's camera, only after you allow it in GhostMedia.</string>
+    <string>Computers that you pair with GhostMedia can use this Mac's camera if you connect it to them.</string>
     <key>NSCameraUseContinuityCameraDeviceType</key><true/>
     <key>NSBonjourServices</key>
     <array>
         <string>_ghostmedia._tcp</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>GhostMedia receives audio from your paired client over the local network.</string>
+    <string>GhostMedia shares sound and other devices with your paired computers over the local network.</string>
 </dict>
 </plist>
 PLIST

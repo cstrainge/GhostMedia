@@ -32,7 +32,7 @@ func nothingIsAcceptedUntilAClientIsApproved() async throws {
     // A new instance stands for the next launch.
     let relaunched = LocalPairing(store: store)
     let configuration = try #require(try relaunched.memberConfiguration())
-    #expect(configuration.server.approved() == [client.spkiDigest: "Windows client"])
+    #expect(configuration.server.approved() == [client.spkiDigest: "the other computer"])
     #expect(try await relaunched.status().localPeerID == own)
 
     try await pairing.forget()
@@ -90,10 +90,10 @@ private final class Access: @unchecked Sendable { var isGranted = false }
     let pairing = LocalPairing(store: MemoryStore(), input: input)
     try await pairing.approve(peerID: AppleOutputIdentity.ephemeral().peerID, label: "PC")
     try await pairing.setStopped(.control, true)
-    #expect(input.deviceState == .stopped && input.status.statusText == "Control stopped")
+    #expect(input.deviceState == .stopped && input.status.statusText == "Stopped")
     await #expect(throws: PairingInputError.controlBlocked) { try await pairing.setStopped(.control, false) }
     #expect(try pairing.stopped().isEmpty)
-    #expect(input.deviceState == .notPermitted && input.status.statusText == "Control needs permission from macOS")
+    #expect(input.deviceState == .notPermitted && input.status.statusText == "Needs permission from macOS")
     access.isGranted = true
-    #expect(input.deviceState == .ready && input.status.statusText == "Control ready")
+    #expect(input.deviceState == .ready && input.status.statusText == "Ready")
 }
