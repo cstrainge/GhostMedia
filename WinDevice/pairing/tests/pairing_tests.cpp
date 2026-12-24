@@ -1,5 +1,6 @@
 // Uses a new temporary folder, never the current user's real pairing.
 
+#include "group_store.h"
 #include "pairing_store.h"
 
 #include <algorithm>
@@ -157,6 +158,92 @@ void test_pairing(const fs::path &folder) {
           "no temporary files remain");
 }
 
+MemberKey key_of(const gm_runtime_identity *identity) {
+    MemberKey key{};
+    check(gm_runtime_identity_public_key(identity, {key.data(), key.size()}) == GM_OK, "a public key");
+    return key;
+}
+
+void test_group(const fs::path &folder) {
+    const RuntimeIdentity hub = PairingStore(folder).load_or_create_identity();
+    const RuntimeIdentity other = PairingStore(folder / "other").load_or_create_identity();
+    const RuntimeIdentity third = PairingStore(folder / "third").load_or_create_identity();
+    const MemberKey hub_key = key_of(hub.get()), other_key = key_of(other.get()), third_key = key_of(third.get());
+    const GroupStore store(folder);
+    check(store.load().empty(), "no group at first");
+    const auto save = [&](const std::vector<SignedGroup::Ptr> &terms) { return store.save(terms); };
+
+    const SignedGroup::Ptr first = new_group(hub.get(), "PC");
+    check(store.save({first}), "a new group is saved");
+    const uint64_t speakers = store.device_id("speakers");
+    {
+        GroupHolder holder(store.load(), save);
+        check(holder.current() && holder.current()->bytes() == first->bytes(), "and read again");
+        check(edit_group(holder, hub.get(), [](GroupDraft &) {}) == GM_OK && holder.current()->config().revision == 1u, "no change makes no revision");
+        check(edit_group(holder, hub.get(), [&](GroupDraft &draft) {
+                  draft.members.push_back({other_key, GM_GROUP_BACKUP, "Mac"});
+                  draft.members.push_back({third_key, GM_GROUP_MEMBER, "Laptop"});
+                  draft.add_route({GM_GROUP_SOUND, hub_key, other_key, speakers, 77u});
+                  draft.add_route({GM_GROUP_SOUND, hub_key, other_key, speakers, 77u});
+                  draft.add_route({GM_GROUP_INPUT, hub_key, third_key, 0u, 0u});
+                  draft.add_route({GM_GROUP_CLIPBOARD, hub_key, {}, 0u, 0u});
+                  draft.places.push_back({hub_key, third_key, GM_INPUT_EDGE_LEFT, 1u, 1u, 0});
+              }) == GM_OK, "computers and routes are added");
+        check(throws([&] { (void)edit_group(holder, hub.get(), [&](GroupDraft &draft) { draft.members[0].label = ""; }); }), "an invalid change throws");
+        check(throws([&] { (void)edit_group(holder, other.get(), [&](GroupDraft &draft) { draft.members[0].label = "x"; }); }), "only the hub may sign");
+        check(holder.current()->config().revision == 2u, "neither changes anything");
+    }
+    {
+        GroupHolder holder(store.load(), save);
+        const gm_group_config &config = holder.current()->config();
+        check(config.revision == 2u && config.member_count == 3u && config.route_count == 3u && config.place_count == 1u, "the change was saved");
+        const gm_group_route wanted{GM_GROUP_SOUND, holder.current()->place_of(hub_key), holder.current()->place_of(other_key), speakers, 77u};
+        check(gm_group_allows(&config, &wanted) != 0u, "the route names the right computers");
+        check(edit_group(holder, hub.get(), [&](GroupDraft &draft) {
+                  draft.remove(third_key);
+                  draft.remove(hub_key);
+              }) == GM_OK, "a computer is removed");
+        check(holder.current()->config().member_count == 2u && holder.current()->config().route_count == 2u && holder.current()->config().place_count == 0u,
+              "with its routes and its place, but never the hub");
+    }
+    {
+        // Nothing may be used or passed on that was not saved.
+        GroupHolder holder(store.load(), [](const std::vector<SignedGroup::Ptr> &) { return false; });
+        check(edit_group(holder, hub.get(), [](GroupDraft &draft) { draft.members[0].label = "New"; }) == GM_INTERNAL, "a failed save is reported");
+        check(holder.current()->config().revision == 3u && store.load().back()->config().revision == 3u, "and changes nothing");
+    }
+    {
+        // The backup takes over. Both terms are kept, for members that were away.
+        GroupHolder holder(store.load(), save);
+        const SignedGroup::Ptr before = holder.current();
+        std::vector<gm_group_member> members(before->config().members, before->config().members + before->config().member_count);
+        for (gm_group_member &member : members) {
+            member.role = std::equal(other_key.begin(), other_key.end(), member.public_key) ? GM_GROUP_HUB : GM_GROUP_MEMBER;
+        }
+        gm_group_config next = before->config();
+        next.term = 2u;
+        next.revision = 1u;
+        next.members = members.data();
+        next.route_count = 0u;
+        check(holder.offer(SignedGroup::sign(next, other.get())) == GM_OK, "a takeover is accepted");
+        const GroupHolder again(store.load(), save);
+        check(again.current()->config().term == 2u && again.find(1u, 0u) && again.find(1u, 0u)->bytes() == before->bytes(), "both terms are saved");
+    }
+
+    const GroupStore same(folder);
+    const uint64_t camera = same.device_id("camera");
+    check(speakers != 0u && camera != 0u && camera != speakers && same.device_id("speakers") == speakers && store.device_id("camera") == camera,
+          "device IDs stay the same");
+    check(throws([&] { (void)store.device_id("two\nlines"); }), "a device name has one line");
+
+    std::vector<char> bytes = read_file(folder / "group.bin");
+    bytes[bytes.size() / 2u] ^= 1;
+    write_file(folder / "group.bin", bytes);
+    check(throws([&] { (void)store.load(); }), "a damaged group is an error, not a new start");
+    store.forget();
+    check(store.load().empty(), "a group can be forgotten");
+}
+
 }
 
 int main() {
@@ -174,6 +261,7 @@ int main() {
         test_identity(folder / "identity");
         test_identity_race(folder / "race");
         test_pairing(folder / "pairing");
+        test_group(folder / "group");
     } catch (const std::exception &error) {
         check(false, error.what());
     }
