@@ -186,12 +186,16 @@ gm_status Membership::apply(const SignedGroup::Ptr &seen, const gm_route_edit &w
     });
 }
 
-gm_status Membership::erase(const SignedGroup::Ptr &seen, const gm_group_route &route) {
+gm_status Membership::erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes) {
     const std::lock_guard lock(mutex_);
     if (!seen || groups_.current() != seen) {
         return GM_STATE_CONFLICT;
     }
-    return edit([&](GroupDraft &draft) { std::erase(draft.routes, named(*seen, route)); });
+    return edit([&](GroupDraft &draft) {
+        for (const gm_group_route &each : routes) {
+            std::erase(draft.routes, named(*seen, each));
+        }
+    });
 }
 
 gm_status Membership::move_hub(const MemberKey &to) {

@@ -17,7 +17,6 @@ constexpr wchar_t kClass[] = L"GhostMediaDesk";
 const LPCWSTR kArrow = MAKEINTRESOURCEW(32512); // IDC_ARROW and IDC_SIZEALL, as wide text.
 const LPCWSTR kMove = MAKEINTRESOURCEW(32646);
 constexpr UINT_PTR kRefresh = 1u;
-constexpr int kShareBox = 100;
 constexpr COLORREF kBackground = RGB(246, 246, 249);
 constexpr COLORREF kText = RGB(28, 28, 32);
 
@@ -30,8 +29,8 @@ std::wstring wide(const std::string &text) {
 
 class DeskWindow {
 public:
-    DeskWindow(HINSTANCE instance, DeskKeeper &keeper, DeskWindowActions actions)
-        : keeper_(keeper), actions_(std::move(actions)), own_(read_monitors()) {
+    DeskWindow(HINSTANCE instance, DeskKeeper &keeper)
+        : keeper_(keeper), own_(read_monitors()) {
         WNDCLASSW type{};
         type.lpfnWndProc = on_message;
         type.hInstance = instance;
@@ -46,8 +45,6 @@ public:
         if (window_ == nullptr) {
             return;
         }
-        box_ = CreateWindowW(L"BUTTON", L"Share my mouse and keyboard", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0,
-                             window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kShareBox)), instance, nullptr);
         set_fonts();
         refresh();
         SetTimer(window_, kRefresh, 250u, nullptr);
@@ -73,24 +70,12 @@ private:
         DeleteObject(font_);
         font_ = CreateFontW(-scaled(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                             CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        SendMessageW(box_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
-        place_box();
-    }
-
-    void place_box() const {
-        RECT area{};
-        GetClientRect(window_, &area);
-        MoveWindow(box_, scaled(20), area.bottom - scaled(44), scaled(320), scaled(28), TRUE);
     }
 
     // Shows a change made on the other computer, or by the connection.
     void refresh() {
-        const LRESULT checked = actions_.shares() ? BST_CHECKED : BST_UNCHECKED;
-        if (SendMessageW(box_, BM_GETCHECK, 0, 0) != checked) {
-            SendMessageW(box_, BM_SETCHECK, static_cast<WPARAM>(checked), 0);
-        }
         view_ = keeper_.view();
-        const std::string shown = std::to_string(view_.paired) + std::to_string(view_.connected) + std::to_string(checked) + view_.server +
+        const std::string shown = std::to_string(view_.paired) + std::to_string(view_.connected) + view_.server +
                                   "\n" + to_text(view_.desk);
         if (shown != shown_) {
             shown_ = shown;
@@ -101,7 +86,7 @@ private:
     RECT canvas() const {
         RECT area{};
         GetClientRect(window_, &area);
-        return {scaled(20), scaled(56), area.right - scaled(20), area.bottom - scaled(92)};
+        return {scaled(20), scaled(56), area.right - scaled(20), area.bottom - scaled(56)};
     }
 
     std::unique_ptr<DeskPicture> picture() const {
@@ -124,10 +109,7 @@ private:
         if (view_.connected) {
             return L"Your mouse and keyboard can cross at the highlighted edge.";
         }
-        if (!actions_.shares()) {
-            return L"Nothing crosses until you share your mouse and keyboard.";
-        }
-        return server + L" is not connected for sharing. It must be on and allow this PC to control it.";
+        return L"Nothing crosses to " + server + L" yet. It must be on, with a mouse and keyboard connected in the main window.";
     }
 
     void paint() {
@@ -152,10 +134,10 @@ private:
             shown->draw(memory, GetDpiForWindow(window_), drag_from_ ? std::optional<POINT>({drag_at_.x - drag_from_->x, drag_at_.y - drag_from_->y})
                                                                     : std::nullopt);
         } else {
-            write(L"The other computer's monitors appear here once it has connected with sharing on.", canvas(), DT_CENTER | DT_WORDBREAK);
+            write(L"The other computer's monitors appear here once its mouse and keyboard, or yours, are connected.", canvas(), DT_CENTER | DT_WORDBREAK);
         }
         SelectObject(memory, font_);
-        write(status(), {scaled(20), area.bottom - scaled(80), area.right - scaled(20), area.bottom - scaled(50)},
+        write(status(), {scaled(20), area.bottom - scaled(44), area.right - scaled(20), area.bottom - scaled(14)},
               DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         BitBlt(screen, 0, 0, area.right, area.bottom, memory, 0, 0, SRCCOPY);
         SelectObject(memory, font_before);
@@ -176,7 +158,6 @@ private:
         case WM_PAINT: paint(); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_SIZE:
-            place_box();
             InvalidateRect(window_, nullptr, FALSE);
             return 0;
         case WM_GETMINMAXINFO: {
@@ -201,17 +182,6 @@ private:
                 refresh();
             }
             return 0;
-        case WM_COMMAND:
-            if (LOWORD(first) == kShareBox && HIWORD(first) == BN_CLICKED) {
-                actions_.set_share(SendMessageW(box_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                SetFocus(window_); // For the arrow keys.
-                refresh();
-            }
-            return 0;
-        case WM_CTLCOLORSTATIC:
-            SetBkColor(reinterpret_cast<HDC>(first), kBackground);
-            SetTextColor(reinterpret_cast<HDC>(first), kText);
-            return reinterpret_cast<LRESULT>(background_);
         case WM_LBUTTONDOWN: {
             const POINT at{GET_X_LPARAM(second), GET_Y_LPARAM(second)};
             const auto shown = picture();
@@ -276,9 +246,7 @@ private:
     static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM first, LPARAM second);
 
     DeskKeeper &keeper_;
-    const DeskWindowActions actions_;
     HWND window_ = nullptr;
-    HWND box_ = nullptr;
     HFONT font_ = nullptr;
     HBRUSH background_ = CreateSolidBrush(kBackground);
     std::vector<gm_monitor> own_;
@@ -309,9 +277,9 @@ LRESULT CALLBACK DeskWindow::on_message(HWND window, UINT message, WPARAM first,
 
 }
 
-void open_desk_window(HINSTANCE instance, DeskKeeper &keeper, DeskWindowActions actions) {
+void open_desk_window(HINSTANCE instance, DeskKeeper &keeper) {
     if (!open_window) {
-        open_window = std::make_unique<DeskWindow>(instance, keeper, std::move(actions));
+        open_window = std::make_unique<DeskWindow>(instance, keeper);
         if (open_window->window() == nullptr) {
             open_window.reset();
             return;

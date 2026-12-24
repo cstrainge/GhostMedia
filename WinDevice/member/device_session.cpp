@@ -293,6 +293,14 @@ void DeviceSession::follow_camera() {
 }
 
 void DeviceSession::follow_shared() {
+    if (channel_.in_step()) {
+        const MemberDevices now = devices_of(devices_);
+        const bool changed = now.input_state != told_input_state_ || now.clipboard_state != told_clipboard_state_;
+        if (std::exchange(told_input_state_, now.input_state) != 0u && changed) {
+            channel_.tell(member_message(GM_MEMBER_EVENT, GM_MEMBER_EVENT_DEVICE_CHANGED));
+        }
+        told_clipboard_state_ = now.clipboard_state;
+    }
     share(GM_GROUP_CLIPBOARD, clipboard_, clipboard_shared_);
     share(GM_GROUP_INPUT, input_routes_->to_peer || input_routes_->from_peer, input_shared_);
 }
@@ -361,6 +369,8 @@ MemberDevices devices_of(const LocalDevices &devices) {
             made.devices.push_back(device);
         }
     };
+    made.input_state = devices.input == nullptr ? GM_MEMBER_DEVICE_MISSING : devices.input->allows_control() ? GM_MEMBER_DEVICE_READY : GM_MEMBER_DEVICE_STOPPED;
+    made.clipboard_state = devices.clipboard == nullptr ? GM_MEMBER_DEVICE_MISSING : devices.clipboard->enabled() ? GM_MEMBER_DEVICE_READY : GM_MEMBER_DEVICE_STOPPED;
     add(devices.speakers, GM_GROUP_SOUND, GM_MEMBER_PROVIDES, devices.speakers_label);
     add(devices.microphone, GM_GROUP_MICROPHONE, GM_MEMBER_USES, devices.microphone_label);
     add(devices.camera, GM_GROUP_CAMERA, GM_MEMBER_USES, devices.camera_label);

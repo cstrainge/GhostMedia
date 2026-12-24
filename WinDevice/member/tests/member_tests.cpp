@@ -1658,7 +1658,7 @@ void test_membership() {
     uint32_t state = 0u, who = 0u;
     check(gm_route_state(&seen.group->config(), known.data(), known.size(), &to_mac, &state, &who) == GM_OK && state == GM_ROUTE_READY, "nothing is in its way");
     packets = next_plays.packets;
-    check(hub->erase(seen.group, to_mac) == GM_OK && eventually([&] { return plays.ends == 1; }), "a deleted line stops the sound");
+    check(hub->erase(seen.group, {to_mac}) == GM_OK && eventually([&] { return plays.ends == 1; }), "a deleted line stops the sound");
     check(eventually([&] { return next_plays.packets > packets + 50; }) && next_plays.begins == 1, "but not that of the third computer");
 
     first_device = 200u;
@@ -1703,6 +1703,39 @@ void test_approvals() {
     check(refused && store.approvals() == all, "a bad name changes nothing");
     store.save_approvals({});
     check(store.approvals().empty(), "they can all be used up");
+}
+
+void test_stops() {
+    struct Desk final : InputEndpoint {
+        bool enabled() const override { return true; }
+        bool allows_control() const override { return allowed; }
+        void begin(const InputPeer &, Send) override {}
+        void received(const InputItem &) override {}
+        bool failed() const override { return false; }
+        void end() override {}
+        std::atomic<bool> allowed{true};
+    } desk;
+    const Computer pc("pc"), mac("mac");
+    const Folder pc_folder, mac_folder;
+    const GroupStore pc_store(pc_folder.path / "pc"), mac_store(mac_folder.path / "mac");
+    const LocalDevices none;
+    LocalDevices with_desk;
+    with_desk.input = &desk;
+    Node::Shared shared;
+    const auto on_pc = open_member(pc, "The PC", pc_store, none, shared, true);
+    const auto on_mac = open_member(mac, "The Mac", mac_store, with_desk, shared, false);
+    on_mac->approve({pc.digest, "The PC"});
+    on_pc->approve({mac.digest, "The Mac"});
+    const auto state = [&]() -> uint32_t {
+        const Membership::View view = on_pc->view();
+        const uint32_t place = view.group->place_of(mac.key);
+        return place == GM_GROUP_NOBODY || !view.members[place].listed ? 0u : view.members[place].devices.input_state;
+    };
+    check(eventually([&] { return state() == GM_MEMBER_DEVICE_READY; }, 15s), "the hub knows that the Mac can be controlled");
+    desk.allowed = false;
+    check(eventually([&] { return state() == GM_MEMBER_DEVICE_STOPPED; }), "and hears when its user stops that");
+    desk.allowed = true;
+    check(eventually([&] { return state() == GM_MEMBER_DEVICE_READY; }), "and when they allow it again");
 }
 
 void test_move_hub() {
@@ -2065,6 +2098,7 @@ int main(int argc, char **argv) {
                                                   {"input", test_input}, {"input_changes", test_input_changes},
                                                   {"starting_routes", test_starting_routes}, {"membership", test_membership},
                                                   {"approvals", test_approvals},
+                                                  {"stops", test_stops},
                                                   {"move_hub", test_move_hub}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {

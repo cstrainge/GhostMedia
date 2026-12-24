@@ -33,6 +33,8 @@ public:
     virtual ~InputEndpoint() = default;
     // Whether the user shares the mouse now.
     virtual bool enabled() const = 0;
+    // Whether the user of this computer lets others control it.
+    virtual bool allows_control() const { return true; }
     // A connection is ready. send may be called from any thread until end() returns.
     virtual void begin(const InputPeer &peer, Send send) = 0;
     virtual void received(const InputItem &item) = 0;

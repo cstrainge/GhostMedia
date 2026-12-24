@@ -47,7 +47,7 @@ public:
     gm_status change(const std::function<void(GroupDraft &)> &change);
     // An edit from gm_route_join on what the user saw. GM_STATE_CONFLICT if that has changed.
     gm_status apply(const SignedGroup::Ptr &seen, const gm_route_edit &edit);
-    gm_status erase(const SignedGroup::Ptr &seen, const gm_group_route &route);
+    gm_status erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes);
     // Makes a connected computer the hub. This one refuses every change from now on.
     gm_status move_hub(const MemberKey &to);
 

@@ -107,6 +107,8 @@ private:
     const Listed listed_;
     std::chrono::steady_clock::time_point next_report_ = std::chrono::steady_clock::now() + std::chrono::minutes(1);
     std::vector<std::pair<AudioRoute, AudioStreamStats>> reported_;
+    uint32_t told_input_state_ = 0u;     // What the other end can know.
+    uint32_t told_clipboard_state_ = 0u;
     MemberDevices list_; // As far as it has arrived.
     bool list_due_ = true;
     bool reading_ = false;

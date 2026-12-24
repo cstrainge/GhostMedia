@@ -112,10 +112,9 @@ void LogFile::write(const std::string &message) {
     file_ << time << message << std::endl;
 }
 
-Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool allow_control,
-                   bool share_clipboard, DeskKeeper &desk, LogFile &log)
-    : address_{std::move(host), port}, save_address_(std::move(save_address)), desk_(desk), log_(log),
-      share_mouse_(share_mouse), allow_control_(allow_control), share_clipboard_(share_clipboard), thread_([this] { run(); }) {}
+Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, OldChoices old, Stops stops, DeskKeeper &desk, LogFile &log)
+    : address_{std::move(host), port}, save_address_(std::move(save_address)), desk_(desk), log_(log), old_(std::move(old)),
+      allow_control_(!stops.control), share_clipboard_(!stops.clipboard), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
     quit_ = true;
@@ -139,6 +138,34 @@ bool Streamer::stop(milliseconds timeout) {
 ServerAddress Streamer::address() const {
     const std::lock_guard lock(mutex_);
     return address_;
+}
+
+std::optional<Membership::View> Streamer::group() const {
+    {
+        const std::lock_guard lock(member_mutex_);
+        if (member_ != nullptr) {
+            return member_->view();
+        }
+    }
+    return status().state == State::not_paired ? std::nullopt : std::optional(Membership::View{});
+}
+
+gm_status Streamer::edit(const std::function<gm_status(Membership &)> &change) {
+    const std::lock_guard lock(member_mutex_);
+    try {
+        return member_ == nullptr ? GM_STATE_CONFLICT : change(*member_);
+    } catch (const std::exception &error) {
+        log_.write(std::string("the connections could not be changed: ") + error.what());
+        return GM_INTERNAL;
+    }
+}
+
+gm_status Streamer::apply(const SignedGroup::Ptr &seen, const gm_route_edit &wanted) {
+    return edit([&](Membership &member) { return member.apply(seen, wanted); });
+}
+
+gm_status Streamer::erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes) {
+    return edit([&](Membership &member) { return member.erase(seen, routes); });
 }
 
 void Streamer::set_state(State state) {
@@ -203,7 +230,7 @@ void Streamer::stream_while_paired() {
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     devices.microphone = groups.device_id("microphone");
     devices.microphone_sink = &microphone;
-    MouseSharing mouse(share_mouse_, allow_control_, desk_, log);
+    MouseSharing mouse(allow_control_, desk_, log);
     devices.input = &mouse;
     std::unique_ptr<WindowsClipboard> clipboard;
     try {
@@ -265,19 +292,16 @@ void Streamer::stream_while_paired() {
         save_address_(now.host, now.port);
         log_.write("the other computer's address is now " + now.host + ":" + std::to_string(now.port));
     };
-    // The switches of 0.2, until the routing screen takes their place.
+    // Only the first start after 0.2 has no group beside its pairing.
     Approval approval{server->digest, server->label, groups.load().empty()};
+    approval.control_other = old_.share_mouse && approval.upgrade;
+    approval.controlled = old_.allow_control && approval.upgrade;
+    approval.clipboard = old_.share_clipboard && approval.upgrade;
     for (const Approval &each : groups.approvals()) { // From before a restart.
-        approval.upgrade = approval.upgrade || (each.digest == server->digest && each.upgrade);
+        if (each.digest == server->digest) {
+            approval = each;
+        }
     }
-    const auto choose = [this, &approval] {
-        const Approval before = approval;
-        approval.control_other = share_mouse_;
-        approval.controlled = allow_control_;
-        approval.clipboard = share_clipboard_;
-        return !(approval == before);
-    };
-    choose();
     std::unique_ptr<Membership> hub;
     try {
         hub = std::make_unique<Membership>(config, groups, devices);
@@ -286,37 +310,22 @@ void Streamer::stream_while_paired() {
         config.port = 0u;
         hub = std::make_unique<Membership>(config, groups, devices);
     }
-    MemberKey own{};
-    if (gm_runtime_identity_public_key(identity.get(), {own.data(), own.size()}) != GM_OK) {
-        throw std::runtime_error("this computer's key could not be read");
+    const std::vector<GroupDraft::Member> members = GroupDraft(*hub->group()).members;
+    if (std::none_of(members.begin(), members.end(), [&](const GroupDraft::Member &each) { return key_digest(each.key) == server->digest; })) {
+        hub->approve(approval);
     }
-    const auto draw_choices = [&](GroupDraft &draft) {
-        const auto put = [&](const GroupDraft::Route &route, bool wanted) {
-            if (wanted) {
-                draft.add_route(route);
-            } else {
-                std::erase(draft.routes, route);
-            }
-        };
-        for (const GroupDraft::Member &each : std::vector<GroupDraft::Member>(draft.members)) {
-            if (each.key != own) {
-                put({GM_GROUP_INPUT, own, each.key}, approval.control_other);
-                put({GM_GROUP_INPUT, each.key, own}, approval.controlled);
-                put({GM_GROUP_CLIPBOARD, each.key}, approval.clipboard);
-            }
+    if (old_.any) { // Saved in the approval now, or too old to matter.
+        old_.forget();
+    }
+    struct Shown { // To the routing screen, until the hub ends.
+        Shown(Streamer &streamer, Membership &member) : streamer_(streamer) { set(&member); }
+        ~Shown() { set(nullptr); }
+        void set(Membership *member) {
+            const std::lock_guard lock(streamer_.member_mutex_);
+            streamer_.member_ = member;
         }
-        put({GM_GROUP_CLIPBOARD, own}, approval.clipboard && draft.members.size() > 1u);
-    };
-    // Before it has joined, the approval carries the choices.
-    const auto apply_choices = [&] {
-        const std::vector<GroupDraft::Member> members = GroupDraft(*hub->group()).members;
-        if (std::none_of(members.begin(), members.end(), [&](const GroupDraft::Member &each) { return key_digest(each.key) == server->digest; })) {
-            hub->approve(approval);
-        } else {
-            (void)hub->change(draw_choices);
-        }
-    };
-    apply_choices();
+        Streamer &streamer_;
+    } const shown(*this, *hub);
     std::unique_ptr<ServerAnnouncer> announcer;
     try {
         announcer = std::make_unique<ServerAnnouncer>(hub->port());
@@ -328,9 +337,6 @@ void Streamer::stream_while_paired() {
     for (int step = 1; !quit_; ++step) {
         std::this_thread::sleep_for(milliseconds(50));
         hub->poll();
-        if (choose()) {
-            apply_choices();
-        }
         if (step % 5 == 0) {
             const bool connected = !hub->connected().empty();
             const std::lock_guard lock(mutex_);
