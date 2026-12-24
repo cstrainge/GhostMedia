@@ -689,7 +689,7 @@ void test_audio_path() {
 //   probe --identity FOLDER                          prints this end's public key
 //   probe --identity FOLDER --peer KEY --role hub|member --listen PORT|--connect HOST:PORT [--new]
 // With --tone SECONDS it instead sends sounds both ways and a microphone from the member to
-// the hub, counts packets, and plays nothing. That always makes a new group.
+// the hub, counts packets, and plays nothing. --playout sets the target in ms. It always makes a new group.
 // Without --new it goes on with the group of the last run, whose hub changes in every run.
 
 void say(const std::string &line) { std::cout << line + "\n" << std::flush; }
@@ -745,7 +745,7 @@ gm_runtime_tcp_socket *probe_socket(const std::string &listen, const std::string
     throw std::runtime_error("the other computer does not answer");
 }
 
-void probe_tone(const Computer &self, const Computer &peer, bool hub, gm_runtime_tcp_socket *socket, bool opener, int seconds) {
+void probe_tone(const Computer &self, const Computer &peer, bool hub, gm_runtime_tcp_socket *socket, bool opener, int seconds, uint32_t playout_ms) {
     Tone tone;
     Listener speaker, recorder;
     const std::vector<gm_group_route> routes{{GM_GROUP_SOUND, 0u, 1u, 11u, 22u}, {GM_GROUP_SOUND, 1u, 0u, 23u, 12u}, {GM_GROUP_MICROPHONE, 1u, 0u, 24u, 13u}};
@@ -759,7 +759,7 @@ void probe_tone(const Computer &self, const Computer &peer, bool hub, gm_runtime
     }, [&](End &, AudioStreamsConfig &config) {
         config.sink = [&](const AudioRoute &) { return &speaker; };
         config.source = [&](const AudioRoute &) { return &tone; };
-        config.playout_target_ms = 40u;
+        config.playout_target_ms = playout_ms;
         config.rekey_interval = 20s;
     });
     step(eventually([&] { return end.over || (end.is_ready && end.in_step); }, 10s) && !end.over, "the session is ready");
@@ -832,7 +832,8 @@ void probe(std::map<std::string, std::string> args) {
     }
 
     if (args.count("--tone") != 0u) {
-        probe_tone(self, peer, hub, probe_socket(args["--listen"], args["--connect"]), !args["--connect"].empty(), std::stoi(args["--tone"]));
+        probe_tone(self, peer, hub, probe_socket(args["--listen"], args["--connect"]), !args["--connect"].empty(), std::stoi(args["--tone"]),
+                   args["--playout"].empty() ? 120u : static_cast<uint32_t>(std::stoul(args["--playout"])));
         return;
     }
     if (args.count("--new") != 0u) {
