@@ -314,7 +314,7 @@ public final class LiveClipboard: @unchecked Sendable {
         return try ClipboardMessage(current, payload: payload)
     }
 
-    private var isPermitted: Bool { lock.withLock { permitted } }
+    var isPermitted: Bool { lock.withLock { permitted } }
 
     /// One look serves all connections.
     private func isTimeToLook() -> Bool {

@@ -54,9 +54,12 @@ public final class OutputServerAdvertisement: NSObject, @preconcurrency NetServi
         state = .stopped
     }
 
-    /// Exactly what docs/02 section 3 allows. Anything identifying waits for TLS.
+    /// Computers that announce another one cannot connect.
+    public static let version = 2
+
+    /// What docs/14 section 2 allows. Anything identifying waits for TLS.
     public static var txtRecord: Data {
-        NetService.data(fromTXTRecord: ["v": Data("1".utf8), "caps": Data("audio-out".utf8)])
+        NetService.data(fromTXTRecord: ["v": Data(String(version).utf8)])
     }
 
     public func netServiceDidPublish(_ sender: NetService) {

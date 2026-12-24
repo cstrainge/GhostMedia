@@ -43,7 +43,7 @@ public struct LocalNetwork: Equatable, Sendable {
         }
     }
 
-    static func text(_ host: UInt32) -> String {
+    public static func text(_ host: UInt32) -> String {
         [24, 16, 8, 0].map { String(host >> $0 & 0xFF) }.joined(separator: ".")
     }
 }

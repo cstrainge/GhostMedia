@@ -53,13 +53,11 @@ public final class OutputServerModel {
     }
 
     func approveClient(peerID: String, label: String) async {
-        await reportingErrors { try await $0.approve(peerID: peerID, label: label) }
-        await restart()
+        await whileStopped { try await $0.approve(peerID: peerID, label: label) }
     }
 
     func forgetClient() async {
-        await reportingErrors { try await $0.forget() }
-        await restart()
+        await whileStopped { try await $0.forget() }
     }
 
     func setMicrophoneAllowed(_ isAllowed: Bool) async {
@@ -80,8 +78,10 @@ public final class OutputServerModel {
 
     func selectCamera(id: String) { service?.selectCamera(id: id) }
 
-    private func restart() async {
+    /// An open session could otherwise bring back what is being forgotten.
+    private func whileStopped(_ body: (any PairingService) async throws -> Void) async {
         await service?.stop()
+        await reportingErrors(body)
         await loadPairing()
         await service?.start()
     }

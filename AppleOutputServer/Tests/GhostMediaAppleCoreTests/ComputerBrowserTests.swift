@@ -45,7 +45,7 @@ private func address(_ host: UInt32) -> Data {
         txtRecord: OutputServerAdvertisement.txtRecord, networks: [home]
     ))
     #expect(found == FoundComputer(
-        name: "GhostMedia", hosts: ["192.168.8.172"], port: 51_837, version: 1))
+        name: "GhostMedia", hosts: ["192.168.8.172"], port: 51_837, version: 2))
 
     func read(port: Int = 1, _ addresses: [Data], txt: Data? = nil) -> FoundComputer? {
         ComputerBrowser.computer(

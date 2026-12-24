@@ -81,7 +81,7 @@ struct GhostMediaMacApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model: OutputServerModel
-    /// Nil in test mode.
+    /// Nil without an audio output.
     let input: LiveInput?
 
     override init() {
@@ -115,37 +115,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func makeModel() -> (OutputServerModel, LiveInput?) {
         do {
-            guard CommandLine.arguments.contains("--phase3-test") else {
-                let microphone = LiveMicrophone()
-                let camera = LiveCamera(capture: AppleCameraCapture())
-                let desk = MacInputDesk()
-                let input = LiveInput(
-                    injector: GuardedInput(
-                        MacInputEvents.live(),
-                        helper: Bundle.main.url(forAuxiliaryExecutable: "GhostMediaInputGuard")),
-                    environment: desk,
-                    source: MacInputSource(pointer: .live(isLocked: { desk.isLocked })),
-                    requestAccess: MacInputDesk.requestAccess)
-                let pasteboard = MacPasteboard()
-                let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }
-                let pairing = LocalPairing(
-                    microphone: microphone, camera: camera, input: input, clipboard: clipboard)
-                let model = OutputServerModel(
-                    service: try LiveOutputServer(
-                        microphone: microphone, camera: camera, input: input,
-                        clipboard: clipboard
-                    ) {
-                        try pairing.receiverConfiguration()
-                    },
-                    pairing: pairing
-                )
-                return (model, input)
-            }
-            let server = try LiveOutputServer { try .phase3Test() }
-            return (OutputServerModel(
-                service: server,
-                warning: "Test mode: using public test keys. Use only on a network you trust."
-            ), nil)
+            let microphone = LiveMicrophone()
+            let camera = LiveCamera(capture: AppleCameraCapture())
+            let desk = MacInputDesk()
+            let input = LiveInput(
+                injector: GuardedInput(
+                    MacInputEvents.live(),
+                    helper: Bundle.main.url(forAuxiliaryExecutable: "GhostMediaInputGuard")),
+                environment: desk,
+                source: MacInputSource(pointer: .live(isLocked: { desk.isLocked })),
+                requestAccess: MacInputDesk.requestAccess)
+            let pasteboard = MacPasteboard()
+            let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }
+            let pairing = LocalPairing(
+                microphone: microphone, camera: camera, input: input, clipboard: clipboard)
+            let model = OutputServerModel(
+                service: try LiveOutputServer(
+                    microphone: microphone, camera: camera, input: input,
+                    clipboard: clipboard
+                ) {
+                    try pairing.memberConfiguration()
+                },
+                pairing: pairing
+            )
+            return (model, input)
         } catch {
             return (OutputServerModel(
                 service: nil, unavailableReason: "Audio output is unavailable: \(error)"

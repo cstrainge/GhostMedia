@@ -4,10 +4,17 @@ import GhostMediaAppleCore
 import GhostMediaAppleSecurity
 import GhostMediaProtocolBridge
 
-/// This Mac's identity and its one approved client, both kept in the Keychain.
+/// What the app needs to take part in its group.
+public struct MemberConfiguration: Sendable {
+    let server: MemberServer.Configuration
+}
+
+/// This Mac's identity, the computer that its owner approved, and the group that this Mac has
+/// joined through it. All are kept in the Keychain.
 public final class LocalPairing: PairingService, @unchecked Sendable {
     private let identities: AppleIdentityManager
     private let clients: PairedClientStore
+    private let store: any SecureValueStore
     private let microphone: LiveMicrophone?
     private let camera: LiveCamera?
     private let input: LiveInput?
@@ -15,13 +22,16 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     private let lock = NSLock()
     /// Where the monitors stand is no secret, so it is not in the Keychain.
     private let defaults: UserDefaults
-    private var cachedIdentity: AppleOutputIdentity?  // Guarded by lock.
+    // Guarded by lock.
+    private var cachedIdentity: AppleOutputIdentity?
+    private var cachedGroups: GroupHolder?
 
     public init(
         store: any SecureValueStore = KeychainSecureStore(), microphone: LiveMicrophone? = nil,
         camera: LiveCamera? = nil, input: LiveInput? = nil,
         clipboard: LiveClipboard? = nil, defaults: UserDefaults = .standard
     ) {
+        self.store = store
         self.defaults = defaults
         self.microphone = microphone
         self.camera = camera
@@ -31,20 +41,24 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         clients = PairedClientStore(store: store)
     }
 
-    /// Nil until a client is approved, so nothing listens before then.
-    public func receiverConfiguration(
+    /// Nil until a computer is approved, so nothing listens before then.
+    public func memberConfiguration(
         tcpPort: UInt16 = 51_837, udpPort: UInt16 = 51_838
-    ) throws -> ReceiverConfiguration? {
+    ) throws -> MemberConfiguration? {
         microphone?.setPermitted(try clients.isAllowed(.provideMicrophone))
         camera?.setPermitted(try clients.isAllowed(.provideCamera))
         input?.setPermitted(try clients.isAllowed(.controlInput))
         clipboard?.setPermitted(try clients.isAllowed(.shareClipboard))
         guard let client = try clients.current() else { return nil }
         restoreDesk(of: client)
-        return try ReceiverConfiguration(
-            identity: identity(), clientSPKIDigest: client.spkiDigest,
-            clientLabel: client.label, tcpPort: tcpPort, udpPort: udpPort
-        )
+        let identity = try identity(), groups = try groups()
+        // A group that no longer has this Mac is of no use: it has to join again.
+        if let group = groups.current?.configuration, group.position(ofPublicKey: identity.publicKey) == nil {
+            try groups.forget()
+        }
+        return MemberConfiguration(server: .init(
+            identity: identity, groups: groups, hub: client.spkiDigest, hubLabel: client.label,
+            tcpPort: tcpPort, udpPort: udpPort))
     }
 
     public func status() async throws -> PairingStatus {
@@ -64,6 +78,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         camera?.setPermitted(false)
         input?.setPermitted(false)
         clipboard?.setPermitted(false)
+        try groups().forget()  // It joins the group of the computer that is approved now.
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
             spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows client" : name
@@ -77,6 +92,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         clipboard?.setPermitted(false)
         if let client = try clients.current() { defaults.removeObject(forKey: Self.deskKey(client)) }
         try clients.forget()
+        try groups().forget()
     }
 
     /// Kept for each client by its identity, so a changed name or address changes nothing.
@@ -148,6 +164,15 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         }
         guard try digest != identity().spkiDigest else { throw PairingInputError.ownPeerID }
         return digest
+    }
+
+    private func groups() throws -> GroupHolder {
+        try lock.withLock {
+            if let cachedGroups { return cachedGroups }
+            let groups = try GroupHolder(store: GroupStore(store: store))
+            cachedGroups = groups
+            return groups
+        }
     }
 
     /// Serialized, so that concurrent first uses cannot create two identities.

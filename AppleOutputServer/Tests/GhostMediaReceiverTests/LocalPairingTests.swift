@@ -2,8 +2,9 @@ import Foundation
 import GhostMediaAppleCore
 import GhostMediaAppleSecurity
 import GhostMediaProtocolBridge
-import GhostMediaReceiver
 import Testing
+
+@testable import GhostMediaReceiver
 
 private final class MemoryStore: SecureValueStore, @unchecked Sendable {
     private let lock = NSLock()
@@ -17,26 +18,26 @@ func nothingIsAcceptedUntilAClientIsApproved() async throws {
     let store = MemoryStore()
     let pairing = LocalPairing(store: store)
     let own = try await pairing.status().localPeerID
-    #expect(try pairing.receiverConfiguration() == nil)
+    #expect(try pairing.memberConfiguration() == nil)
     await #expect(throws: PairingInputError.ownPeerID) {
         try await pairing.approve(peerID: own, label: "")
     }
     await #expect(throws: PairingInputError.invalidPeerID) {
         try await pairing.approve(peerID: "abc", label: "")
     }
-    #expect(try pairing.receiverConfiguration() == nil)
+    #expect(try pairing.memberConfiguration() == nil)
 
     let client = try AppleOutputIdentity.ephemeral()
     try await pairing.approve(peerID: groupedPeerID(client.peerID), label: " ")
     // A new instance stands for the next launch.
     let relaunched = LocalPairing(store: store)
-    let configuration = try #require(try relaunched.receiverConfiguration())
-    #expect(configuration.clients.map(\.spkiDigest) == [client.spkiDigest])
-    #expect(configuration.clients.first?.label == "Windows client")
+    let configuration = try #require(try relaunched.memberConfiguration())
+    #expect(configuration.server.hub == client.spkiDigest)
+    #expect(configuration.server.hubLabel == "Windows client")
     #expect(try await relaunched.status().localPeerID == own)
 
     try await pairing.forget()
-    #expect(try relaunched.receiverConfiguration() == nil)
+    #expect(try relaunched.memberConfiguration() == nil)
 }
 
 @Test

@@ -15,6 +15,9 @@ struct MemberDevices {
     /// Opens another connection to the computer of this session. Only the end that opened the
     /// session needs it. Called on a thread of its own.
     var dial: (@Sendable () throws -> SecureConnection)?
+    /// Whether the end that opened the session shares the clipboard and input on its own,
+    /// wherever a route allows it, and asks again after a refusal.
+    var keepsShared = false
 }
 
 /// Runs the streams of one session between members. The channel's thread owns it: create it,
@@ -79,6 +82,8 @@ final class MemberStreams: MemberHandler {
     /// What the other end knows about the devices here. Nil until it asks.
     private var listed: [MemberDevice]?
     private var nextLook = ContinuousClock.now
+    private var asking: Set<DeviceKind> = []
+    private var asksAgainAt: [DeviceKind: ContinuousClock.Instant] = [:]
 
     init(
         identity: AppleOutputIdentity, hub: MediaHub, devices: MemberDevices,
@@ -190,8 +195,11 @@ final class MemberStreams: MemberHandler {
     func openShared(_ kind: DeviceKind) {
         var open = MemberMessage.request(.streamOpen)
         open.streamKind = kind
+        asking.insert(kind)
         channel.request(open) { [unowned self] opened in
+            asking.remove(kind)
             guard opened.form == .result else {
+                asksAgainAt[kind] = .now + Self.retryInterval
                 return onEvent(.refused(kind, code: opened.errorCode, isRetryable: opened.isRetryable))
             }
             guard channel.stream(opened.streamID) != nil else { return }
@@ -208,6 +216,7 @@ final class MemberStreams: MemberHandler {
             guard streams[id] != nil else { return }
             guard started.form == .result, let token = started.attachToken else {
                 closeStream(id)
+                asksAgainAt[kind] = .now + Self.retryInterval
                 return onEvent(.refused(kind, code: started.errorCode, isRetryable: started.isRetryable))
             }
             try connect(id, showing: token)
@@ -307,6 +316,7 @@ final class MemberStreams: MemberHandler {
             startShared(id)
         }
         try tellAboutDevices()
+        keepShared()
         if let failure = media?.failureDescription { throw ReceiverError.mediaWorkerFailed(failure) }
         for event in media?.takeEvents() ?? [] {
             switch event {
@@ -320,11 +330,34 @@ final class MemberStreams: MemberHandler {
                 try lose(id, reason: camera.isPermitted ? "capture_ended" : "permission_withdrawn")
             }
         }
+        if devices.clipboard?.isPermitted == false {
+            for (id, stream) in streams where stream.kind == .clipboard && stream.isStarted {
+                try lose(id, reason: "permission_withdrawn")
+            }
+        }
         // The device can end on its own, or macOS can take away the permission.
         if let microphone = devices.microphone, !microphone.isRunning(for: channel.sessionID) {
             for (id, stream) in streams where stream.kind == .microphone && stream.isStarted {
                 try lose(id, reason: microphone.isPermitted ? "capture_ended" : "permission_withdrawn")
             }
+        }
+    }
+
+    private func keepShared() {
+        guard devices.keepsShared, channel.isOpener, channel.isReady, channel.isInStep else { return }
+        for kind in [DeviceKind.clipboard, .input]
+        where !asking.contains(kind) && !streams.values.contains(where: { $0.kind == kind }) {
+            guard asksAgainAt[kind].map({ $0 <= .now }) ?? true, mayShare(kind) else { continue }
+            openShared(kind)
+        }
+    }
+
+    private func mayShare(_ kind: DeviceKind) -> Bool {
+        if kind == .input { return devices.input != nil && inputRoutes != .init(toHere: false, fromHere: false) }
+        guard devices.clipboard?.isPermitted == true, let group = channel.group?.configuration else { return false }
+        return [ownKey, channel.peerKey].allSatisfy {
+            guard let place = group.position(ofPublicKey: $0) else { return false }
+            return group.allows(GroupRoute(kind: .clipboard, from: place, to: GroupRoute.nobody))
         }
     }
 
@@ -340,7 +373,7 @@ final class MemberStreams: MemberHandler {
     /// Something that this end sends has stopped, and the other end has to know.
     private func lose(_ id: UInt32, reason: String) throws {
         guard let stream = streams[id] else { return }
-        if stream.kind == .sound { return closeStream(id) }
+        if stream.kind == .sound || Self.isShared(stream.kind) && channel.isOpener { return closeStream(id) }
         end(id)
         guard stream.isStarted else { return }
         var stopped = MemberMessage.event(.streamStopped)
@@ -392,7 +425,14 @@ final class MemberStreams: MemberHandler {
     func received(event: MemberMessage) {
         switch event.kind {
         case .deviceChanged: onEvent(.devicesChanged)
-        case .streamStopped: end(event.streamID)
+        case .streamStopped:
+            // The end that opened a shared stream asks for a new one after a while.
+            if let kind = streams[event.streamID]?.kind, Self.isShared(kind), channel.isOpener {
+                asksAgainAt[kind] = .now + Self.retryInterval
+                closeStream(event.streamID)
+            } else {
+                end(event.streamID)
+            }
         default: break
         }
     }
@@ -465,7 +505,7 @@ final class MemberStreams: MemberHandler {
                 streams[id] = Stream(kind: .camera, isSentHere: true)
                 streams[id]!.video = video
             }
-        case .clipboard where devices.clipboard != nil:
+        case .clipboard where devices.clipboard?.isPermitted == true:
             try channel.answer(.result(.streamOpen)) { [unowned self] id in
                 streams[id] = Stream(kind: .clipboard, isSentHere: true)
             }

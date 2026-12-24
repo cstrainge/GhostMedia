@@ -13,9 +13,9 @@ func everyAppleHostUsesTheOutputServerProtocolRoleByDefault() {
 
 @Test
 @MainActor
-func outputServerAdvertisementUsesTheV1DNSServiceAndTXTFields() {
+func outputServerAdvertisementSaysOnlyWhichVersionItIs() {
     let record = NetService.dictionary(fromTXTRecord: OutputServerAdvertisement.txtRecord)
-    #expect(record == ["v": Data("1".utf8), "caps": Data("audio-out".utf8)])
+    #expect(record == ["v": Data("2".utf8)])
     #expect(OutputServerAdvertisementConfiguration(port: 51_837).name == "GhostMedia")
     #expect(OutputServerAdvertisement.serviceType == "_ghostmedia._tcp.")
 }
