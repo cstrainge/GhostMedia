@@ -78,12 +78,9 @@ struct Screen {
     }
     void tick() const { SendMessageW(window, WM_TIMER, 1u, 0); }
     void command(int control, int code = 0) const { SendMessageW(window, WM_COMMAND, MAKEWPARAM(control, code), 0); }
-    LRESULT rows() const { return SendDlgItemMessageW(window, kRouteList, LB_GETCOUNT, 0, 0); }
-    std::wstring row(int index) const {
-        wchar_t text[512]{};
-        SendDlgItemMessageW(window, kRouteList, LB_GETTEXT, static_cast<WPARAM>(index), reinterpret_cast<LPARAM>(text));
-        return text;
-    }
+    size_t rows() const { return picture().lines().size(); }
+    std::wstring row(size_t index) const { return picture().lines()[index].text; }
+    void key(WPARAM key) const { SendMessageW(canvas(), WM_KEYDOWN, key, 0); }
     std::wstring hint() const {
         wchar_t text[512]{};
         GetDlgItemTextW(window, kRouteHint, text, 512);
@@ -147,7 +144,7 @@ void run(const char *file) {
     actions.arrange = [&] { ++arrangements; };
     const Screen screen(open_route_window(GetModuleHandleW(nullptr), actions, SW_HIDE), view);
     check(screen.window != nullptr, "the window opens");
-    check(screen.hint().find(L"not paired") != std::wstring::npos && !screen.offers(kRouteConnect), "it says that there is no pairing");
+    check(screen.hint().find(L"not paired") != std::wstring::npos && !screen.offers(kRouteDisconnect), "it says that there is no pairing");
     screen.command(kRoutePair);
     screen.command(kRouteArrange);
     check(pairings == 1 && arrangements == 1, "the way to pairing and to the monitors");
@@ -159,14 +156,14 @@ void run(const char *file) {
           }) == GM_OK, "two computers join");
     screen.tick();
     const uint32_t pc_at = group.group()->place_of(pc.key), mac_at = group.group()->place_of(mac.key), laptop_at = group.group()->place_of(laptop.key);
-    check(screen.rows() == 0 && screen.offers(kRouteFrom) && !screen.offers(kRouteDisconnect), "nothing is connected yet");
+    check(screen.rows() == 0 && !screen.offers(kRouteDisconnect), "nothing is connected yet");
     const RoutePicture picture = screen.picture();
     const auto port = [&](uint32_t member, uint32_t kind, bool left) { return Screen::port(picture, member, kind, left); };
     const auto routes = [&] { return GroupDraft(*group.group()).routes; };
 
     screen.drag(port(pc_at, GM_GROUP_SOUND, true), port(mac_at, GM_GROUP_SOUND, false));
     check(routes() == std::vector<GroupDraft::Route>{{GM_GROUP_SOUND, pc.key, mac.key, 11u, 21u}}, "dragging connects the sound");
-    check(screen.rows() == 1 && screen.row(0) == L"Sound: STUDIO-PC, Sound of this computer, to MacBook Pro, Speakers (ready)", "and the list has it in words");
+    check(screen.rows() == 1 && screen.row(0) == L"Sound: STUDIO-PC, Sound of this computer, to MacBook Pro, Speakers (ready)", "and it is there in words");
     screen.drag(port(pc_at, GM_GROUP_CAMERA, false), port(mac_at, GM_GROUP_CAMERA, true));
     check(screen.rows() == 2 && screen.row(1).find(L"stopped on MacBook Pro") != std::wstring::npos, "from right to left as well, and it says who stopped it");
 
@@ -187,44 +184,29 @@ void run(const char *file) {
     screen.drag(port(pc_at, GM_GROUP_CLIPBOARD, true), port(laptop_at, GM_GROUP_CLIPBOARD, true));
     check(routes().size() == 5u && screen.rows() == 4, "a third one joins it");
 
-    // With the keyboard alone: the lists instead of the picture.
-    const auto count = [&](int box) { return SendDlgItemMessageW(screen.window, box, CB_GETCOUNT, 0, 0); };
-    bool found = false;
-    for (LRESULT index = 0; index < count(kRouteFrom) && !found; ++index) {
-        wchar_t text[256]{};
-        SendDlgItemMessageW(screen.window, kRouteFrom, CB_GETLBTEXT, static_cast<WPARAM>(index), reinterpret_cast<LPARAM>(text));
-        if (std::wstring(text) == L"STUDIO-PC: Mouse and keyboard") {
-            SendDlgItemMessageW(screen.window, kRouteFrom, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
-            found = true;
-        }
-    }
-    screen.command(kRouteFrom, CBN_SELCHANGE);
-    check(found && count(kRouteTo) == 2, "the second list has only what fits");
-    screen.command(kRouteConnect);
-    check(routes().size() == 6u && count(kRouteTo) == 1, "connecting from the lists");
+    screen.drag(port(pc_at, GM_GROUP_INPUT, true), port(mac_at, GM_GROUP_INPUT, false));
+    check(routes().size() == 6u, "the mouse and keyboard of one control another");
 
     if (file != nullptr) {
-        SendDlgItemMessageW(screen.window, kRouteList, LB_SETCURSEL, 0, 0);
-        screen.command(kRouteList, LBN_SELCHANGE);
+        screen.key(VK_DOWN);
         check(save_picture(screen.window, file), "the picture is saved");
     }
 
     const auto choose = [&](const wchar_t *start) {
-        for (int index = 0; index < screen.rows(); ++index) {
-            if (screen.row(index).rfind(start, 0u) == 0u) {
-                SendDlgItemMessageW(screen.window, kRouteList, LB_SETCURSEL, static_cast<WPARAM>(index), 0);
-                screen.command(kRouteList, LBN_SELCHANGE);
+        for (size_t tries = 0u; tries < screen.rows(); ++tries) {
+            screen.key(VK_DOWN);
+            if (screen.hint().rfind(start, 0u) == 0u) {
                 return true;
             }
         }
         return false;
     };
-    check(choose(L"Clipboard") && screen.offers(kRouteDisconnect), "a line can be chosen");
+    check(choose(L"Clipboard") && screen.offers(kRouteDisconnect), "the arrow keys choose a line, and the hint has it in words");
     screen.command(kRouteDisconnect);
     check(routes().size() == 5u, "one computer leaves the clipboard");
     check(choose(L"Clipboard"), "two still share it");
-    check(SendMessageW(screen.window, WM_VKEYTOITEM, MAKEWPARAM(VK_DELETE, 0), reinterpret_cast<LPARAM>(GetDlgItem(screen.window, kRouteList))) == -2, "Delete is taken");
-    check(routes().size() == 3u, "and the last two leave it together");
+    screen.key(VK_DELETE);
+    check(routes().size() == 3u, "Delete takes the last two out of it together");
 
     // A line can be taken by either end, as if it were a cable.
     const auto line_of = [&](uint32_t kind) {
@@ -285,18 +267,18 @@ void run(const char *file) {
     const POINT a = now.end_of(sound.from), b = now.end_of(sound.to);
     SendMessageW(screen.canvas(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((a.x + b.x) / 2, (a.y + b.y) / 2));
     SendMessageW(screen.canvas(), WM_LBUTTONUP, 0u, MAKELPARAM((a.x + b.x) / 2, (a.y + b.y) / 2));
-    check(SendDlgItemMessageW(screen.window, kRouteList, LB_GETCURSEL, 0, 0) == 0, "clicking a line chooses it in the list");
+    check(screen.hint() == screen.row(0) && screen.offers(kRouteDisconnect), "clicking a line chooses it and describes it");
     devices.erase(devices.begin());
     screen.tick();
     check(screen.row(0).find(L"missing on MacBook Pro") != std::wstring::npos, "a device that is gone keeps its line, which says so");
-    check(SendDlgItemMessageW(screen.window, kRouteList, LB_GETCURSEL, 0, 0) == 0, "and stays chosen");
+    check(screen.hint() == screen.row(0) && screen.offers(kRouteDisconnect), "and stays chosen");
 
     stale = true;
-    screen.command(kRouteConnect);
+    screen.drag(Screen::port(screen.picture(), laptop_at, GM_GROUP_INPUT, true), Screen::port(screen.picture(), pc_at, GM_GROUP_INPUT, false));
     check(screen.hint().find(L"try again") != std::wstring::npos && routes().size() == 3u, "an edit that came too late says so");
     as_member = true;
     screen.tick();
-    check(!screen.offers(kRouteConnect) && !screen.offers(kRouteDisconnect) && screen.rows() == 3, "a member sees everything and changes nothing");
+    check(!screen.offers(kRouteDisconnect) && screen.rows() == 3, "a member sees everything and changes nothing");
     const RoutePicture last = screen.picture();
     screen.drag(Screen::port(last, laptop_at, GM_GROUP_INPUT, true), Screen::port(last, pc_at, GM_GROUP_INPUT, false));
     check(routes().size() == 3u, "also not by dragging");

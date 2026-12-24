@@ -14,8 +14,8 @@
 namespace ghostmedia::win {
 
 // The group as the routing screen shows it: a card for each computer, with what it sends on the
-// left and what it receives on the right, and a line for each connection. The clipboard has no
-// direction, so it is there once, on the left. It has no window.
+// left and what it receives on the right, and a line for each connection, with an arrow where it
+// arrives. The clipboard goes both ways, so it is there once, on the left. It has no window.
 class RoutePicture {
 public:
     struct Port {
@@ -30,7 +30,7 @@ public:
         size_t from = 0u; // Positions in ports().
         size_t to = 0u;
         uint32_t state = GM_ROUTE_READY;
-        std::wstring text; // All of it in words, for the list.
+        std::wstring text; // All of it in words.
     };
 
     explicit RoutePicture(Membership::View view);
@@ -39,7 +39,6 @@ public:
     const std::vector<Port> &ports() const { return ports_; }
     const std::vector<Line> &lines() const { return lines_; }
     std::wstring name(uint32_t member) const;
-    std::wstring describe(const Port &port) const; // With its computer, for the lists.
 
     // With a moved line, as if that were gone already.
     gm_route_edit join(size_t a, size_t b, std::optional<size_t> moved = {}) const;
