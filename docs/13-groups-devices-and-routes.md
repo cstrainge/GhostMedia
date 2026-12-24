@@ -40,7 +40,7 @@ That takes three computers with three operating systems, and three routes:
 The input and clipboard connections already work in both directions, so their messages carry
 over. The shared runtime can already open connections as well as accept them. What tells the
 two ends apart, such as odd control numbers for the client, needs another rule: the member
-with the lower identity takes the client's part.
+that opened the session takes the client's part (document 14).
 
 ## 3. The group
 
@@ -351,5 +351,15 @@ A computer that joins has nothing to compare with. It accepts the first one only
 that its user has just approved by its full ID, and only if it is itself a member.
 
 A member that was away during more than one takeover may not know the new hub. So each member
-keeps the last configuration of every earlier term and the first of the next, and passes them
-on in order. If that is not enough, the computer has to pair with the hub again.
+keeps the last configuration that it had of every earlier term, and passes them on in order.
+If that is not enough, the computer has to pair with the hub again.
+
+**Never two with the same number.** The hub stores a configuration durably before it sends it.
+Two different ones with the same term and revision can still appear, if a hub loses its
+storage or if the hub and the backup both start the same term. Members therefore compare the
+SHA-256 of the configuration too. If only that differs, neither replaces the other, and both
+computers show an error until the hub signs a higher one.
+
+**A member that is no longer listed** ends all its sessions when it accepts that
+configuration, uses no routes any more, and says that it was removed. If it was away, no
+member accepts its connection, and it can say only that.
