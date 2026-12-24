@@ -74,7 +74,9 @@ public struct InputSource {
     private enum State { case local, asking, controlling }
 
     private let tuning: InputSourceTuning
-    private let firstControl: UInt32
+    /// This end opened the connection. If both ask for control at once, it gets it.
+    public private(set) var isClient: Bool
+    private var firstControl: UInt32 { isClient ? 1 : 2 }
     private let send: (InputMessage) -> Void
 
     private var state = State.local
@@ -101,8 +103,8 @@ public struct InputSource {
     ) {
         self.tuning = tuning
         self.send = send
-        firstControl = isClient ? 1 : 2
-        nextControl = firstControl
+        self.isClient = isClient
+        nextControl = isClient ? 1 : 2
     }
 
     /// True while the mouse belongs to the other computer, so local apps must not see it.
@@ -117,7 +119,8 @@ public struct InputSource {
     public mutating func forgetHeld() { (takenKeys, takenButtons) = ([], []) }
 
     /// For a new connection, whose control numbers start again. Release the mouse first.
-    public mutating func restart() {
+    public mutating func restart(isClient: Bool) {
+        self.isClient = isClient
         nextControl = firstControl
         control = 0
         isAnswerDue = false

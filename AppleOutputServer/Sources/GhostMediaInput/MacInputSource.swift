@@ -102,10 +102,10 @@ public final class MacInputSource: @unchecked Sendable {
     // MARK: - The connection's thread
 
     /// `tapping` is false in tests, which call `handle` themselves. Without Accessibility this
-    /// Mac's mouse simply stays here.
-    public func connect(tapping: Bool = true) {
+    /// Mac's mouse simply stays here. `isClient` is true if this Mac opened the connection.
+    public func connect(tapping: Bool = true, isClient: Bool = false) {
         lock.withLock {
-            core.restart()
+            core.restart(isClient: isClient)
             (outbox.messages, events) = ([], [])
             (isConnected, isControlled) = (true, false)
             guard tapping, taps == nil else { return }
@@ -141,12 +141,21 @@ public final class MacInputSource: @unchecked Sendable {
         }
     }
 
-    /// The client asked for control. Returns false if it has to be refused as busy.
-    public func yieldToClient() -> Bool {
+    /// The other computer asked for control. Returns false if it has to be refused as busy.
+    public func yieldToPeer() -> Bool {
         lock.withLock {
+            if core.isClient, core.isAsking { return false }  // Then this Mac's request wins.
             core.yield(at: Self.now)
             settle()
             return !core.isControlling
+        }
+    }
+
+    /// Gives the mouse back while the connection stays.
+    public func release() {
+        lock.withLock {
+            core.release(.stopped, at: Self.now)
+            settle()
         }
     }
 

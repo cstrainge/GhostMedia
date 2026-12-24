@@ -1,5 +1,7 @@
 import Foundation
+import CoreGraphics
 import GhostMediaClipboard
+@testable import GhostMediaInput
 import GhostMediaAppleSecurity
 @testable import GhostMediaAudio
 import GhostMediaProtocolBridge
@@ -100,6 +102,7 @@ private final class Station: @unchecked Sendable {
     // Set these before the session.
     var camera: LiveCamera?
     var clipboard: LiveClipboard?
+    var input: LiveInput?
     var port: UInt16 = 0  // Where the acceptor listens.
     var acceptor: ConnectionAcceptor?
     /// Gets the first bytes of a video connection to this computer.
@@ -133,7 +136,7 @@ private final class Station: @unchecked Sendable {
         }
         let devices = MemberDevices(
             list: { [devices] in devices }, microphone: microphone, camera: camera, clipboard: clipboard,
-            dial: isOpener ? dial : nil)
+            input: input, dial: isOpener ? dial : nil)
         Thread { [self] in
             do {
                 let streams = MemberStreams(
@@ -229,6 +232,8 @@ private func pair(
         GroupRoute(kind: .microphone, from: 1, to: 0, fromDevice: 24, toDevice: 13),
         GroupRoute(kind: .camera, from: 1, to: 0, fromDevice: 25, toDevice: 14),
         GroupRoute(kind: .camera, from: 0, to: 1, fromDevice: 15, toDevice: 26),
+        GroupRoute(kind: .input, from: 0, to: 1),
+        GroupRoute(kind: .input, from: 1, to: 0),
         GroupRoute(kind: .clipboard, from: 0, to: GroupRoute.nobody),
         GroupRoute(kind: .clipboard, from: 1, to: GroupRoute.nobody),
     ])
@@ -242,7 +247,8 @@ private func pair(
     let allowed = first.identity.spkiDigest
     let waiting = ConnectionAcceptor(
         listener: listener, identity: second.identity, allowedSPKIDigests: { [allowed] }, timeoutMilliseconds: 2_000,
-        onVideo: second.onVideo, onClipboard: { [clipboard = second.clipboard] in clipboard?.attach($0) })
+        onVideo: second.onVideo, onInput: { [input = second.input] in input?.attach($0) },
+        onClipboard: { [clipboard = second.clipboard] in clipboard?.attach($0) })
     second.acceptor = waiting
     Thread {
         do {
@@ -411,7 +417,7 @@ private func eventually(_ condition: () -> Bool) -> Bool {
     let (first, second) = try pair { (first, second) in
         (first.clipboard, second.clipboard) = (clipboards[0], clipboards[1])
     }
-    first.run { streams, _ in streams.openClipboard() }
+    first.run { streams, _ in streams.openShared(.clipboard) }
     #expect(first.waits(for: "sending(streamID: 1") && second.waits(for: "sending(streamID: 1"))
     func crosses(_ text: String, from: Int) -> Bool {
         boards[from].copy(text)
@@ -426,6 +432,70 @@ private func eventually(_ condition: () -> Bool) -> Bool {
     #expect(eventually { first.notes.count > began })
     Thread.sleep(forTimeInterval: 0.5)
     #expect(crosses("again", from: 0) && crosses("and back", from: 1))
+    first.run { _, channel in try channel.close(reason: "test over") }
+    first.finish()
+    second.finish()
+    #expect(first.notes.last == "end test over" && second.notes.last == "end test over")
+}
+
+/// A Mac whose mouse is pushed by the test.
+private struct MouseMac {
+    let screen = SharedMac()
+    let source = MacInputSource(pointer: SourcePointer(
+        place: { .zero }, move: { _ in }, setHidden: { _ in }, blocker: { nil }, mustStop: { nil }))
+    let input: LiveInput
+
+    init() {
+        input = LiveInput(injector: screen, environment: screen, source: source)
+        input.isTapping = false
+        input.setPermitted(true)
+    }
+
+    /// Moves at the edge of the screen that leads to the other computer.
+    func push(_ counts: Int32 = 10) {
+        guard let edge = input.desk?.place.edge else { return }
+        let isRight = edge == .right
+        let event = CGEvent(
+            mouseEventSource: nil, mouseType: .mouseMoved,
+            mouseCursorPosition: CGPoint(x: isRight ? 999.5 : 0, y: 400), mouseButton: .left)!
+        event.setIntegerValueField(.mouseEventDeltaX, value: Int64(isRight ? counts : -counts))
+        for isTaking in [false, true] { _ = source.handle(.mouseMoved, event, isTaking: isTaking) }
+    }
+}
+
+/// Whichever computer opened the session, the mouse of each can control the other one, as long
+/// as a route allows it.
+@Test func theMouseCrossesBothWaysOnlyWhereARouteLeads() throws {
+    let macs = [MouseMac(), MouseMac()]
+    let (first, second) = try pair { (first, second) in
+        (first.input, second.input) = (macs[0].input, macs[1].input)
+    }
+    first.run { streams, _ in streams.openShared(.input) }
+    #expect(first.waits(for: "sending(streamID: 1") && second.waits(for: "sending(streamID: 1"))
+    #expect(eventually { macs.allSatisfy { $0.input.isClientHere } })
+    // The two agree on where they stand, although nobody has placed them.
+    let edges = macs.map { $0.input.desk?.place.edge }
+    #expect(Set(edges) == [.left, .right], "\(edges)")
+
+    for (own, other) in [(macs[0], macs[1]), (macs[1], macs[0])] {
+        #expect(eventually { own.push(); return other.input.status.isControlling })
+        #expect(eventually { own.push(); return other.screen.moveCount > 3 })
+        #expect(!own.input.status.isControlling)
+        // The user of the other computer moves its own mouse, which takes control back there.
+        own.source.release()
+        #expect(eventually { !other.input.status.isControlling && !own.source.isActive })
+        Thread.sleep(forTimeInterval: 0.6)  // The pointer has just come back.
+    }
+
+    // While the first controls the second, its route goes. The other way stays open.
+    #expect(eventually { macs[0].push(); return macs[1].input.status.isControlling })
+    let next = try group(first, second, revision: 2, routes: [GroupRoute(kind: .input, from: 1, to: 0)])
+    try first.groups.accept(next, from: first.identity.publicKey, ownKey: first.identity.publicKey)
+    #expect(eventually { !macs[1].input.status.isControlling && !macs[0].source.isActive })
+    Thread.sleep(forTimeInterval: 0.6)
+    for _ in 0..<50 { macs[0].push(); Thread.sleep(forTimeInterval: 0.01) }
+    #expect(!macs[0].source.isActive && !macs[1].input.status.isControlling)
+    #expect(eventually { macs[1].push(); return macs[0].input.status.isControlling })
     first.run { _, channel in try channel.close(reason: "test over") }
     first.finish()
     second.finish()

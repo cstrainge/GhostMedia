@@ -24,8 +24,8 @@ private struct Pair {
     init(client saved: DeskPlace? = nil, server other: DeskPlace? = nil) throws {
         client = DeskLink(own: pc, saved: saved, isClient: true)
         server = DeskLink(own: mac, saved: other, isClient: false)
-        try fromClient(client.begin())
-        try fromServer(server.begin())
+        try fromClient(client.begin(isClient: true))
+        try fromServer(server.begin(isClient: false))
     }
     mutating func fromClient(_ events: [DeskEvent]) throws {
         for event in events { toServer.append(try clientCodec.encode(event)) }

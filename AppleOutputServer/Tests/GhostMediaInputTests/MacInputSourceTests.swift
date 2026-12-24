@@ -145,12 +145,27 @@ private final class Rig {
 @Test func theClientsRequestWinsOverOurs() throws {
     let rig = try Rig()
     for _ in 0..<6 { rig.move(-10, at: CGPoint(x: 0, y: 400)) }
-    #expect(rig.source.yieldToClient())
+    #expect(rig.source.yieldToPeer())
     try rig.source.receive(InputMessage(control: 2, event: .refuse(.busy)))  // Its late answer.
     #expect(!rig.source.isActive)
     let other = try Rig()
     try other.take()
-    #expect(!other.source.yieldToClient())
+    #expect(!other.source.yieldToPeer())
+}
+
+@Test func ourRequestWinsIfThisMacOpenedTheConnection() throws {
+    let rig = try Rig()
+    let desk = try Desk(
+        own: mac, other: pc, place: Desk.defaultPlace(own: mac, other: pc, ownIsClient: false))
+    _ = rig.source.disconnect()
+    rig.source.connect(tapping: false, isClient: true)
+    rig.source.setDesk(desk)
+    _ = rig.sent()
+    for _ in 0..<6 { rig.move(-10, at: CGPoint(x: 0, y: 400)) }
+    #expect(rig.source.takeMessages().map(\.control) == [1])
+    #expect(!rig.source.yieldToPeer())
+    try rig.source.receive(InputMessage(control: 1, event: .accept))
+    #expect(rig.pointer.isHidden)
 }
 
 @Test func aTrackpadScrollsStraightAndAWheelInNotches() throws {

@@ -12,7 +12,7 @@ public struct DeskLink: Sendable {
     /// The ways out of this computer while the peer controls it. The peer decides them.
     public private(set) var exits: [DeskEdgePart] = []
 
-    private let isClient: Bool
+    private var isClient: Bool
     private var hasSentPlace = false
     private var sentExits: [DeskEdgePart]?
     private var pendingMonitors: [DeskMonitor] = []
@@ -35,7 +35,8 @@ public struct DeskLink: Sendable {
     }
 
     /// Call when a connection starts, and send what it returns first.
-    public mutating func begin() -> [DeskEvent] {
+    public mutating func begin(isClient: Bool) -> [DeskEvent] {
+        self.isClient = isClient
         end()
         return list(own)
     }

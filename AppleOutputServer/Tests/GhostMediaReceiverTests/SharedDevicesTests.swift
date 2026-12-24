@@ -36,7 +36,7 @@ final class SharedCamera: CameraCapture, @unchecked Sendable {
 }
 
 /// Stands in for macOS. Knows only what is held, and fails if two threads inject at once.
-private final class SharedMac: InputInjector, InputTargetEnvironment, @unchecked Sendable {
+final class SharedMac: InputInjector, InputTargetEnvironment, @unchecked Sendable {
     private let lock = NSLock()
     private var held: [MacKey] = []
     private var moves = 0

@@ -31,7 +31,13 @@ public final class LiveInput: @unchecked Sendable {
 
     private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "input")
 
-    /// One accepted connection.
+    /// Which way control may go between this Mac and one other computer.
+    struct Routes: Equatable {
+        var toHere = true
+        var fromHere = true
+    }
+
+    /// One connection.
     private final class Run {}
 
     private final class Session {
@@ -41,7 +47,11 @@ public final class LiveInput: @unchecked Sendable {
         // Guarded by the owner's lock.
         var ticket: StreamTicket
         var run: Run?
-        init(_ ticket: StreamTicket) { self.ticket = ticket }
+        var isClient: Bool  // This Mac opened the connection.
+        var routes: Routes
+        init(_ ticket: StreamTicket, isClient: Bool, routes: Routes) {
+            (self.ticket, self.isClient, self.routes) = (ticket, isClient, routes)
+        }
     }
 
     private let injector: any InputInjector
@@ -146,16 +156,24 @@ public final class LiveInput: @unchecked Sendable {
 
     /// Begins the stream, or begins it again, and returns the token that its connection must
     /// present. Any earlier token and connection end.
-    func start(sessionID: Data, streamID: UInt32) -> Data {
+    func start(
+        sessionID: Data, streamID: UInt32, isClient: Bool = false, routes: Routes = Routes()
+    ) -> Data {
         let created = StreamTicket(sessionID: sessionID, streamID: streamID)
         lock.withLock {
             if let session = sessions[sessionID] {
                 (session.ticket, session.run) = (created, nil)
+                (session.isClient, session.routes) = (isClient, routes)
             } else {
-                sessions[sessionID] = Session(created)
+                sessions[sessionID] = Session(created, isClient: isClient, routes: routes)
             }
         }
         return created.token
+    }
+
+    /// Takes effect at once, also for control that is going on.
+    func setRoutes(_ routes: Routes, for sessionID: Data) {
+        lock.withLock { sessions[sessionID]?.routes = routes }
     }
 
     /// Ends the session's stream and its connection, and waits a moment for everything held to
@@ -183,10 +201,17 @@ public final class LiveInput: @unchecked Sendable {
     /// Serves one connection until it ends. A wrong attach returns at once. Dropping the
     /// connection closes it.
     func attach(_ connection: SecureConnection) {
-        let mine = Run()
         guard let bytes = try? connection.read(count: ProtocolCore.inputAttachLength),
-              let attach = try? ProtocolCore.parseInputAttach(bytes),
-              (try? connection.setLowLatency()) != nil,
+              let attach = try? ProtocolCore.parseInputAttach(bytes)
+        else { return }
+        serve(connection, as: attach)
+    }
+
+    /// The same for a connection that this Mac opened. `attach` has the token that `start`
+    /// returned here, not the one that the other computer wanted to see.
+    func serve(_ connection: SecureConnection, as attach: InputAttach) {
+        let mine = Run()
+        guard (try? connection.setLowLatency()) != nil,
               let session = lock.withLock({ () -> Session? in
                   guard let session = sessions[attach.sessionID], session.ticket.use(
                       sessionID: attach.sessionID, streamID: attach.streamID, token: attach.token
@@ -207,7 +232,7 @@ public final class LiveInput: @unchecked Sendable {
             return true
         }
         guard isFree else { return false }
-        if source?.yieldToClient() ?? true { return true }
+        if source?.yieldToPeer() ?? true { return true }
         lock.withLock { controller = nil }
         return false
     }
@@ -223,9 +248,10 @@ public final class LiveInput: @unchecked Sendable {
     }
 
     private func serve(_ connection: SecureConnection, of session: Session, as mine: Run) {
+        let isClient = lock.withLock { session.isClient }
         let target = InputTarget(
-            injector: injector, environment: environment, peerIsClient: true,
-            isControlAllowed: { [self] in lock.withLock { permitted } })
+            injector: injector, environment: environment, peerIsClient: !isClient,
+            isControlAllowed: { [self] in lock.withLock { permitted && session.routes.toHere } })
         var codec = InputMessageCodec()
         var slowest = 0.0
         var monitorsReadAt = Self.now
@@ -235,16 +261,21 @@ public final class LiveInput: @unchecked Sendable {
             guard deskOwner == nil else { return false }
             deskOwner = mine
             _ = link.monitorsChanged(to: monitors)
-            unsent = link.begin()
+            unsent = link.begin(isClient: isClient)
             isLinked = true
             return true
         }
         let source = ownsDesk ? self.source : nil
         // The others stand where a computer stands that nobody has moved.
-        var otherLink = DeskLink(own: monitors, saved: nil, isClient: false)
-        var otherUnsent = ownsDesk ? [] : otherLink.begin()
-        source?.connect(tapping: isTapping)
-        source?.setDesk(desk)
+        var otherLink = DeskLink(own: monitors, saved: nil, isClient: isClient)
+        var otherUnsent = ownsDesk ? [] : otherLink.begin(isClient: isClient)
+        source?.connect(tapping: isTapping, isClient: isClient)
+        // Without a desk this Mac's mouse has nowhere to go.
+        func updateSource() {
+            source?.setDesk(lock.withLock { session.routes.fromHere } ? desk : nil)
+        }
+        updateSource()
+        var routes = lock.withLock { session.routes }
         func sendDesk() throws {
             let events: [DeskEvent]
             if ownsDesk {
@@ -302,7 +333,7 @@ public final class LiveInput: @unchecked Sendable {
                         if ownsDesk {
                             try changeDesk { try $0.receive(event) }
                             target.exits = lock.withLock { link.exits }
-                            source?.setDesk(desk)
+                            updateSource()
                         } else {
                             otherUnsent += try otherLink.receive(event)
                             target.exits = otherLink.exits
@@ -310,8 +341,8 @@ public final class LiveInput: @unchecked Sendable {
                         continue
                     }
                     let message = try codec.decode(bytes)
-                    // The client's numbers are odd, and ours are even.
-                    if message.control % 2 == 0, let source {
+                    // The client's numbers are odd, and the server's are even.
+                    if (message.control % 2 == 1) == isClient, let source {
                         try source.receive(message)
                         continue
                     }
@@ -327,13 +358,19 @@ public final class LiveInput: @unchecked Sendable {
                     if case .enter = message.event { settle() }
                     try send(replies)
                 }
+                let current = lock.withLock { session.routes }
+                if current != routes {
+                    routes = current
+                    updateSource()
+                    if !routes.fromHere { source?.release() }
+                }
                 try send(target.tick(at: Self.now))
                 if Self.now - monitorsReadAt >= 1 {
                     monitorsReadAt = Self.now
                     let monitors = environment.monitors
                     if ownsDesk {
                         changeDesk { $0.monitorsChanged(to: monitors) }
-                        source?.setDesk(desk)  // The user may have moved the client too.
+                        updateSource()  // The user may have moved the client too.
                     } else {
                         otherUnsent += otherLink.monitorsChanged(to: monitors)
                     }
