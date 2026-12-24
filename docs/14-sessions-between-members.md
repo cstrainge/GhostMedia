@@ -68,8 +68,8 @@ before it answers. The new computer reads it, and then has a group.
 If the versions differ, the end with the older one fetches the newer. Until it has applied
 it, neither end sends `stream.open` or `stream.start`, and an answer to one that crossed is
 `STATE_CONFLICT`, retryable. Running streams go on, except those that the newer one no longer
-covers. If the older end cannot accept the newer one within 10 seconds, it says why with
-`group.refused` (`reason`: `invalid`, `unknown_hub` or `not_a_member`) and closes the session,
+covers. If the older end cannot accept the newer one within 10 seconds, it sends
+`session.close` with the reason `group_invalid`, `group_unknown_hub` or `group_not_a_member`,
 and both computers show it.
 
 ```json
@@ -144,6 +144,17 @@ Who opens follows from who knows that it is needed:
   place.
 - The sender of the media sends `stream.rekey` and the path challenge, whichever end it is.
 
+**Requests and results about a stream.** `stream.start` may carry `first_media_timestamp` for
+sound, or `attach_token`, never both. Its result may carry one of them too: the timestamp for
+the microphone, or the token. Every result about a stream is `{"stream_id":2,"state":"..."}`
+with `open`, `started`, `stopped`, `closed`, `rekeyed` or, for `camera.keyframe`, `requested`.
+The first key epoch is always 1, and an accepted profile is always the one that was asked for,
+so neither is repeated.
+
+`gm_member_encode` and `gm_member_decode` in shared code are the exact format of all messages.
+`status.get` and the events `stream.started`, `output.state` and `session.expiring` are gone:
+`device.list` says what works.
+
 ## 7. Media keys
 
 The exporter context begins with `ghostmedia/2`. Direction 1 is from the opener to the
@@ -162,7 +173,11 @@ in document 02 section 7 stays.
 - The first message each way on a connection is an `offer`, so that a computer that restarted
   learns how far the others are. It names formats only if that copy was offered before and is
   still the newest that the sender knows. Otherwise it has none.
-- An offer whose `change` is lower than its own `seen` only reports numbers. It replaces nothing.
+- An offer whose `change` is lower than its own `seen` only reports numbers. It replaces nothing,
+  and formats in it are ignored. `change` 0 is allowed only in an offer without formats.
+- The first offer on a connection does not replace something that was copied here and never
+  offered to anyone. Otherwise reconnecting would wipe what the user had just copied. Its
+  numbers still count.
 - On one connection `change` never falls. It stays the same only in an offer that reports
   numbers, and it may skip some. This replaces the rule that it goes up by 1.
 - A copy that can't be shared takes a number too, as an offer without formats, so that it

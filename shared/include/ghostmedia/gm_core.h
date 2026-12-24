@@ -965,6 +965,110 @@ typedef struct gm_group_config {
     size_t place_count;
 } gm_group_config;
 
+/* Control messages between members, docs/14. */
+#define GM_MEMBER_PROTOCOL 2u
+#define GM_MEMBER_MESSAGE_MAX_BYTES 8192u
+#define GM_MEMBER_BLOCK_BYTES 3072u
+#define GM_MEMBER_MAX_DEVICES 8u
+#define GM_MEMBER_DEVICE_LABEL_BYTES 64u
+#define GM_MEMBER_ERROR_TEXT_BYTES 256u
+#define GM_MEMBER_GROUP_MAX_BYTES 55316u
+
+typedef enum gm_member_form {
+    GM_MEMBER_REQUEST = 1,
+    GM_MEMBER_RESULT = 2,
+    GM_MEMBER_ERROR = 3,
+    GM_MEMBER_EVENT = 4
+} gm_member_form;
+
+typedef enum gm_member_kind {
+    GM_MEMBER_SESSION_HELLO = 1,
+    GM_MEMBER_TRANSPORT_BIND = 2,
+    GM_MEMBER_GROUP_READ = 3,
+    GM_MEMBER_DEVICE_LIST = 4,
+    GM_MEMBER_STREAM_OPEN = 5,
+    GM_MEMBER_STREAM_START = 6,
+    GM_MEMBER_STREAM_STOP = 7,
+    GM_MEMBER_STREAM_CLOSE = 8,
+    GM_MEMBER_STREAM_REKEY = 9,
+    GM_MEMBER_CAMERA_KEYFRAME = 10,
+    GM_MEMBER_PING = 11,
+    GM_MEMBER_SESSION_CLOSE = 12,
+    GM_MEMBER_EVENT_GROUP_CHANGED = 20,
+    GM_MEMBER_EVENT_DEVICE_CHANGED = 21,
+    GM_MEMBER_EVENT_STREAM_STOPPED = 22
+} gm_member_kind;
+
+typedef enum gm_member_part {
+    GM_MEMBER_PROVIDES = 1,
+    GM_MEMBER_USES = 2
+} gm_member_part;
+
+typedef enum gm_member_device_state {
+    GM_MEMBER_DEVICE_READY = 1,
+    GM_MEMBER_DEVICE_MISSING = 2,
+    GM_MEMBER_DEVICE_NOT_PERMITTED = 3
+} gm_member_device_state;
+
+typedef struct gm_member_group {
+    uint8_t id[GM_GROUP_ID_BYTES];
+    uint32_t term;
+    uint32_t revision;
+    uint8_t sha256[32];
+} gm_member_group;
+
+typedef struct gm_member_device {
+    uint64_t id;
+    uint32_t kind; /* gm_group_kind: sound, microphone, camera or screen. */
+    uint32_t part; /* gm_member_part */
+    uint32_t state; /* gm_member_device_state */
+    uint32_t reserved;
+    char label[GM_MEMBER_DEVICE_LABEL_BYTES + 1u];
+} gm_member_device;
+
+/* Which fields count depends on the form and the kind. Decoding sets all others to 0, and
+ * encoding refuses a message that lacks something, but does not look at the others. */
+typedef struct gm_member_message {
+    size_t struct_size;
+    uint32_t abi_version;
+    uint32_t form;
+    uint32_t kind; /* Of a result, the request that it answers. 0 in an error. */
+    uint32_t id;   /* 0 in an event. */
+    uint32_t udp_port;
+    uint32_t stream_id;
+    uint32_t stream_kind; /* gm_group_kind */
+    uint32_t key_epoch;
+    uint32_t playout_target_ms;
+    uint32_t offset;
+    uint32_t size; /* Of the whole configuration. */
+    uint32_t block_size;
+    uint32_t device_count;
+    uint8_t has_group;
+    uint8_t has_token;     /* A secret in attach_token. Never log it. */
+    uint8_t has_timestamp; /* In first_media_timestamp. */
+    uint8_t more;
+    uint8_t retryable;
+    uint8_t reserved[3];
+    uint64_t from_device;
+    uint64_t to_device;
+    uint64_t after;
+    uint64_t first_media_timestamp;
+    uint64_t monotonic_ns;
+    gm_member_group group;
+    uint8_t boot_id[16];
+    uint8_t session_id[GM_SESSION_ID_BYTES];
+    uint8_t attach_token[GM_VIDEO_TOKEN_BYTES];
+    uint8_t signature[GM_GROUP_SIGNATURE_BYTES];
+    uint8_t block[GM_MEMBER_BLOCK_BYTES];
+    gm_audio_profile audio;
+    gm_video_profile video;
+    gm_member_device devices[GM_MEMBER_MAX_DEVICES];
+    char token[GM_CONTROL_TOKEN_MAX_BYTES + 1u];   /* Of a ping. */
+    char reason[GM_CONTROL_REASON_MAX_BYTES + 1u]; /* Empty if there is none. */
+    char error_code[GM_CONTROL_REASON_MAX_BYTES + 1u];
+    char error_text[GM_MEMBER_ERROR_TEXT_BYTES + 1u];
+} gm_member_message;
+
 GM_API gm_status gm_crypto_build_exporter_context(const gm_crypto_exporter_context_input *input, gm_mut_bytes output, size_t *written);
 GM_API gm_status gm_crypto_split_exporter_output(gm_bytes exporter_output, gm_directional_keys *out_keys);
 /* Decoding a header cannot tell which way its stream runs, so every receiver also checks
@@ -1004,6 +1108,14 @@ GM_API gm_status gm_input_decode_message(gm_bytes input, gm_input_message *out_m
 /* The same for the kinds that describe the desk. */
 GM_API gm_status gm_desk_encode_message(const gm_desk_message *message, gm_mut_bytes output);
 GM_API gm_status gm_desk_decode_message(gm_bytes input, gm_desk_message *out_message);
+
+/* The control messages between members, docs/14. gm_member_peek tells what a message is and,
+ * of a result or an error, which request it answers: only that request says how to read the
+ * result, so pass its kind as answered. It is ignored for everything else. */
+GM_API gm_status gm_member_peek(gm_bytes json, uint32_t *out_form, uint32_t *out_id);
+GM_API gm_status gm_member_decode(gm_bytes json, uint32_t answered, gm_member_message *out_message);
+/* Without a frame's length. Gives GM_BUFFER_TOO_SMALL and the size if the output is too small. */
+GM_API gm_status gm_member_encode(const gm_member_message *message, gm_mut_bytes output, size_t *written);
 
 /* The group's configuration. One configuration has exactly one encoding, and decoding accepts
  * nothing else. Neither checks the signature: see gm_runtime_group_verify. */

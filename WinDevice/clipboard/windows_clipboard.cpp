@@ -213,6 +213,7 @@ struct WindowsClipboard::Impl {
     void changed() {
         const DWORD now = GetClipboardSequenceNumber();
         uint64_t name = 0u;
+        std::shared_ptr<ClipboardExchange> connection; // The one at the time of the copy, not a later one.
         {
             const std::lock_guard lock(mutex);
             if (now == sequence) {
@@ -223,8 +224,9 @@ struct WindowsClipboard::Impl {
             if (GetClipboardOwner() == self) {
                 return;
             }
+            connection = exchange;
         }
-        if (const auto connection = current()) {
+        if (connection) {
             const uint32_t found = shareable();
             log("copied here: " + kinds(found));
             connection->local_copy(name, found);
@@ -363,6 +365,11 @@ WindowsClipboard::~WindowsClipboard() = default;
 
 void WindowsClipboard::begin(std::shared_ptr<ClipboardExchange> exchange) {
     const std::lock_guard lock(impl_->mutex);
+    // What was copied before this moment is not shared, even if Windows has yet to tell about it.
+    if (const DWORD now = GetClipboardSequenceNumber(); now != impl_->sequence) {
+        impl_->sequence = now;
+        ++impl_->copy;
+    }
     impl_->exchange = std::move(exchange);
 }
 
