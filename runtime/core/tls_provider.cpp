@@ -414,6 +414,21 @@ gm_status TlsSession::peer_spki(std::array<uint8_t, GM_SPKI_DIGEST_BYTES> &diges
     return GM_OK;
 }
 
+gm_status TlsSession::peer_public_key(std::array<uint8_t, GM_GROUP_KEY_BYTES> &key) const {
+    key.fill(0u);
+    if (!impl_ || !impl_->established) {
+        return GM_STATE_CONFLICT;
+    }
+    EVP_PKEY *const theirs = X509_get0_pubkey(SSL_get0_peer_certificate(impl_->connection.get()));
+    size_t size = key.size();
+    if (theirs == nullptr || EVP_PKEY_get_id(theirs) != EVP_PKEY_ED25519 ||
+        EVP_PKEY_get_raw_public_key(theirs, key.data(), &size) != 1 || size != key.size()) {
+        key.fill(0u);
+        return GM_INTERNAL;
+    }
+    return GM_OK;
+}
+
 gm_status TlsSession::send_all(gm_bytes plaintext) {
     if (!impl_ || !impl_->connection || impl_->socket == nullptr ||
         (plaintext.size != 0u && plaintext.data == nullptr) ||

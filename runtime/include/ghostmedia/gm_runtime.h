@@ -84,6 +84,9 @@ gm_status gm_runtime_tls_server_create_any(gm_runtime_tcp_socket *connection,
                                            gm_runtime_tls_session **out_session);
 /* The SPKI digest at the other end. GM_STATE_CONFLICT before a successful handshake. */
 gm_status gm_runtime_tls_peer_spki(const gm_runtime_tls_session *session, gm_mut_bytes output);
+/* The raw Ed25519 key that this digest belongs to, GM_GROUP_KEY_BYTES: the other end's identity in
+ * a group. For a computer that was approved by its digest alone. Fails as the function above. */
+gm_status gm_runtime_tls_peer_public_key(const gm_runtime_tls_session *session, gm_mut_bytes output);
 gm_status gm_runtime_tls_handshake(gm_runtime_tls_session *session);
 gm_status gm_runtime_tls_send_all(gm_runtime_tls_session *session, gm_bytes plaintext);
 gm_status gm_runtime_tls_receive(gm_runtime_tls_session *session, gm_mut_bytes output,
