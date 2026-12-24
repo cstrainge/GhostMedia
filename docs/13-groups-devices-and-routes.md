@@ -6,8 +6,8 @@ describe what GhostMedia does.
 
 ## 1. Goal
 
-Computers pair with a group. Each one says which devices it offers, and routes connect them.
-No computer is "the server".
+Computers pair with a group and form a mesh. Each one says which devices it offers, and
+routes, which the user draws on a screen, connect them. No computer is "the server".
 
 The example to design for: the owner works at a desktop PC. A headless Raspberry Pi makes a
 sound, which comes out of the Mac. The owner pushes the mouse off the left edge of the
@@ -110,9 +110,13 @@ apps work with the virtual side, because that is where the user would look for i
 | Screen | the computer that shows the picture |
 
 Routes name the member's identity and the device ID. They survive restarts and changes of
-name or address, and wait when a computer is away. A headless computer has no
-screen on which to choose its speakers, so another member must be able to set its routes.
-That needs its own switch on the headless computer, set when it is installed.
+name or address, and wait when a computer is away.
+
+Any member can change any route, because the routing screen shows the whole group and a
+headless computer has no screen of its own. The member that keeps the route makes the
+change and tells the others. This needs no further permission: a route can only use what is
+switched on for the group at both ends (section 4), and changing a route never turns a
+switch on.
 
 Rules for sharing one thing:
 
@@ -132,6 +136,26 @@ route says so and stays silent. Sound is never passed on to a third computer.
 
 **Echo.** A computer that provides its microphone removes the sound that it is playing
 itself, as the Mac does today.
+
+### The routing screen
+
+Both apps show the group as a picture. It is the main window, not a settings page.
+
+- Each computer is a box with its devices: what it provides on one side, what it uses on the
+  other. The user drags from one to the other to make a route, and deletes the line to end it.
+- While dragging, only the devices that fit light up. The rest say why not when pointed at:
+  wrong kind, switched off on that computer, or already in use.
+- A line shows its state: running, waiting because a computer is away, or failed, with the
+  reason in words. Sound lines show a level, so it is clear which one is making the noise.
+- Every member shows the same routes, and a change made on one appears on the others.
+- A computer that is away stays in the picture, greyed out, with its routes.
+- The mouse, keyboard and screen follow the monitor arrangement (document 12 section 5),
+  which stays a view of its own: it shows where things stand, and this one what is connected.
+  This view shows those connections too, but they are changed by moving monitors.
+- Everything can also be done with the keyboard and a screen reader, from a plain list of
+  the same routes.
+- With many computers a picture of every line becomes a tangle. Choosing a computer or a kind
+  of device fades the rest. Try the drawing with ten computers before it is built.
 
 ## 6. The screen
 
