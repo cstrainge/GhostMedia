@@ -15,7 +15,6 @@ namespace ghostmedia::win {
 
 // The controls that the tests use.
 constexpr int kRouteCanvas = 201;
-constexpr int kRouteList = 202;
 constexpr int kRouteDisconnect = 203;
 constexpr int kRouteFrom = 204;
 constexpr int kRouteTo = 205;

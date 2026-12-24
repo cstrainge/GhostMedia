@@ -78,10 +78,8 @@ public:
             return CreateWindowExW(0u, kind, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                    instance, this);
         };
-        canvas_ = add(kCanvasClass, L"Picture of the connections", WS_VSCROLL, kRouteCanvas);
+        canvas_ = add(kCanvasClass, L"Picture of the connections", WS_TABSTOP | WS_VSCROLL, kRouteCanvas);
         hint_ = add(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kRouteHint);
-        list_name_ = add(L"STATIC", L"Connections", SS_LEFT, -1); // A screen reader reads it for the list.
-        list_ = add(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_WANTKEYBOARDINPUT, kRouteList);
         disconnect_ = add(L"BUTTON", L"Disconnect", WS_TABSTOP, kRouteDisconnect);
         from_name_ = add(L"STATIC", L"From", SS_LEFT, -1);
         from_ = add(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kRouteFrom);
@@ -120,7 +118,7 @@ private:
                                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         };
         const HFONT text = make(14, FW_NORMAL), heading = make(15, FW_SEMIBOLD);
-        for (const HWND each : {hint_, list_name_, list_, disconnect_, from_name_, from_, to_name_, to_, connect_, pair_, arrange_}) {
+        for (const HWND each : {hint_, disconnect_, from_name_, from_, to_name_, to_, connect_, pair_, arrange_}) {
             SendMessageW(each, WM_SETFONT, reinterpret_cast<WPARAM>(text), TRUE);
         }
         DeleteObject(std::exchange(font_, text));
@@ -134,17 +132,13 @@ private:
         const int margin = scaled(16), width = area.right - 2 * margin, line = scaled(30);
         const int bottom = area.bottom - margin - line;                  // Pair and Arrange.
         const int connect = bottom - scaled(12) - line;                  // From, To and Connect.
-        const int names = editable() ? connect - scaled(24) : connect + line;
-        const int list_height = std::clamp(static_cast<int>(area.bottom) / 6, scaled(64), scaled(150));
-        const int list = names - (editable() ? scaled(10) : 0) - list_height;
-        const int hint = list - scaled(24) - scaled(28);
+        const int names = connect - scaled(24);
+        const int hint = (editable() ? names : bottom) - scaled(34);
         const auto put = [](HWND control, int x, int y, int w, int h) { MoveWindow(control, x, y, std::max(0, w), std::max(0, h), TRUE); };
         put(canvas_, 0, scaled(8), area.right, hint - scaled(12));
         put(hint_, margin, hint, width, scaled(22));
-        put(list_name_, margin, list - scaled(24), width, scaled(20));
         const int button = scaled(120), gap = scaled(10);
-        put(list_, margin, list, width - (editable() ? button + gap : 0), list_height);
-        put(disconnect_, margin + width - button, list, button, line);
+        put(disconnect_, margin + width - button, bottom, button, line);
         const int box = (width - button - 2 * gap) / 2;
         put(from_name_, margin, names, box, scaled(20));
         put(to_name_, margin + box + gap, names, box, scaled(20));
@@ -188,17 +182,12 @@ private:
         picture_ = std::make_unique<RoutePicture>(view ? std::move(*view) : Membership::View{});
         // The positions of the computers stay when one joins only if the order of the keys does.
         selected_.reset();
-        SendMessageW(list_, WM_SETREDRAW, FALSE, 0);
-        SendMessageW(list_, LB_RESETCONTENT, 0, 0);
         for (size_t index = 0u; index < picture_->lines().size(); ++index) {
             const RoutePicture::Line &line = picture_->lines()[index];
-            SendMessageW(list_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.text.c_str()));
             if (!chosen.empty() && same(chosen.front(), line.routes.front())) {
                 selected_ = index;
             }
         }
-        SendMessageW(list_, WM_SETREDRAW, TRUE, 0);
-        InvalidateRect(list_, nullptr, TRUE);
         select(selected_);
         fill_from();
         for (const HWND each : {disconnect_, from_name_, from_, to_name_, to_, connect_}) {
@@ -230,7 +219,10 @@ private:
     }
 
     void show_hint(const std::wstring &special = {}) {
-        const std::wstring text = !special.empty() ? special : !problem_.empty() ? problem_ : general_hint();
+        const std::wstring text = !special.empty()   ? special
+                                  : !problem_.empty() ? problem_
+                                  : selected_         ? picture_->lines()[*selected_].text
+                                                      : general_hint();
         wchar_t now[512]{};
         GetWindowTextW(hint_, now, 512);
         if (text != now) {
@@ -240,9 +232,9 @@ private:
 
     void select(std::optional<size_t> line) {
         selected_ = line;
-        SendMessageW(list_, LB_SETCURSEL, line ? static_cast<WPARAM>(*line) : static_cast<WPARAM>(-1), 0);
         EnableWindow(disconnect_, line && editable());
         InvalidateRect(canvas_, nullptr, FALSE);
+        show_hint();
     }
 
     static std::optional<size_t> chosen(HWND box) {
@@ -358,6 +350,22 @@ private:
         InvalidateRect(canvas_, nullptr, FALSE);
     }
 
+    // With the arrow keys: chooses the next line or the one before, and brings it into view.
+    void step(bool forward) {
+        const size_t count = picture_->lines().size();
+        if (count == 0u || dragged_ || grip_) {
+            return;
+        }
+        problem_.clear();
+        select(!selected_ ? (forward ? 0u : count - 1u) : (*selected_ + (forward ? 1u : count - 1u)) % count);
+        RECT area{};
+        GetClientRect(canvas_, &area);
+        const int y = picture_->end_of(picture_->lines()[*selected_].from).y;
+        if (y < scroll_ || y >= scroll_ + area.bottom) {
+            scroll_to(y - area.bottom / 2);
+        }
+    }
+
     void paint_canvas() {
         PAINTSTRUCT paint{};
         const HDC screen = BeginPaint(canvas_, &paint);
@@ -392,13 +400,23 @@ private:
             scroll_to(LOWORD(first) == SB_THUMBTRACK || LOWORD(first) == SB_THUMBPOSITION ? info.nTrackPos : scroll_ + step);
             return 0;
         }
+        case WM_GETDLGCODE: return DLGC_WANTARROWS;
+        case WM_KEYDOWN:
+            if (first == VK_DELETE) {
+                disconnect();
+            } else if (first == VK_DOWN || first == VK_RIGHT || first == VK_UP || first == VK_LEFT) {
+                step(first == VK_DOWN || first == VK_RIGHT);
+            } else {
+                break;
+            }
+            return 0;
         case WM_MOUSEWHEEL: scroll_to(scroll_ - MulDiv(GET_WHEEL_DELTA_WPARAM(first), scaled(72), WHEEL_DELTA)); return 0;
         case WM_LBUTTONDOWN: {
             const POINT at = in_picture(second);
+            SetFocus(canvas_); // For the keys.
             if (const std::optional<size_t> line = picture_->grip_at(at, selected_)) {
                 problem_.clear();
                 select(line);
-                SetFocus(list_); // For the Delete key.
                 if (editable()) {
                     grip_ = {*line, at, picture_->loose_end(*line, at)};
                     SetCapture(canvas_);
@@ -490,24 +508,12 @@ private:
             }
             return 0;
         case WM_MOUSEWHEEL: return SendMessageW(canvas_, message, first, second);
-        case WM_VKEYTOITEM:
-            if (LOWORD(first) == VK_DELETE) {
-                disconnect();
-                return -2;
-            }
-            return -1;
         case WM_CTLCOLORSTATIC:
             SetBkColor(reinterpret_cast<HDC>(first), kBackground);
             SetTextColor(reinterpret_cast<HDC>(first), kText);
             return reinterpret_cast<LRESULT>(background_);
         case WM_COMMAND:
             switch (LOWORD(first)) {
-            case kRouteList:
-                if (HIWORD(first) == LBN_SELCHANGE) {
-                    const LRESULT at = SendMessageW(list_, LB_GETCURSEL, 0, 0);
-                    select(at == LB_ERR ? std::nullopt : std::optional(static_cast<size_t>(at)));
-                }
-                return 0;
             case kRouteFrom:
                 if (HIWORD(first) == CBN_SELCHANGE) {
                     fill_to();
@@ -541,7 +547,7 @@ private:
     const RouteWindowActions actions_;
     ULONG_PTR gdiplus_ = 0u;
     HWND window_ = nullptr;
-    HWND canvas_ = nullptr, hint_ = nullptr, list_name_ = nullptr, list_ = nullptr, disconnect_ = nullptr, from_name_ = nullptr, from_ = nullptr,
+    HWND canvas_ = nullptr, hint_ = nullptr, disconnect_ = nullptr, from_name_ = nullptr, from_ = nullptr,
          to_name_ = nullptr, to_ = nullptr, connect_ = nullptr, pair_ = nullptr, arrange_ = nullptr;
     HFONT font_ = nullptr;
     HFONT heading_ = nullptr;
