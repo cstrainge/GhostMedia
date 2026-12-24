@@ -21,9 +21,12 @@ struct GhostMediaMacApp: App {
 
     var body: some Scene {
         Window(Self.name, id: "main") {
-            OutputServerRootView(configuration: configuration, model: delegate.model, arrange: arrange)
+            OutputServerRootView(configuration: configuration, model: delegate.model, arrange: arrange, showRoutes: showRoutes)
         }
         .windowResizability(.contentSize)
+
+        Window("Connections", id: "routes") { RoutingView(service: delegate.model.routing) }
+            .defaultSize(width: 760, height: 560)
 
         Window("Arrange Monitors", id: "arrange") {
             ArrangementView(
@@ -35,7 +38,7 @@ struct GhostMediaMacApp: App {
         MenuBarExtra {
             OutputServerMenu(
                 model: delegate.model,
-                arrange: arrange,
+                arrange: arrange, showRoutes: showRoutes,
                 showDetails: {
                     openWindow(id: "main")  // Or brings the open one forward.
                     NSApplication.shared.activate(ignoringOtherApps: true)
@@ -46,6 +49,11 @@ struct GhostMediaMacApp: App {
             menuBarIcon
                 .accessibilityLabel("GhostMedia: \(delegate.model.snapshot.statusText)")
         }
+    }
+
+    private func showRoutes() {
+        openWindow(id: "routes")
+        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
     private func arrange() {

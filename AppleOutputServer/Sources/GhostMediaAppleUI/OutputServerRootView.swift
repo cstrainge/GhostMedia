@@ -6,12 +6,14 @@ public struct OutputServerRootView: View {
     private let configuration: HostConfiguration
     private let model: OutputServerModel
     private let arrange: () -> Void
+    private let showRoutes: () -> Void
 
     public init(
         configuration: HostConfiguration, model: OutputServerModel,
-        arrange: @escaping () -> Void = {}
+        arrange: @escaping () -> Void = {}, showRoutes: @escaping () -> Void = {}
     ) {
         self.arrange = arrange
+        self.showRoutes = showRoutes
         self.configuration = configuration
         self.model = model
     }
@@ -28,6 +30,7 @@ public struct OutputServerRootView: View {
                     Text(model.snapshot.statusText).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("Connections…") { showRoutes() }
                 Button(model.snapshot.isPaused ? "Start Audio" : "Pause Audio") {
                     model.togglePause()
                 }
@@ -87,14 +90,16 @@ public struct OutputServerRootView: View {
 public struct OutputServerMenu: View {
     private let model: OutputServerModel
     private let arrange: () -> Void
+    private let showRoutes: () -> Void
     private let showDetails: () -> Void
     private let quit: () -> Void
 
     public init(
         model: OutputServerModel, arrange: @escaping () -> Void = {},
-        showDetails: @escaping () -> Void, quit: @escaping () -> Void
+        showRoutes: @escaping () -> Void = {}, showDetails: @escaping () -> Void, quit: @escaping () -> Void
     ) {
         self.arrange = arrange
+        self.showRoutes = showRoutes
         self.model = model
         self.showDetails = showDetails
         self.quit = quit
@@ -127,6 +132,7 @@ public struct OutputServerMenu: View {
             Text(clipboard.statusText)
         }
         Divider()
+        Button("Connections…") { showRoutes() }
         Button("Show Details") { showDetails() }
         Button("Quit") { quit() }
     }

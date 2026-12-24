@@ -1,4 +1,5 @@
 import GhostMediaAppleCore
+import GhostMediaProtocolBridge
 import Observation
 
 /// Main-actor view state fed by an `OutputServerService`.
@@ -29,6 +30,7 @@ public final class OutputServerModel {
     }
 
     public var canControlAudio: Bool { service != nil }
+    public var routing: (any RoutingService)? { service as? any RoutingService }
 
     /// Starts the service and follows it until the task is cancelled.
     public func run() async {

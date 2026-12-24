@@ -8,7 +8,7 @@ import os
 
 /// Keeps this Mac in its group for as long as the app is open, and tells the others where it is.
 /// The output device is open only during a session, so an idle app lets the Mac sleep.
-public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
+public final class LiveOutputServer: OutputServerService, RoutingService, @unchecked Sendable {
     private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "audio")
 
     private let configuration: @Sendable () throws -> MemberConfiguration?
@@ -187,6 +187,8 @@ public final class LiveOutputServer: OutputServerService, @unchecked Sendable {
         let own = Set(LocalNetwork.current().map { LocalNetwork.text($0.address) })
         return found.filter { $0.port != port || !own.contains($0.host) }
     }
+
+    public func routing() -> RoutingStatus? { lock.withLock { server }?.routing() }
 
     public func setPaused(_ isPaused: Bool) {
         sink.isPaused = isPaused

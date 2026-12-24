@@ -64,11 +64,16 @@ final class MemberServer: @unchecked Sendable {
 
     private let network: MemberNetwork
     private let peersByKey: Peers
+    private let groups: GroupHolder
+    private let ownKey: Data
+    private let described: @Sendable () -> MemberDeviceList
 
     /// What the sessions' threads tell.
     private final class Peers: @unchecked Sendable {
         private let lock = NSLock()
         private var all: [Data: Peer] = [:]
+        private var lists: [Data: MemberDeviceList] = [:]  // Also of those that have left.
+        func list(_ key: Data) -> MemberDeviceList? { lock.withLock { lists[key] } }
         var values: [Peer] { lock.withLock { all.sorted { $0.key.lexicographicallyPrecedes($1.key) }.map(\.value) } }
         func value(_ key: Data) -> Peer? { lock.withLock { all[key] } }
         func add(_ key: Data, _ label: String) { lock.withLock { all[key] = Peer(label: label) } }
@@ -80,6 +85,7 @@ final class MemberServer: @unchecked Sendable {
                 let before = (peer.playing, peer.devices, peer.label)
                 body(&peer)
                 all[key] = peer
+                if let devices = peer.devices { lists[key] = devices }
                 return (peer.playing, peer.devices, peer.label) != before
             }
         }
@@ -95,6 +101,13 @@ final class MemberServer: @unchecked Sendable {
         let peers = Peers()
         peersByKey = peers
         let (identity, groups) = (configuration.identity, configuration.groups)
+        (self.groups, ownKey) = (groups, identity.publicKey)
+        described = {
+            MemberDevices(
+                list: devices.list, name: devices.name, microphone: devices.microphone, camera: devices.camera,
+                clipboard: devices.clipboard, input: devices.input
+            ).described
+        }
         try groups.takeOver(by: identity)  // If the app ended before it could.
         network = try MemberNetwork(
             port: configuration.tcpPort,
@@ -168,6 +181,18 @@ final class MemberServer: @unchecked Sendable {
     func port() throws -> UInt16 { try network.port() }
     var peers: [Peer] { peersByKey.values }
     func peer(_ key: Data) -> Peer? { peersByKey.value(key) }
+    /// For the routing screen.
+    func routing() -> RoutingStatus? {
+        guard let group = groups.current?.configuration, let own = group.position(ofPublicKey: ownKey) else {
+            return nil
+        }
+        return RoutingStatus(
+            rules: RouteRules(group: group, known: group.members.map { member in
+                if member.publicKey == ownKey { return .init(isReached: true, list: described()) }
+                return .init(
+                    isReached: peersByKey.value(member.publicKey) != nil, list: peersByKey.list(member.publicKey))
+            }), own: own)
+    }
     /// Tries to reach the others now, for example because one was found.
     func lookNow() { network.lookNow() }
     /// Says goodbye. Waits for at most two seconds.

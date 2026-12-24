@@ -22,6 +22,21 @@ struct MemberDevices {
     /// wherever a route allows it, and asks again after a refusal. Either end sends its sound
     /// the same way.
     var keepsShared = false
+
+    /// A stop here counts before anything that macOS says.
+    var described: MemberDeviceList {
+        var all = list()
+        for index in all.indices {
+            switch all[index].kind {
+            case .microphone where microphone?.isPermitted == false: all[index].state = .stopped
+            case .camera where camera?.isPermitted == false: all[index].state = .stopped
+            default: break
+            }
+        }
+        return MemberDeviceList(
+            name: name(), devices: all, input: input?.deviceState ?? .missing,
+            clipboard: clipboard.map { $0.isPermitted ? .ready : .stopped } ?? .missing)
+    }
 }
 
 /// Runs the streams of one session between members. The channel's thread owns it: create it,
@@ -400,21 +415,6 @@ final class MemberStreams: MemberHandler {
         }
     }
 
-    /// A stop here counts before anything that macOS says.
-    private var deviceList: MemberDeviceList {
-        var all = devices.list()
-        for index in all.indices {
-            switch all[index].kind {
-            case .microphone where devices.microphone?.isPermitted == false: all[index].state = .stopped
-            case .camera where devices.camera?.isPermitted == false: all[index].state = .stopped
-            default: break
-            }
-        }
-        return MemberDeviceList(
-            name: devices.name(), devices: all, input: devices.input?.deviceState ?? .missing,
-            clipboard: devices.clipboard.map { $0.isPermitted ? .ready : .stopped } ?? .missing)
-    }
-
     /// Reads the other end's list, now and whenever it says that something changed.
     private func readDevices() {
         guard let time = readsDevicesAt, .now >= time, !isReadingDevices, channel.isReady else { return }
@@ -445,7 +445,7 @@ final class MemberStreams: MemberHandler {
     private func tellAboutDevices() throws {
         guard let known = listed, .now >= nextLook else { return }
         nextLook = .now + Self.lookInterval
-        let now = deviceList
+        let now = devices.described
         guard now != known else { return }
         listed = now
         try channel.tell(.event(.deviceChanged))
@@ -527,7 +527,7 @@ final class MemberStreams: MemberHandler {
         switch request.kind {
         case .deviceList:
             var answer = MemberMessage.result(.deviceList)
-            let list = deviceList
+            let list = devices.described
             // What the first part of a list began with is what the other end knows.
             if request.after == 0 { (listed, nextLook) = (list, .now + Self.lookInterval) }
             try answer.setDevices(from: list, after: request.after)
@@ -553,7 +553,7 @@ final class MemberStreams: MemberHandler {
     }
 
     private func isWorking(_ id: UInt64, _ kind: DeviceKind, _ part: MemberDevice.Part) -> Bool {
-        deviceList.devices.contains { $0.id == id && $0.kind == kind && $0.part == part && $0.state == .ready }
+        devices.described.devices.contains { $0.id == id && $0.kind == kind && $0.part == part && $0.state == .ready }
     }
 
     private func open(_ request: MemberMessage) throws {

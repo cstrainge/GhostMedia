@@ -100,3 +100,18 @@ public struct RouteRules: Equatable, Sendable {
         }
     }
 }
+
+/// The group as this computer knows it now.
+public struct RoutingStatus: Equatable, Sendable {
+    public var rules: RouteRules
+    /// This computer's position.
+    public var own: UInt32
+    public init(rules: RouteRules, own: UInt32) { (self.rules, self.own) = (rules, own) }
+    /// Only the hub changes the routes.
+    public var isHub: Bool { rules.group.members[Int(own)].role == .hub }
+}
+
+public protocol RoutingService: AnyObject, Sendable {
+    /// Nil until this computer belongs to a group.
+    func routing() -> RoutingStatus?
+}
