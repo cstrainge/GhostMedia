@@ -1,5 +1,7 @@
 #include "group_store.h"
 
+#include "pairing_store.h"
+
 #include "protected_file.h"
 
 #include <algorithm>
@@ -76,6 +78,8 @@ SignedGroup::Ptr sign(const GroupDraft &draft, const uint8_t *group_id, uint32_t
 }
 
 GroupStore::GroupStore(std::filesystem::path directory) : directory_(std::move(directory)) {}
+
+GroupStore GroupStore::for_current_user() { return GroupStore(user_folder()); }
 
 // GMS1, then for each one its size in 4 bytes, its signature and its bytes.
 std::vector<SignedGroup::Ptr> GroupStore::load() const {

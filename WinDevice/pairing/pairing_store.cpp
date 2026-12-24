@@ -96,7 +96,7 @@ std::optional<SpkiDigest> decode_peer_id(std::string_view text) {
 
 PairingStore::PairingStore(std::filesystem::path directory) : directory_(std::move(directory)) {}
 
-PairingStore PairingStore::for_current_user() {
+std::filesystem::path user_folder() {
     // Local, not roaming: the identity belongs to this machine.
     PWSTR folder = nullptr;
     const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &folder);
@@ -105,8 +105,10 @@ PairingStore PairingStore::for_current_user() {
     if (FAILED(result)) {
         throw std::runtime_error("could not find the local application data folder");
     }
-    return PairingStore(path / L"GhostMedia");
+    return path / L"GhostMedia";
 }
+
+PairingStore PairingStore::for_current_user() { return PairingStore(user_folder()); }
 
 RuntimeIdentity PairingStore::load_or_create_identity() const {
     const std::filesystem::path path = directory_ / kIdentityFile;

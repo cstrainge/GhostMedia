@@ -1,12 +1,13 @@
 #include "streamer.h"
 
 #include "camera_feeder.h"
+#include "hub.h"
 #include "mouse_sharing.h"
 #include "windows_clipboard.h"
 #include "loopback_source.h"
 #include "microphone_feeder.h"
 #include "pairing_store.h"
-#include "stream_supervisor.h"
+#include "server_announcer.h"
 #include "virtual_camera.h"
 
 #define NOMINMAX
@@ -15,6 +16,7 @@
 
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <optional>
 #include <system_error>
@@ -29,7 +31,20 @@ using std::chrono::seconds;
 constexpr uint16_t kPlayoutTargetMs = 120u; // Rides out ordinary Wi-Fi delays.
 // Measured with 14 claps on 2026-12-22: the voice reached an app 111 ms after the picture.
 constexpr auto kPictureDelay = milliseconds(110);
+constexpr uint16_t kPort = 51837u; // Any other will do if another program has it.
 constexpr uintmax_t kMaxLogBytes = 2'000'000u;
+
+std::string computer_name() {
+    wchar_t wide[256]{};
+    DWORD size = ARRAYSIZE(wide);
+    char name[256]{};
+    if (!GetComputerNameExW(ComputerNamePhysicalDnsHostname, wide, &size) ||
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, static_cast<int>(sizeof(name)), nullptr, nullptr) == 0 || name[0] == '\0' ||
+        std::strlen(name) > GM_GROUP_LABEL_BYTES) {
+        return "Windows PC";
+    }
+    return name;
+}
 
 // Offers the camera to Windows from a thread of its own. That can take seconds, and the
 // sound must not wait for it.
@@ -97,7 +112,7 @@ void LogFile::write(const std::string &message) {
 
 Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, bool share_mouse, bool allow_control,
                    bool share_clipboard, DeskKeeper &desk, LogFile &log)
-    : host_(std::move(host)), port_(port), save_address_(std::move(save_address)), desk_(desk), log_(log),
+    : address_{std::move(host), port}, save_address_(std::move(save_address)), desk_(desk), log_(log),
       share_mouse_(share_mouse), allow_control_(allow_control), share_clipboard_(share_clipboard), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
@@ -117,6 +132,11 @@ bool Streamer::stop(milliseconds timeout) {
         std::this_thread::sleep_for(milliseconds(20));
     }
     return finished_;
+}
+
+ServerAddress Streamer::address() const {
+    const std::lock_guard lock(mutex_);
+    return address_;
 }
 
 void Streamer::set_state(State state) {
@@ -166,105 +186,125 @@ void Streamer::stream_while_paired() {
 
     desk_.open(encode_peer_id(server->digest), server->label);
 
-    const RuntimeIdentity client = store.load_or_create_identity();
+    const RuntimeIdentity identity = store.load_or_create_identity();
     const auto log = [this](const std::string &message) { log_.write(message); };
-    StreamConfig config;
-    config.host = host_;
-    config.port = port_;
-    config.playout_target_ms = kPlayoutTargetMs;
-    config.identity = client.get();
-    config.server_digest = server->digest;
-    config.accept_server_id = [&store, digest = server->digest](const std::string &server_id) {
-        return store.accept_server_id(digest, server_id);
-    };
-    LoopbackSource source(log);
+    const GroupStore groups = GroupStore::for_current_user();
+
+    // Everything that the sessions use has to outlive the hub.
+    LocalDevices devices;
+    LoopbackSource sound(log);
+    devices.speakers = groups.device_id("speakers");
+    devices.open_speakers = [&sound] { return sound.tap(); };
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
-    config.microphone = &microphone;
+    devices.microphone = groups.device_id("microphone");
+    devices.microphone_sink = &microphone;
     MouseSharing mouse(share_mouse_, allow_control_, desk_, log);
-    config.input = &mouse;
+    devices.input = &mouse;
     std::unique_ptr<WindowsClipboard> clipboard;
     try {
-        clipboard = std::make_unique<WindowsClipboard>(share_clipboard_, identity_digest(client.get()), log);
-        config.clipboard = clipboard.get();
+        ClipboardKey own{};
+        if (gm_runtime_identity_public_key(identity.get(), {own.data(), own.size()}) != GM_OK) {
+            throw std::runtime_error("this computer's key could not be read");
+        }
+        clipboard = std::make_unique<WindowsClipboard>(share_clipboard_, own, log);
+        devices.clipboard = clipboard.get();
     } catch (const std::exception &error) {
         log(std::string("continuing without the clipboard: ") + error.what());
     }
     // The sound works without the camera, for example before it is installed.
     std::unique_ptr<CameraFeeder> camera;
     std::unique_ptr<CameraInWindows> camera_in_windows;
+    devices.camera = groups.device_id("camera"); // Keeps its route while it does not work.
     try {
         camera = std::make_unique<CameraFeeder>(kPictureDelay, log);
         camera_in_windows = std::make_unique<CameraInWindows>(log);
-        config.camera = camera.get();
+        devices.camera_sink = camera.get();
     } catch (const std::exception &error) {
         log(std::string("continuing without the camera: ") + error.what());
     }
-    StreamSupervisor supervisor(config, log);
-    supervisor.follow_server([](const std::atomic<bool> &stop) { return find_servers(seconds(3), stop); },
-                             [this](const ServerAddress &address) {
-                                 if (address != ServerAddress{host_, port_}) {
-                                     host_ = address.host;
-                                     port_ = address.port;
-                                     save_address_(host_, port_);
-                                     log_.write("the server's address is now " + host_ + ":" + std::to_string(port_));
-                                 }
-                             });
 
-    std::atomic<bool> stop{false};
-    std::atomic<bool> done{false};
-    std::thread watcher([&] {
-        StreamStats last = supervisor.stats();
-        StreamStats minute = last;
-        CaptureStats minute_capture = source.stats();
-        for (int second = 1; !done; ++second) {
-            for (int step = 0; step < 20 && !done && !quit_; ++step) {
-                std::this_thread::sleep_for(milliseconds(50));
-            }
-            bool paired = false;
-            try {
-                paired = store.may_connect(server->digest);
-            } catch (const std::exception &error) {
-                log_.write(std::string("error: ") + error.what());
-            }
-            if (!paired && !stop) {
-                log_.write("the pairing was removed or replaced");
-            }
-            if (!paired || quit_) {
-                stop = true;
-            }
-            const StreamStats now = supervisor.stats();
-            {
-                const std::lock_guard lock(mutex_);
-                status_.state = now.packets_sent != last.packets_sent ? State::streaming : State::connecting;
-                status_.microphone_in_use = status_.state == State::streaming && microphone.recording() != 0u;
-                status_.camera_in_use = status_.state == State::streaming && config.camera != nullptr && camera->in_use() != 0u;
-                status_.mouse_away = mouse.away();
-                status_.controlled = mouse.controlled();
-            }
-            last = now;
-            if (second % 60 == 0 && !quit_) {
-                const CaptureStats captured = source.stats();
-                const uint64_t skipped = now.packets_skipped - minute.packets_skipped;
-                const uint64_t failed = now.send_failures - minute.send_failures;
-                const uint64_t dropped = captured.frames_dropped - minute_capture.frames_dropped;
-                if (skipped != 0u || failed != 0u || dropped != 0u) {
-                    log_.write("last minute: skipped packets " + std::to_string(skipped) + ", failed sends " +
-                               std::to_string(failed) + ", dropped frames " + std::to_string(dropped));
+    HubConfig config;
+    config.identity = identity.get();
+    config.label = computer_name();
+    config.port = kPort;
+    config.log = log;
+    // The last address needs no search. Every other time, look whether there is a new one.
+    config.find = [this, search = false](const std::atomic<bool> &stop) mutable {
+        const ServerAddress last = address();
+        std::vector<ServerAddress> all;
+        if (!last.host.empty()) {
+            all.push_back(last);
+        }
+        if (std::exchange(search, !search) || all.empty()) {
+            for (const ServerAddress &each : find_members(seconds(2), stop)) {
+                if (each != last) {
+                    all.push_back(each);
                 }
-                minute = now;
-                minute_capture = captured;
             }
         }
-    });
-    struct Joiner {
-        std::atomic<bool> &done;
-        std::thread &thread;
-        ~Joiner() {
-            done = true;
-            thread.join();
+        return all;
+    };
+    config.reached = [this](const ServerAddress &now) {
+        {
+            const std::lock_guard lock(mutex_);
+            if (now == address_) {
+                return;
+            }
+            address_ = now;
         }
-    } joiner{done, watcher};
-    supervisor.run(source, stop);
+        save_address_(now.host, now.port);
+        log_.write("the other computer's address is now " + now.host + ":" + std::to_string(now.port));
+    };
+    const auto choices = [this] { return HubChoices{share_mouse_, allow_control_, share_clipboard_}; };
+    HubChoices chosen = choices();
+    std::unique_ptr<Hub> hub;
+    try {
+        hub = std::make_unique<Hub>(config, groups, devices, chosen);
+    } catch (const std::exception &error) {
+        log(std::string("trying another port: ") + error.what());
+        config.port = 0u;
+        hub = std::make_unique<Hub>(config, groups, devices, chosen);
+    }
+    hub->pair(Hub::Paired{server->digest, server->label});
+    std::unique_ptr<ServerAnnouncer> announcer;
+    try {
+        announcer = std::make_unique<ServerAnnouncer>(hub->port());
+    } catch (const std::exception &error) {
+        log(std::string("other computers cannot find this one: ") + error.what()); // This one can find them.
+    }
+
+    CaptureStats minute = sound.stats();
+    for (int step = 1; !quit_; ++step) {
+        std::this_thread::sleep_for(milliseconds(50));
+        if (const HubChoices now = choices(); now != chosen) {
+            hub->choose(now);
+            chosen = now;
+        }
+        if (step % 5 == 0) {
+            const bool connected = hub->connected();
+            const std::lock_guard lock(mutex_);
+            status_.state = connected ? State::streaming : State::connecting;
+            status_.microphone_in_use = connected && microphone.recording() != 0u;
+            status_.camera_in_use = connected && camera && camera->in_use() != 0u;
+            status_.mouse_away = mouse.away();
+            status_.controlled = mouse.controlled();
+        }
+        if (step % 20 == 0) {
+            const std::optional<PairedServer> now = store.server();
+            if (!now || now->digest != server->digest || !store.may_connect(server->digest)) {
+                log("the pairing was removed or replaced");
+                hub->pair(std::nullopt);
+                return;
+            }
+        }
+        if (step % 1'200 == 0) {
+            const CaptureStats now = sound.stats();
+            if (now.frames_dropped != minute.frames_dropped) {
+                log("last minute: dropped frames " + std::to_string(now.frames_dropped - minute.frames_dropped));
+            }
+            minute = now;
+        }
+    }
 }
 
 }

@@ -23,14 +23,15 @@ bool MouseSharing::may_be_controlled() {
     return true;
 }
 
-void MouseSharing::begin(Send send) {
+void MouseSharing::begin(const InputPeer &peer, Send send) {
     MouseCapture::Config config;
+    config.is_client = peer.first;
     config.place = desk_.place();
     config.desk_changed = [this](const std::vector<gm_monitor> &monitors, const std::optional<gm_desk_place> &place) {
         desk_.learned(monitors, place);
     };
-    config.may_share = [this] { return share_.load(); };
-    config.may_be_controlled = [this] { return may_be_controlled(); };
+    config.may_share = [this, routes = peer.routes] { return share_ && routes->to_peer; };
+    config.may_be_controlled = [this, routes = peer.routes] { return routes->from_peer && may_be_controlled(); };
     config.guard = &guard_;
     (void)may_be_controlled(); // Starts the guard now, so that control never waits for it.
     config.send = std::move(send);

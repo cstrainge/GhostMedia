@@ -2,6 +2,7 @@
 // server uses the shared control state machine, so lifecycle mistakes are caught.
 
 #include "loopback_source.h"
+#include "server_announcer.h"
 #include "stream_session.h"
 #include "stream_supervisor.h"
 
@@ -1735,7 +1736,7 @@ void test_camera_old_server() {
 class TestInput final : public InputEndpoint {
 public:
     bool enabled() const override { return on; }
-    void begin(Send send) override {
+    void begin(const InputPeer &, Send send) override {
         const std::lock_guard lock(mutex_);
         send_ = std::move(send);
         ++begins;
@@ -2167,6 +2168,22 @@ int main(int argument_count, char **arguments) {
             test_first_server();
         } else if (scenario == "moved_server") {
             test_moved_server();
+        } else if (scenario == "announce") { // By hand: it is seen by the whole network.
+            const std::atomic<bool> stop{false};
+            const auto seen = [&] {
+                const auto all = find_members(milliseconds(2000), stop);
+                return std::any_of(all.begin(), all.end(), [](const ServerAddress &each) { return each.port == 51899u; });
+            };
+            {
+                const ServerAnnouncer announcer(51899u);
+                check(seen(), "the announcement is found");
+            }
+            check(!seen(), "and is withdrawn");
+        } else if (scenario == "members") {
+            const std::atomic<bool> stop{false};
+            for (const ServerAddress &found : find_members(milliseconds(3000), stop)) {
+                std::cout << found.host << ':' << found.port << '\n';
+            }
         } else if (scenario == "browse") {
             const std::atomic<bool> stop{false};
             for (const ServerAddress &found : find_servers(milliseconds(4000), stop)) {
@@ -2189,7 +2206,7 @@ int main(int argument_count, char **arguments) {
         } else if (scenario == "system") {
             test_system();
         } else {
-            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|first_server|moved_server|browse|camera|camera_permission|camera_failure|camera_old_server|system|"
+            std::cerr << "usage: GhostMediaWinStreamingTests steady|stall|path_loss|server_id|rekey|rekey_failure|reconnect|first_server|moved_server|browse|members|announce|camera|camera_permission|camera_failure|camera_old_server|system|"
                          "microphone|microphone_permission|microphone_revoked|microphone_regranted|microphone_rekey|microphone_path_loss\n";
             return 2;
         }

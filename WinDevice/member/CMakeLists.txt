@@ -16,7 +16,7 @@ endif()
 
 if(GM_BUILD_TESTS)
     add_executable(GhostMediaWinMemberTests tests/member_tests.cpp)
-    target_link_libraries(GhostMediaWinMemberTests PRIVATE GhostMediaWinMember)
+    target_link_libraries(GhostMediaWinMemberTests PRIVATE GhostMediaWinMember GhostMediaWinPairing) # The hub needs a listener, too.
     if(MSVC)
         target_compile_options(GhostMediaWinMemberTests PRIVATE /W4 /permissive-)
     endif()
@@ -31,7 +31,7 @@ if(GM_BUILD_TESTS)
     endforeach()
     # Separate CTest entries so the timed scenarios run in parallel.
     foreach(scenario group connect update takeover join refused conflict silence removed audio audio_changes audio_path
-             network_meet network_restart network_change network_join devices clipboard clipboard_changes attach network_late_answer camera camera_changes)
+             network_meet network_restart network_change network_join devices clipboard clipboard_changes attach network_late_answer camera camera_changes input input_changes routes hub)
         add_test(NAME win_member_${scenario} COMMAND GhostMediaWinMemberTests ${scenario})
         set_tests_properties(win_member_${scenario} PROPERTIES TIMEOUT 30)
     endforeach()

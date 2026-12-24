@@ -33,6 +33,9 @@ struct PairedServer {
     std::string label;
 };
 
+// Where GhostMedia keeps the files of the present user.
+std::filesystem::path user_folder();
+
 // This PC's identity and its one paired server, encrypted with DPAPI for the current
 // Windows user on this machine. Anything unreadable throws; it is never replaced
 // silently, because that would change the identity or the trust decision.

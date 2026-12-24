@@ -13,6 +13,7 @@ add_library(GhostMediaWinStreaming STATIC
     microphone_feeder.cpp
     microphone_playout.cpp
     packet_pacer.cpp
+    server_announcer.cpp
     server_browser.cpp
     stream_connection.cpp
     stream_session.cpp

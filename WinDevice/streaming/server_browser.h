@@ -22,4 +22,8 @@ bool is_local_network_address(uint32_t address);
 // about where to connect: it proves nothing about who answers there.
 std::vector<ServerAddress> find_servers(std::chrono::milliseconds timeout, const std::atomic<bool> &stop);
 
+// The same for computers with GhostMedia 0.3 (docs/14 section 2), this one included. It takes
+// the whole time, because nobody knows how many there are.
+std::vector<ServerAddress> find_members(std::chrono::milliseconds timeout, const std::atomic<bool> &stop);
+
 }

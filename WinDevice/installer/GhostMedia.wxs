@@ -1,5 +1,6 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <!-- Build-Installer.ps1 sets Version, Stage and Art. -->
   <Package Name="GhostMedia" Manufacturer="Strainge Software" Version="$(Version)" Scope="perMachine"
@@ -50,6 +51,9 @@
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
       <Component>
         <File Id="App" Source="$(Stage)\GhostMedia.exe" KeyPath="yes" />
+        <!-- Other computers connect to this one, but only from the same network. -->
+        <fw:FirewallException Id="AppTcp" Name="GhostMedia (TCP)" Program="[#App]" Protocol="tcp" Scope="localSubnet" Profile="all" />
+        <fw:FirewallException Id="AppUdp" Name="GhostMedia (UDP)" Program="[#App]" Protocol="udp" Scope="localSubnet" Profile="all" />
       </Component>
       <Component>
         <File Id="Pair" Source="$(Stage)\GhostMediaPair.exe" KeyPath="yes" />
