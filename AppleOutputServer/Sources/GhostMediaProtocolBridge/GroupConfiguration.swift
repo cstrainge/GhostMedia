@@ -37,7 +37,7 @@ public struct GroupRoute: Equatable, Sendable {
         (self.fromDevice, self.toDevice) = (fromDevice, toDevice)
     }
 
-    fileprivate var raw: gm_group_route {
+    var raw: gm_group_route {
         gm_group_route(kind: kind.rawValue, from: from, to: to, from_device: fromDevice, to_device: toDevice)
     }
 }

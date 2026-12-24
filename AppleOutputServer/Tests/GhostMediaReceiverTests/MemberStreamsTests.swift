@@ -143,7 +143,12 @@ private final class Station: @unchecked Sendable {
                 let streams = MemberStreams(
                     identity: identity, hub: hub,
                     devices: devices,
-                    mediaTiming: timing, onEvent: { [unowned self] in note("\($0)") })
+                    mediaTiming: timing, onEvent: { [unowned self] in
+                        guard case .devices(let list) = $0 else { return note("\($0)") }
+                        let microphone = list.devices.first { $0.kind == .microphone }?.state
+                        note("devices: clipboard \(list.clipboard), input \(list.input), "
+                            + "microphone \(microphone.map { "\($0)" } ?? "none")")
+                    })
                 let channel = try MemberChannel(
                     started.connection,
                     configuration: .init(
@@ -575,20 +580,9 @@ extension ContinuousClock.Instant {
     let clipboard = LiveClipboard(pasteboard: SharedBoard())
     clipboard.setPermitted(true)
     let (first, second) = try pair { _, second in second.clipboard = clipboard }
-    func read(_ round: Int) {
-        first.run { [unowned first] _, channel in
-            channel.request(.request(.deviceList)) { answer in
-                first.note("\(round) clipboard \(answer.clipboardState!), input \(answer.inputState!)")
-            }
-        }
-    }
-    #expect(first.waits(for: "ready") && second.waits(for: "ready"))
-    read(1)
-    #expect(first.waits(for: "1 clipboard ready, input missing"))
+    #expect(first.waits(for: "devices: clipboard ready, input missing"))
     clipboard.setPermitted(false)
-    #expect(first.waits(for: "devicesChanged"))
-    read(2)
-    #expect(first.waits(for: "2 clipboard stopped, input missing"))
+    #expect(first.waits(for: "devices: clipboard stopped, input missing"))
     first.run { _, channel in try channel.close(reason: "test over") }
     first.finish()
     second.finish()
@@ -598,25 +592,13 @@ extension ContinuousClock.Instant {
     let (first, second) = try pair { _, second in
         second.change { $0[2].state = .notPermitted }
     }
-    func read(_ from: Station) {
-        from.run { [unowned from] _, channel in
-            channel.request(.request(.deviceList)) { answer in
-                from.note("microphone \(answer.devices.first { $0.kind == .microphone }!.state)")
-            }
-        }
-    }
-    #expect(first.waits(for: "ready") && second.waits(for: "ready"))
-    // Nobody has asked yet, so nobody is told.
-    second.change { $0[3].state = .missing }
-    Thread.sleep(forTimeInterval: 1.2)
-    #expect(!first.notes.contains("devicesChanged"))
-    read(first)
-    #expect(first.waits(for: "microphone notPermitted"))
+    func lists() -> [String] { first.notes.filter { $0.hasPrefix("devices") } }
+    #expect(first.waits(for: "devices: clipboard missing, input missing, microphone notPermitted"))
     second.change { $0[2].state = .ready }
-    #expect(first.waits(for: "devicesChanged"))
-    read(first)
-    #expect(first.waits(for: "microphone ready"))
-    #expect(first.notes.filter { $0 == "devicesChanged" }.count == 1)
+    #expect(first.waits(for: "devices: clipboard missing, input missing, microphone ready"))
+    // Without a change, nothing is read again.
+    Thread.sleep(forTimeInterval: 1.2)
+    #expect(lists().count == 2, "\(lists())")
     first.run { _, channel in try channel.close(reason: "test over") }
     first.finish()
     second.finish()

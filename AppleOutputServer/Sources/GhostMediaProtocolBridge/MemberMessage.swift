@@ -27,6 +27,13 @@ public struct MemberDevice: Equatable, Sendable {
     public init(id: UInt64, kind: DeviceKind, part: Part, state: State, label: String) {
         (self.id, self.kind, self.part, self.state, self.label) = (id, kind, part, state, label)
     }
+
+    func raw() throws -> gm_member_device {
+        var entry = gm_member_device()
+        (entry.id, entry.kind, entry.part, entry.state) = (id, kind.rawValue, part.rawValue, state.rawValue)
+        try setFixedText(&entry.label, to: label)
+        return entry
+    }
 }
 
 /// Everything that `device.list` tells about a computer.
@@ -224,13 +231,7 @@ public struct MemberMessage: Sendable {
         (raw.input_state, raw.clipboard_state) = (all.input.rawValue, all.clipboard.rawValue)
         try setFixedText(&raw.name, to: all.name)
         let rest = all.devices.filter { $0.id > after }.sorted { $0.id < $1.id }
-        let listed = try rest.prefix(Self.maximumDevices).map { device in
-            var entry = gm_member_device()
-            (entry.id, entry.kind, entry.part) = (device.id, device.kind.rawValue, device.part.rawValue)
-            entry.state = device.state.rawValue
-            try setFixedText(&entry.label, to: device.label)
-            return entry
-        }
+        let listed = try rest.prefix(Self.maximumDevices).map { try $0.raw() }
         withUnsafeMutableBytes(of: &raw.devices) {
             let places = $0.bindMemory(to: gm_member_device.self)
             for (index, entry) in listed.enumerated() { places[index] = entry }

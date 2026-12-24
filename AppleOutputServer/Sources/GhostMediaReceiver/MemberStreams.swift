@@ -33,7 +33,8 @@ final class MemberStreams: MemberHandler {
     enum Event: Equatable {
         case ready
         case groupChanged
-        case devicesChanged
+        /// Everything that the other computer has now.
+        case devices(MemberDeviceList)
         /// Sound from the other computer has begun or ended here.
         case playing(streamID: UInt32)
         case silent(streamID: UInt32)
@@ -88,6 +89,9 @@ final class MemberStreams: MemberHandler {
     /// What the other end knows about the devices here. Nil until it asks.
     private var listed: MemberDeviceList?
     private var nextLook = ContinuousClock.now
+    /// The other end's list is due, or being read.
+    private var readsDevicesAt: ContinuousClock.Instant?
+    private var isReadingDevices = false
     private var asking: Set<DeviceKind> = []
     private var asksAgainAt: [DeviceKind: ContinuousClock.Instant] = [:]
     /// The same for sound, by the other computer's speakers.
@@ -349,6 +353,7 @@ final class MemberStreams: MemberHandler {
             startShared(id)
         }
         try tellAboutDevices()
+        readDevices()
         keepShared()
         keepSending()
         if let failure = media?.failureDescription { throw ReceiverError.mediaWorkerFailed(failure) }
@@ -410,6 +415,33 @@ final class MemberStreams: MemberHandler {
             clipboard: devices.clipboard.map { $0.isPermitted ? .ready : .stopped } ?? .missing)
     }
 
+    /// Reads the other end's list, now and whenever it says that something changed.
+    private func readDevices() {
+        guard let time = readsDevicesAt, .now >= time, !isReadingDevices, channel.isReady else { return }
+        (readsDevicesAt, isReadingDevices) = (nil, true)
+        readDevices(after: 0, before: [])
+    }
+
+    private func readDevices(after: UInt64, before: [MemberDevice]) {
+        var ask = MemberMessage.request(.deviceList)
+        ask.after = after
+        channel.request(ask) { [unowned self] answer in
+            guard answer.form == .result, let input = answer.inputState, let clipboard = answer.clipboardState else {
+                (isReadingDevices, readsDevicesAt) = (false, .now + Self.retryInterval)
+                return
+            }
+            let all = before + answer.devices
+            // The list may have changed between two parts. Then it is read again from the start.
+            if answer.hasMoreDevices, readsDevicesAt == nil, let last = all.last {
+                return readDevices(after: last.id, before: all)
+            }
+            isReadingDevices = false
+            guard readsDevicesAt == nil else { return }
+            onEvent(.devices(MemberDeviceList(
+                name: answer.computerName, devices: all, input: input, clipboard: clipboard)))
+        }
+    }
+
     private func tellAboutDevices() throws {
         guard let known = listed, .now >= nextLook else { return }
         nextLook = .now + Self.lookInterval
@@ -459,6 +491,7 @@ final class MemberStreams: MemberHandler {
             sessionID: channel.sessionID, isOpener: channel.isOpener, timing: mediaTiming)
         self.media = media
         hub.add(media)
+        readsDevicesAt = .now
         onEvent(.ready)
     }
 
@@ -476,7 +509,7 @@ final class MemberStreams: MemberHandler {
 
     func received(event: MemberMessage) {
         switch event.kind {
-        case .deviceChanged: onEvent(.devicesChanged)
+        case .deviceChanged: readsDevicesAt = .now
         case .streamStopped:
             // The end that opened a shared stream asks for a new one after a while.
             if let kind = streams[event.streamID]?.kind, Self.isShared(kind), channel.isOpener {
