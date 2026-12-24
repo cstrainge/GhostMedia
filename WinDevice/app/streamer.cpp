@@ -114,7 +114,7 @@ void LogFile::write(const std::string &message) {
 
 Streamer::Streamer(std::string host, uint16_t port, SaveAddress save_address, OldChoices old, Stops stops, DeskKeeper &desk, LogFile &log)
     : address_{std::move(host), port}, save_address_(std::move(save_address)), desk_(desk), log_(log), old_(std::move(old)),
-      allow_control_(!stops.control), share_clipboard_(!stops.clipboard), thread_([this] { run(); }) {}
+      sound_stopped_(stops.sound), allow_control_(!stops.control), share_clipboard_(!stops.clipboard), thread_([this] { run(); }) {}
 
 Streamer::~Streamer() {
     quit_ = true;
@@ -227,7 +227,7 @@ void Streamer::stream_while_paired() {
     const std::string name = name_in(saved.empty() ? nullptr : saved.back());
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::connecting, name, false, false, false, false};
+        status_ = {State::connecting, name, false, false, false, false, 0u};
     }
 
     desk_.open(encode_peer_id(server->digest), name);
@@ -241,6 +241,7 @@ void Streamer::stream_while_paired() {
     LoopbackSource sound(log);
     devices.speakers = groups.device_id("speakers");
     devices.open_speakers = [&sound] { return sound.tap(); };
+    devices.speakers_stopped = &sound_stopped_;
     MicrophoneFeeder microphone([] { return std::make_unique<MicrophoneDevice>(); }, kPlayoutTargetMs, log);
     devices.microphone = groups.device_id("microphone");
     devices.microphone_sink = &microphone;
@@ -361,6 +362,7 @@ void Streamer::stream_while_paired() {
             status_.camera_in_use = connected && camera && camera->in_use() != 0u;
             status_.mouse_away = mouse.away();
             status_.controlled = mouse.controlled();
+            status_.lost_frames = sound.tap_frames_dropped();
         }
         if (step % 20 == 0) {
             const std::optional<PairedServer> now = store.server();

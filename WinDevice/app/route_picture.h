@@ -30,7 +30,8 @@ public:
         size_t from = 0u; // Positions in ports().
         size_t to = 0u;
         uint32_t state = GM_ROUTE_READY;
-        std::wstring text; // All of it in words.
+        std::wstring condition; // The state in words.
+        std::wstring text;      // All of it in words.
     };
 
     explicit RoutePicture(Membership::View view);

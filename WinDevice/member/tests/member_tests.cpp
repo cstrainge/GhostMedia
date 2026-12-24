@@ -1608,8 +1608,10 @@ void test_membership() {
         AudioStreams streams;
     };
     LocalDevices devices;
+    std::atomic<bool> paused{false};
     devices.speakers = store.device_id("speakers");
     devices.open_speakers = [] { return std::make_unique<ToneSpeakers>(); };
+    devices.speakers_stopped = &paused;
     std::atomic<uint64_t> first_device{100u};
     Listener plays, next_plays;
     Node::Shared shared;
@@ -1687,6 +1689,17 @@ void test_membership() {
     on_mac = computer(mac, 4u, plays);
     check(eventually([&] { return reaches(*hub, mac) && on_mac->groups.current() != nullptr; }, 12s), "a member that lost its group gets it again without an approval");
 
+    check(eventually([&, before = next_plays.packets.load()] { return next_plays.packets > before + 20; }, 12s), "the sound is back");
+    const int ended = next_plays.ends;
+    const size_t drawn = routes(*hub).size();
+    paused = true;
+    check(eventually([&] { return next_plays.ends > ended; }), "pausing ends the sound");
+    packets = next_plays.packets;
+    std::this_thread::sleep_for(300ms);
+    check(next_plays.packets == packets && routes(*hub).size() == drawn, "nothing more is sent, and the line stays");
+    paused = false;
+    check(eventually([&] { return next_plays.packets > packets + 20; }), "it plays again afterwards");
+
     check(hub->remove(mac.digest) == GM_OK && hub->group()->place_of(mac.key) == GM_GROUP_NOBODY, "a computer is taken out");
     check(eventually([&] { return on_mac->live(pc) == 0; }), "its session ends");
     on_mac->network->look_now();
@@ -1728,11 +1741,15 @@ void test_stops() {
     const Computer pc("pc"), mac("mac");
     const Folder pc_folder, mac_folder;
     const GroupStore pc_store(pc_folder.path / "pc"), mac_store(mac_folder.path / "mac");
-    const LocalDevices none;
+    std::atomic<bool> paused{false};
+    LocalDevices with_sound;
+    with_sound.speakers = 7u;
+    with_sound.open_speakers = [] { return std::make_unique<ToneSpeakers>(); };
+    with_sound.speakers_stopped = &paused;
     LocalDevices with_desk;
     with_desk.input = &desk;
     Node::Shared shared;
-    const auto on_pc = open_member(pc, "The PC", pc_store, none, shared, true);
+    const auto on_pc = open_member(pc, "The PC", pc_store, with_sound, shared, true);
     const auto on_mac = open_member(mac, "The Mac", mac_store, with_desk, shared, false);
     on_mac->approve({pc.digest, "The PC"});
     on_pc->approve({mac.digest, "The Mac"});
@@ -1746,6 +1763,16 @@ void test_stops() {
     check(eventually([&] { return state() == GM_MEMBER_DEVICE_STOPPED; }), "and hears when its user stops that");
     desk.allowed = true;
     check(eventually([&] { return state() == GM_MEMBER_DEVICE_READY; }), "and when they allow it again");
+    const auto sound = [&]() -> uint32_t {
+        const Membership::View view = on_mac->view();
+        const uint32_t place = view.group ? view.group->place_of(pc.key) : GM_GROUP_NOBODY;
+        return place == GM_GROUP_NOBODY || view.members[place].devices.devices.empty() ? 0u : view.members[place].devices.devices[0].state;
+    };
+    check(eventually([&] { return sound() == GM_MEMBER_DEVICE_READY; }), "the Mac knows the sound of the PC");
+    paused = true;
+    check(eventually([&] { return sound() == GM_MEMBER_DEVICE_STOPPED; }), "and hears when that is paused");
+    paused = false;
+    check(eventually([&] { return sound() == GM_MEMBER_DEVICE_READY; }), "and when it goes on");
 }
 
 void test_move_hub() {

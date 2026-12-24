@@ -100,10 +100,11 @@ test identities instead; use that only on a private network.
 `app/` builds `GhostMedia.exe`, which does the same as
 `GhostMediaStreamClient --source system --microphone` without a terminal, and also handles
 the camera, mouse, keyboard and clipboard. A click on its icon next to the clock opens the
-connections: what each computer provides is on the left, what it uses on the right, and the
-user drags lines between them on the hub. A new computer starts with the sound alone. A right
-click opens the menu, where **Nobody controls this PC** and **Keep this PC's clipboard
-private** stop either of these on this PC, whatever the lines say. Install it for the current
+menu. **Pause sound** stops the sound on this PC. **Show status** opens a window with what
+GhostMedia is doing now. There the user can also stop others from controlling this PC or
+sharing its clipboard, whatever the connections say. **Connections** shows what each computer
+sends on the left and what it receives on the right, and the user drags lines between them on
+the hub. A new computer starts with the sound alone. Install it for the current
 user, without an administrator:
 
 ```powershell

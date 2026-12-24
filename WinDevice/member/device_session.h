@@ -23,6 +23,7 @@ struct LocalDevices {
     uint64_t speakers = 0u; // What apps play here. Provided.
     std::string speakers_label = "Sound of this computer";
     std::function<std::unique_ptr<AudioSource>()> open_speakers; // For one stream.
+    const std::atomic<bool> *speakers_stopped = nullptr; // By the user of this computer, whatever the routes say.
     uint64_t microphone = 0u; // The virtual one that apps record from. Used.
     std::string microphone_label = "GhostMedia Microphone";
     MicrophoneSink *microphone_sink = nullptr;
@@ -111,6 +112,8 @@ private:
     std::vector<std::pair<AudioRoute, AudioStreamStats>> reported_;
     uint32_t told_input_state_ = 0u;     // What the other end can know.
     uint32_t told_clipboard_state_ = 0u;
+    bool told_speakers_stopped_ = false;
+    bool speakers_stopped_ = false; // As the routes were followed last.
     MemberDevices list_; // As far as it has arrived.
     bool list_due_ = true;
     bool reading_ = false;

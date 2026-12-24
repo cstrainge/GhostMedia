@@ -45,6 +45,7 @@ public:
         bool camera_in_use = false;
         bool mouse_away = false; // On the other computer.
         bool controlled = false; // By the other computer.
+        uint64_t lost_frames = 0u; // Of sound, on this PC, since the pairing was last taken up.
     };
 
     // save_address is called, on another thread, when the other computer was reached at a new address.
@@ -59,6 +60,7 @@ public:
     };
     // What the user of this PC has stopped here, whatever the routes say.
     struct Stops {
+        bool sound = false;
         bool control = false; // Being controlled.
         bool clipboard = false;
     };
@@ -69,7 +71,8 @@ public:
 
     Status status() const;
 
-    // Takes effect within a moment, without interrupting the sound.
+    // Takes effect within a moment, without interrupting anything else.
+    void stop_sound(bool stopped) { sound_stopped_ = stopped; }
     void stop_control(bool stopped) { allow_control_ = !stopped; }
     void stop_clipboard(bool stopped) { share_clipboard_ = !stopped; }
 
@@ -98,6 +101,7 @@ private:
     const OldChoices old_;
     mutable std::mutex member_mutex_; // Guards the pointer, and keeps what it points to while it is used.
     Membership *member_ = nullptr;
+    std::atomic<bool> sound_stopped_;
     std::atomic<bool> allow_control_;
     std::atomic<bool> share_clipboard_;
     std::atomic<bool> quit_{false};

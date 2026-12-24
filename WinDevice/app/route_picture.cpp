@@ -168,9 +168,10 @@ void RoutePicture::add_lines() {
         line.to = port_index({route.to, route.kind, GM_MEMBER_USES, route.to_device});
         uint32_t member = 0u;
         line.state = state_of(route, member);
+        line.condition = in_words(line.state, member);
         const bool input = route.kind == GM_GROUP_INPUT;
         line.text = std::wstring(kind_name(route.kind)) + L": " + name(route.from) + (input ? L" controls " : L", " + ports_[line.from].label + L", to ") +
-                    name(route.to) + (input ? L"" : L", " + ports_[line.to].label) + L" (" + in_words(line.state, member) + L")";
+                    name(route.to) + (input ? L"" : L", " + ports_[line.to].label) + L" (" + line.condition + L")";
         lines_.push_back(std::move(line));
     }
     // All computers that share their clipboard have the same one. The picture joins one to each of the
@@ -193,8 +194,8 @@ void RoutePicture::add_lines() {
         uint32_t first = 0u, second = 0u;
         const uint32_t own = state_of(sharing[0], first), other = state_of(sharing[index], second);
         line.state = std::max(own, other);
-        line.text = L"Clipboard: " + name(sharing[0].from) + L" and " + name(sharing[index].from) + L" (" +
-                    in_words(line.state, own >= other ? first : second) + L")";
+        line.condition = in_words(line.state, own >= other ? first : second);
+        line.text = L"Clipboard: " + name(sharing[0].from) + L" and " + name(sharing[index].from) + L" (" + line.condition + L")";
         lines_.push_back(std::move(line));
     }
 }
