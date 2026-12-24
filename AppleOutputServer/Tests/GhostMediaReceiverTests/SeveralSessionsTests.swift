@@ -200,14 +200,3 @@ private final class ClockedOutput: PlayoutSink, @unchecked Sendable {
     try one.close()
     #expect(try hear(0.25, from: [(two, 8_192)]))
 }
-
-@Test func aLeaseBelongsToOneSessionUntilItIsReleased() {
-    let leases = DeviceLeases()
-    #expect(leases.take(.clipboard, for: [1]))
-    #expect(leases.take(.clipboard, for: [1]))
-    #expect(!leases.take(.clipboard, for: [2]))
-    leases.release(.clipboard, by: [2])  // Not its own, so nothing happens.
-    #expect(leases.holds(.clipboard, [1]))
-    leases.release(.clipboard, by: [1])
-    #expect(leases.take(.clipboard, for: [2]))
-}

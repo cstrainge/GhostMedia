@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import GhostMediaAppleSecurity
+import GhostMediaClipboard
 @testable import GhostMediaInput
 import GhostMediaProtocolBridge
 import GhostMediaVideo
@@ -66,10 +67,46 @@ private func eventually(_ condition: () -> Bool) -> Bool {
     return condition()
 }
 
+private final class SharedBoard: Pasteboard, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 1
+    private var text: Data?
+    private var promised: Set<ClipboardFormat> = []
+    private var provide: (@Sendable (ClipboardFormat) -> Data?)?
+    let mayRead = true
+    var changeCount: Int { lock.withLock { count } }
+    func formats() -> Set<ClipboardFormat> {
+        lock.withLock { promised.union(text == nil ? [] : [.text]) }
+    }
+    func read(_ format: ClipboardFormat) -> Data? { lock.withLock { format == .text ? text : nil } }
+    func write(
+        text: Data?, promised: Set<ClipboardFormat>,
+        provide: @escaping @Sendable (ClipboardFormat) -> Data?
+    ) -> Int {
+        lock.withLock {
+            count += 1
+            (self.text, self.promised, self.provide) = (text, promised, provide)
+            return count
+        }
+    }
+    func clear(ifUnchangedSince change: Int) {
+        lock.withLock { if count == change { count += 1; (text, promised) = (nil, []) } }
+    }
+    func copy(_ new: String) {
+        lock.withLock { count += 1; (text, promised) = (Data(new.utf8), []) }
+    }
+    /// An app pastes on the main thread. `isDone` is signalled when it can go on.
+    func paste(_ format: ClipboardFormat) -> DispatchSemaphore {
+        let provide = lock.withLock { self.provide }, isDone = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { _ = provide?(format); isDone.signal() }
+        return isDone
+    }
+}
+
 /// A Mac whose devices two computers may use.
 private final class SharingMac {
-    let capture = SharedCamera(), screen = SharedMac()
-    let camera: LiveCamera, input: LiveInput
+    let capture = SharedCamera(), screen = SharedMac(), board = SharedBoard()
+    let camera: LiveCamera, input: LiveInput, clipboard: LiveClipboard
     let server: ReceiverServer
     let identity: AppleOutputIdentity
     let keys: [ClientIdentity]
@@ -83,12 +120,14 @@ private final class SharingMac {
         input = LiveInput(injector: screen, environment: screen)
         input.isTapping = false
         input.setPermitted(true)
+        clipboard = LiveClipboard(pasteboard: board)
+        clipboard.setPermitted(true)
         server = try ReceiverServer(
             configuration: ReceiverConfiguration(
                 identity: identity, clients: keys.map { ReceiverClient(spkiDigest: $0.digest) },
                 tcpPort: 0, udpPort: 0
             ),
-            sink: SilentOutput(), camera: camera, input: input
+            sink: SilentOutput(), camera: camera, input: input, clipboard: clipboard
         )
         for _ in 0..<2 {
             Thread { [server] in
@@ -109,7 +148,7 @@ private final class Computer {
         (self.mac, key) = (mac, mac.keys[index])
         control = try TLSClient(
             port: mac.server.tcpPort(), identity: key, server: mac.identity.spkiDigest)
-        try control.request(#"{"v":1,"id":1,"type":"session.hello","role":"win-client","client_name":"PC","versions":[1],"udp_port":49152,"camera":true,"input":true}"#)
+        try control.request(#"{"v":1,"id":1,"type":"session.hello","role":"win-client","client_name":"PC","versions":[1],"udp_port":49152,"camera":true,"input":true,"clipboard":true}"#)
         let text = (try control.json()["result"] as! [String: Any])["session_id"] as! String
         session = Self.bytes(text)
         try control.request(#"{"v":1,"id":2,"type":"transport.bind","session_id":"\#(text)","udp_port":49152}"#)
@@ -139,6 +178,13 @@ private final class Computer {
         try connect("GMV1", "apple_to_win", #","kind":"video","direction":"apple_to_win","profile":{"codec":"h264","width":\#(width),"height":\#(height),"frames_per_second":30}"#)
     }
     func mouse() throws -> Mouse { Mouse(tls: try connect("GMI2", "both", #","kind":"input""#).1) }
+    /// Both first offers are through.
+    func clipboard() throws -> Clipboard {
+        let wire = Clipboard(tls: try connect("GMC1", "both", #","kind":"clipboard""#).1)
+        _ = try wire.next()
+        try wire.send(.offer(change: 0, seen: 0, []))
+        return wire
+    }
     func leave() throws { _ = try ask("session.close", #","reason":"done""#) }
 }
 
@@ -162,6 +208,16 @@ private final class Mouse {
     func enter(_ control: UInt32) throws -> InputEvent {
         try send(control, .enter(.left, monitor: 1, position: 0))
         return try next()
+    }
+}
+
+private struct Clipboard {
+    let tls: TLSClient
+    func send(_ message: ClipboardMessage) throws { try tls.send(message.encoded()) }
+    func next() throws -> ClipboardMessage {
+        let header = try ClipboardHeader(Data(tls.read(ClipboardLimits.headerBytes)))
+        let payload = header.payloadBytes == 0 ? Data() : Data(try tls.read(header.payloadBytes))
+        return try ClipboardMessage(header, payload: payload)
     }
 }
 
@@ -227,4 +283,51 @@ private func readFrame(_ video: TLSClient) throws {
     try two.leave()
     #expect(eventually { mac.screen.heldKeys == 0 && !mac.input.status.isControlling })
     #expect(try first.enter(5) == .accept)
+}
+
+@Test func severalComputersShareOneClipboard() throws {
+    let mac = try SharingMac()
+    let one = try Computer(mac, 0), two = try Computer(mac, 1)
+    let first = try one.clipboard(), second = try two.clipboard()
+
+    // A copy on the Mac reaches both, and both can fetch it.
+    mac.board.copy("from the Mac")
+    for wire in [first, second] {
+        #expect(try wire.next() == .offer(change: 1, seen: 1, [.text]))
+        try wire.send(.request(change: 1, .text, onlyIfSmall: true))
+        #expect(try wire.next() == .data(change: 1, .text, Data("from the Mac".utf8), isLast: true))
+    }
+
+    // A copy on one computer reaches the Mac, which doesn't pass it on.
+    try first.send(.offer(change: 2, seen: 2, [.text, .png]))
+    #expect(try first.next() == .request(change: 2, .text, onlyIfSmall: true))
+    try first.send(.data(change: 2, .text, Data("from one".utf8), isLast: true))
+    #expect(eventually { mac.board.read(.text) == Data("from one".utf8) })
+    // The other one leaving takes nothing away.
+    _ = try two.camera(1_280, 720)
+    try second.send(.offer(change: 1, seen: 2, []))
+    Thread.sleep(forTimeInterval: 0.6)
+    #expect(mac.board.formats() == [.text, .png])
+
+    // Two copies with the same number: the lower key wins, whatever comes first.
+    let isFirstLower = mac.keys[0].digest.lexicographicallyPrecedes(mac.keys[1].digest)
+    let (lower, higher) = isFirstLower ? (first, second) : (second, first)
+    try higher.send(.offer(change: 3, seen: 3, [.png]))
+    #expect(eventually { mac.board.formats() == [.png] })
+    try lower.send(.offer(change: 3, seen: 3, [.text]))
+    #expect(try lower.next() == .request(change: 3, .text, onlyIfSmall: true))
+    try lower.send(.data(change: 3, .text, Data("wins".utf8), isLast: true))
+    #expect(eventually { mac.board.read(.text) == Data("wins".utf8) })
+
+    // A paste goes to the computer that has the copy, and doesn't wait once that has left.
+    try second.send(.offer(change: 4, seen: 4, [.png]))
+    #expect(eventually { mac.board.formats() == [.png] })
+    let pasted = mac.board.paste(.png)
+    #expect(try second.next() == .request(change: 4, .png, onlyIfSmall: false))
+    try two.leave()
+    #expect(pasted.wait(timeout: .now() + 2) == .success)
+    #expect(eventually { mac.board.formats().isEmpty })
+    // Nobody copied that, so the first is offered only what comes next.
+    mac.board.copy("again")
+    #expect(try first.next() == .offer(change: 5, seen: 5, [.text]))
 }

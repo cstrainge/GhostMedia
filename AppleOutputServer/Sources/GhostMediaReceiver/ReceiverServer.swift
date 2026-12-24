@@ -57,8 +57,7 @@ public enum ReceiverEvent: Equatable, Sendable {
 
 /// Accepts sessions from the paired computers and plays what they send through a sink. Each
 /// computer can have one session. Their sounds are mixed, and all may use the microphone and
-/// the camera. One at a time controls this Mac. The clipboard serves the first that asks, and
-/// the others are told that it is busy.
+/// the camera, and share one clipboard. One at a time controls this Mac.
 ///
 /// It listens on every IPv4 interface and does not yet react to interface loss or enforce
 /// the 12-hour session limit.
@@ -78,7 +77,6 @@ public final class ReceiverServer: @unchecked Sendable {
     private let acceptor: ConnectionAcceptor
     private let udp: UDPSocket
     private let hub: MediaHub
-    private let leases = DeviceLeases()
     private let clients: ClientList
     private let bootID = UUID().uuidString.lowercased()
     private let lock = NSLock()
@@ -213,7 +211,7 @@ public final class ReceiverServer: @unchecked Sendable {
             microphone?.stop(for: sessionKey)
             camera?.stop(for: sessionKey)
             input?.stop(for: sessionKey)
-            stopClipboard(for: sessionID)
+            clipboard?.stop(for: sessionKey)
             if let worker {
                 hub.remove(worker)
                 lock.withLock {
@@ -335,13 +333,12 @@ public final class ReceiverServer: @unchecked Sendable {
                     clipboardID = action.streamID
                     try sendResult(tls, id: id, ["stream_id": stream, "state": "open"])
                 case .streamStartResult:
-                    guard leases.take(.clipboard, for: sessionID) else {
-                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
-                        continue
-                    }
                     // Needs no permission: each computer checks its own for every message.
                     let token = clipboard.start(
-                        sessionID: Data(sessionID), streamID: action.streamID
+                        sessionID: sessionKey, streamID: action.streamID,
+                        // The group's configuration will give the raw keys instead.
+                        ownKey: configuration.identity.spkiDigest,
+                        peerKey: connection.peerSPKIDigest
                     )
                     try sendResult(tls, id: id, [
                         "state": "started",
@@ -351,7 +348,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     let isClose = action.kind == .streamCloseResult
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == clipboardID {
-                        stopClipboard(for: sessionID)
+                        clipboard.stop(for: sessionKey)
                         if isClose { clipboardID = 0 }
                     }
                     try sendResult(tls, id: id, [
@@ -606,13 +603,6 @@ public final class ReceiverServer: @unchecked Sendable {
             "codec": "pcm_s16le", "sample_rate_hz": 48_000, "channels": 1,
             "channel_layout": "mono", "frames_per_packet": 240,
         ]
-    }
-
-    /// Stops the clipboard if this session is using it, and lets others have it.
-    private func stopClipboard(for sessionID: [UInt8]) {
-        guard leases.holds(.clipboard, sessionID) else { return }
-        clipboard?.stop()
-        leases.release(.clipboard, by: sessionID)
     }
 
     private func deriveEpoch(

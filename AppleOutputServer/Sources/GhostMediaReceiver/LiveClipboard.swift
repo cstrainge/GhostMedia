@@ -4,9 +4,10 @@ import GhostMediaClipboard
 import GhostMediaProtocolBridge
 import os
 
-/// Shares this Mac's clipboard with one client over its own connection. The clipboard is
-/// used only on the main thread, and that thread never waits for the network except while an
-/// app pastes something that the client still has. Safe to call from any thread.
+/// Shares this Mac's clipboard with every session that has started it, each over its own
+/// connection. `ClipboardGroup` decides whose copy counts. The clipboard is used only on the
+/// main thread, and that thread never waits for the network except while an app pastes
+/// something that another computer still has. Safe to call from any thread.
 public final class LiveClipboard: @unchecked Sendable {
     private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "clipboard")
     private static let pollMilliseconds: UInt32 = 20
@@ -15,8 +16,12 @@ public final class LiveClipboard: @unchecked Sendable {
     /// A little longer than the link allows a fetch.
     private static let pasteTimeout = 11.0
 
-    /// One accepted connection.
-    private final class Run {}
+    private struct Session {
+        /// Whose copies these are, for `ClipboardGroup`.
+        let owner: Data
+        var ticket: StreamTicket
+        var run: Run?
+    }
 
     /// A paste that waits on the main thread.
     private final class Paste: @unchecked Sendable {
@@ -35,32 +40,39 @@ public final class LiveClipboard: @unchecked Sendable {
         var data: Data
     }
 
-    /// What the main thread has for the connection's thread.
+    /// What the main thread has for a connection's thread.
     private enum Note {
-        case copied(Set<ClipboardFormat>)
+        case offer(ClipboardGroup.Offer)
         case contents(change: UInt32, ClipboardFormat, onlyIfSmall: Bool, Data?)
+    }
+
+    /// One accepted connection.
+    private final class Run: @unchecked Sendable {
+        let owner: Data
+        // Guarded by the clipboard's lock.
+        var isServing = false  // Its first offer is among the notes, or was sent.
+        var notes: [Note] = []
+        var pastes: [Paste] = []
+        init(owner: Data) { self.owner = owner }
     }
 
     private let pasteboard: any Pasteboard
     private let askToRead: @Sendable () -> Void
-    private let serving = NSLock()
     private let lock = NSLock()
 
     // Guarded by lock.
     private var permitted = false
-    private var ticket: StreamTicket?  // Nil unless started.
-    private var run: Run?
-    private var notes: [Note] = []
-    private var pastes: [Paste] = []
-    private var isServing = false
+    private var sessions: [Data: Session] = [:]  // Those that were started.
+    private var group = ClipboardGroup()
+    private var lookedAt = -Double.infinity
     private var mayRead = true
     private var lastProblem: String?
     private var onChange: @Sendable () -> Void = {}
 
     // Used on the main thread only.
     private var lastChange = 0
-    private var ourChange: Int?
-    private var sentChange: Int?
+    private var ourChange: Int?  // What we put there from another computer.
+    private var sentChange: Int?  // What was copied here and offered.
     private var wasSharing = false
 
     /// `askToRead` runs on the main thread when the owner allows sharing.
@@ -86,7 +98,10 @@ public final class LiveClipboard: @unchecked Sendable {
         notify()
         guard !isPermitted else { return }
         failPastes()
-        DispatchQueue.main.async { self.removePromises() }
+        DispatchQueue.main.async {
+            self.withdraw()
+            self.removePromises()
+        }
     }
 
     /// Lets macOS ask the owner, who has just allowed sharing.
@@ -97,72 +112,101 @@ public final class LiveClipboard: @unchecked Sendable {
         }
     }
 
-    func start(sessionID: Data, streamID: UInt32) -> Data {
+    /// The keys decide between two copies with the same number, so both ends must use the same
+    /// ones: the lower wins.
+    func start(sessionID: Data, streamID: UInt32, ownKey: Data, peerKey: Data) -> Data {
         let created = StreamTicket(sessionID: sessionID, streamID: streamID)
-        lock.withLock { (ticket, run) = (created, nil) }
+        lock.withLock {
+            group.ownKey = ownKey
+            sessions[sessionID] = Session(owner: peerKey, ticket: created)
+        }
         return created.token
     }
 
-    func stop() {
-        lock.withLock { (ticket, run) = (nil, nil) }
-        failPastes()
-        DispatchQueue.main.async { self.removePromises() }  // Also in time when the app quits.
+    func stop(for sessionID: Data) { stop { $0 == sessionID } }
+
+    /// Ends them all.
+    func stop() { stop { _ in true } }
+
+    private func stop(_ isEnding: (Data) -> Bool) {
+        let ending = lock.withLock { () -> [Run] in
+            let ending = sessions.filter { isEnding($0.key) }
+            for id in ending.keys { sessions[id] = nil }
+            return ending.values.compactMap(\.run)
+        }
+        ending.forEach(end)  // Also in time when the app quits.
+    }
+
+    /// Lets apps that wait for this connection go on, and takes back what it promised.
+    private func end(_ run: Run) {
+        fail(lock.withLock {
+            run.isServing = false
+            defer { run.pastes = [] }
+            return run.pastes
+        })
+        DispatchQueue.main.async { self.removePromises(of: run) }
     }
 
     /// Serves one connection until it ends. A wrong attach returns at once.
     func attach(_ connection: SecureConnection) {
-        let mine = Run()
         guard let bytes = try? connection.read(count: ClipboardLimits.attachBytes),
               let attach = try? ProtocolCore.parseClipboardAttach(bytes),
-              lock.withLock({ () -> Bool in
-                  guard ticket?.use(
-                      sessionID: attach.sessionID, streamID: attach.streamID, token: attach.token
-                  ) ?? false else { return false }
-                  run = mine
-                  return true
+              let mine = lock.withLock({ () -> Run? in
+                  guard let owner = sessions[attach.sessionID]?.owner,
+                        sessions[attach.sessionID]!.ticket.use(
+                            sessionID: attach.sessionID, streamID: attach.streamID,
+                            token: attach.token
+                        ) else { return nil }
+                  let run = Run(owner: owner)
+                  sessions[attach.sessionID]?.run = run
+                  return run
               })
         else { return }
-        serving.withLock { serve(connection, as: mine) }
-        lock.withLock { if run === mine { run = nil } }
-    }
-
-    // MARK: - The connection's thread
-
-    private func serve(_ connection: SecureConnection, as mine: Run) {
-        var link = ClipboardLink(isClient: false)
-        var sending: Sending?
-        var small: ClipboardOffer?  // Its text is fetched before it is put on the clipboard.
-        var lookedAt = -Double.infinity
-        header = nil
-        lock.withLock { (notes, isServing) = ([], true) }
         // Kinds and sizes only, never contents.
         Self.log.notice("clipboard connected")
-        DispatchQueue.main.async { self.beginLooking() }
-        defer {
-            Self.log.notice("clipboard disconnected")
-            lock.withLock { isServing = false }
-            failPastes()
-            DispatchQueue.main.async { self.removePromises() }
+        DispatchQueue.main.async { self.begin(mine, of: attach.sessionID) }
+        serve(connection, of: attach.sessionID, as: mine)
+        end(mine)
+        lock.withLock {
+            if sessions[attach.sessionID]?.run === mine { sessions[attach.sessionID]?.run = nil }
         }
+        Self.log.notice("clipboard disconnected")
+    }
+
+    // MARK: - A connection's thread
+
+    private func serve(_ connection: SecureConnection, of sessionID: Data, as mine: Run) {
+        var link = ClipboardLink()
+        var sending: Sending?
+        var small: ClipboardOffer?  // Its text is fetched before it is put on the clipboard.
+        var isSmallFirst = false
+        var hasOffered = false
+        var header: ClipboardHeader?  // Of a message whose payload is still arriving.
         func send(_ message: ClipboardMessage) throws {
             try connection.tls.sendAll(message.encoded())
         }
         func handle(_ event: ClipboardLink.Event) throws {
             switch event {
-            case .offered(let offer):
+            case .offered(let news, let isFirst):
+                let isNewest = lock.withLock { group.received(news, from: mine.owner) }
+                guard isNewest, isPermitted else { return }
                 small = nil
-                Self.log.notice("the client copied: \(Self.names(offer?.formats ?? []), privacy: .public)")
-                guard let offer else {
-                    DispatchQueue.main.async { self.removePromises() }
+                Self.log.notice("the client copied: \(Self.names(news.formats), privacy: .public)")
+                guard !news.formats.isEmpty else {
+                    DispatchQueue.main.async {
+                        guard self.isNewest(news.change, from: mine) else { return }
+                        self.removePromises()
+                    }
                     return
                 }
+                let offer = ClipboardOffer(change: news.change, formats: news.formats)
                 if offer.formats.contains(.text), let request = link.fetch(
                     .text, of: offer, onlyIfSmall: true, at: Self.now)
                 {
-                    small = offer
+                    (small, isSmallFirst) = (offer, isFirst)
                     try send(request)
                 } else {
-                    put(offer, text: nil)
+                    put(offer, text: nil, from: mine, isFirst: isFirst)
                 }
             case .fetched(let offer, let format, let result):
                 if small == offer, format == .text {
@@ -172,19 +216,19 @@ public final class LiveClipboard: @unchecked Sendable {
                     case .failure(let error):
                         Self.log.notice("text not sent at once: \(String(describing: error), privacy: .public)")
                     }
-                    put(offer, text: try? result.get())
+                    put(offer, text: try? result.get(), from: mine, isFirst: isSmallFirst)
                 } else {
-                    finishPaste(offer, format, result)
+                    finishPaste(offer, format, result, from: mine)
                 }
             case .requested(let change, let format, let onlyIfSmall):
                 guard sending == nil else { throw InputStreamError.malformed }
                 guard isPermitted else {
                     return try send(.refuse(change: change, format, .permission))
                 }
-                guard change == link.sent else {
+                guard change == lock.withLock({ group.ownNumber }) else {
                     return try send(.refuse(change: change, format, .changed))
                 }
-                read(format, change: change, onlyIfSmall: onlyIfSmall)
+                read(format, change: change, onlyIfSmall: onlyIfSmall, for: mine)
             case .cancelled:
                 if let stopped = sending {
                     sending = nil
@@ -193,18 +237,20 @@ public final class LiveClipboard: @unchecked Sendable {
             }
         }
         do {
-            while lock.withLock({ run === mine }) {
-                while let message = try nextMessage(connection) {
-                    if let event = try link.receive(message, isAllowed: isPermitted, at: Self.now) {
-                        try handle(event)
-                    }
+            while lock.withLock({ sessions[sessionID]?.run === mine }) {
+                // Nothing may go out before our first offer, so messages wait for it.
+                while hasOffered, let message = try Self.nextMessage(connection, &header) {
+                    if let event = try link.receive(message, at: Self.now) { try handle(event) }
                 }
-                for note in takeNotes() {
+                for note in takeNotes(of: mine) {
                     switch note {
-                    case .copied(let formats):
-                        small = nil  // This Mac's copy is newer.
-                        Self.log.notice("copied here: \(Self.names(formats), privacy: .public)")
-                        try send(link.copied(formats))
+                    case .offer(let offer):
+                        if hasOffered {
+                            small = nil  // This Mac's copy is newer.
+                            Self.log.notice("copied here: \(Self.names(offer.formats), privacy: .public)")
+                        }
+                        hasOffered = true
+                        try send(link.offer(offer))
                     case .contents(let change, let format, let onlyIfSmall, let data):
                         switch ClipboardContents.convert(data, format, onlyIfSmall: onlyIfSmall) {
                         case .success(let ready):
@@ -216,7 +262,7 @@ public final class LiveClipboard: @unchecked Sendable {
                         }
                     }
                 }
-                if let paste = nextPaste(), let request = link.fetch(
+                if let paste = lock.withLock({ mine.pastes.first }), let request = link.fetch(
                     paste.format, of: paste.offer, at: Self.now)
                 {
                     try send(request)
@@ -239,10 +285,7 @@ public final class LiveClipboard: @unchecked Sendable {
                     }
                     sending = isStopped || current.data.isEmpty ? nil : current
                 }
-                if Self.now - lookedAt >= Self.lookInterval {
-                    lookedAt = Self.now
-                    DispatchQueue.main.async { self.look() }
-                }
+                if isTimeToLook() { DispatchQueue.main.async { self.look() } }
                 try connection.receive(waitingUpTo: sending == nil ? Self.pollMilliseconds : 0)
             }
         } catch {
@@ -250,10 +293,9 @@ public final class LiveClipboard: @unchecked Sendable {
         }
     }
 
-    /// Of a message whose payload is still arriving. Guarded by serving.
-    private var header: ClipboardHeader?
-
-    private func nextMessage(_ connection: SecureConnection) throws -> ClipboardMessage? {
+    private static func nextMessage(
+        _ connection: SecureConnection, _ header: inout ClipboardHeader?
+    ) throws -> ClipboardMessage? {
         if header == nil {
             guard let bytes = connection.take(count: ClipboardLimits.headerBytes) else { return nil }
             header = try ClipboardHeader(bytes)
@@ -267,22 +309,30 @@ public final class LiveClipboard: @unchecked Sendable {
 
     private var isPermitted: Bool { lock.withLock { permitted } }
 
-    private func takeNotes() -> [Note] {
+    /// One look serves all connections.
+    private func isTimeToLook() -> Bool {
         lock.withLock {
-            defer { notes = [] }
-            return notes
+            let now = Self.now
+            guard now - lookedAt >= Self.lookInterval else { return false }
+            lookedAt = now
+            return true
         }
     }
 
-    /// The oldest paste that waits, if none is being fetched.
-    private func nextPaste() -> Paste? { lock.withLock { pastes.first } }
+    private func takeNotes(of run: Run) -> [Note] {
+        lock.withLock {
+            defer { run.notes = [] }
+            return run.notes
+        }
+    }
 
     private func finishPaste(
-        _ offer: ClipboardOffer, _ format: ClipboardFormat, _ result: Result<Data, ClipboardFetchError>
+        _ offer: ClipboardOffer, _ format: ClipboardFormat, _ result: Result<Data, ClipboardFetchError>,
+        from run: Run
     ) {
         let done = lock.withLock { () -> [Paste] in
-            let done = pastes.filter { $0.offer == offer && $0.format == format }
-            pastes.removeAll { $0.offer == offer && $0.format == format }
+            let done = run.pastes.filter { $0.offer == offer && $0.format == format }
+            run.pastes.removeAll { $0.offer == offer && $0.format == format }
             if case .failure(let error) = result { lastProblem = Self.explain(error) } else { lastProblem = nil }
             return done
         }
@@ -300,12 +350,15 @@ public final class LiveClipboard: @unchecked Sendable {
     }
 
     private func failPastes() {
-        let failed = lock.withLock {
-            defer { pastes = [] }
-            return pastes
-        }
-        failed.forEach { $0.isDone.signal() }
+        fail(lock.withLock {
+            servingRuns.flatMap { run -> [Paste] in
+                defer { run.pastes = [] }
+                return run.pastes
+            }
+        })
     }
+
+    private func fail(_ pastes: [Paste]) { pastes.forEach { $0.isDone.signal() } }
 
     private static func names(_ formats: Set<ClipboardFormat>) -> String {
         formats.isEmpty
@@ -330,12 +383,33 @@ public final class LiveClipboard: @unchecked Sendable {
 
     // MARK: - The main thread
 
-    /// What was copied before the connection is never announced.
-    private func beginLooking() {
-        lastChange = pasteboard.changeCount
-        sentChange = nil
-        wasSharing = false
-        checkReading()
+    /// Gives a connection its first offer. What was copied before sharing is never announced.
+    private func begin(_ run: Run, of sessionID: Data) {
+        if lock.withLock({ servingRuns.isEmpty }) {
+            checkReading()
+            let change = pasteboard.changeCount
+            wasSharing = lock.withLock { permitted && mayRead }
+            if !wasSharing || sentChange != change {
+                // Copied while nobody was connected, so nobody was offered it.
+                sentChange = nil
+                lock.withLock { group.forgetOwn() }
+            }
+            lastChange = change
+        } else {
+            look()
+        }
+        lock.withLock {
+            guard sessions[sessionID]?.run === run else { return }
+            run.notes = [.offer(group.report)]
+            run.isServing = true
+        }
+    }
+
+    /// Needs the lock.
+    private var servingRuns: [Run] { sessions.values.compactMap(\.run).filter(\.isServing) }
+
+    private func isNewest(_ number: UInt32, from run: Run) -> Bool {
+        lock.withLock { group.isNewest(number, from: run.owner) }
     }
 
     private func checkReading() {
@@ -348,73 +422,95 @@ public final class LiveClipboard: @unchecked Sendable {
     }
 
     private func look() {
+        guard lock.withLock({ !servingRuns.isEmpty }) else { return }
         checkReading()
-        let isSharing = lock.withLock { permitted && mayRead && isServing }
-        defer { wasSharing = isSharing }
+        let isSharing = lock.withLock { permitted && mayRead }
+        guard isSharing else { return withdraw() }
+        wasSharing = true
         let change = pasteboard.changeCount
-        guard isSharing else {
-            lastChange = change
-            if wasSharing {
-                sentChange = nil
-                note(.copied([]))
-            }
-            return
-        }
         guard change != lastChange else { return }
         lastChange = change
-        guard change != ourChange else { return }  // It came from the client.
+        guard change != ourChange else { return }  // It came from another computer.
         sentChange = change
-        note(.copied(pasteboard.formats()))
+        let formats = pasteboard.formats()
+        lock.withLock { announce(group.copied(formats)) }
     }
 
-    private func read(_ format: ClipboardFormat, change: UInt32, onlyIfSmall: Bool) {
+    /// Ends sharing what is on this Mac's clipboard.
+    private func withdraw() {
+        lastChange = pasteboard.changeCount
+        guard wasSharing else { return }
+        (wasSharing, sentChange) = (false, nil)
+        lock.withLock { announce(group.stopSharing()) }
+    }
+
+    /// Needs the lock, so that every connection gets the offers in order.
+    private func announce(_ offer: ClipboardGroup.Offer?) {
+        guard let offer else { return }
+        for run in servingRuns { run.notes.append(.offer(offer)) }
+    }
+
+    private func read(
+        _ format: ClipboardFormat, change: UInt32, onlyIfSmall: Bool, for run: Run
+    ) {
         DispatchQueue.main.async {
             // Something else may have been copied since, and that is announced next.
             let isSame = self.sentChange == self.pasteboard.changeCount && self.pasteboard.mayRead
-            self.note(.contents(
-                change: change, format, onlyIfSmall: onlyIfSmall,
-                isSame ? self.pasteboard.read(format) : nil))
+                && self.lock.withLock { self.group.ownNumber == change }
+            let data = isSame ? self.pasteboard.read(format) : nil
+            self.lock.withLock {
+                guard run.isServing else { return }
+                run.notes.append(.contents(change: change, format, onlyIfSmall: onlyIfSmall, data))
+            }
         }
     }
 
-    private func note(_ note: Note) { lock.withLock { if isServing { notes.append(note) } } }
-
-    private func put(_ offer: ClipboardOffer, text: Data?) {
+    private func put(_ offer: ClipboardOffer, text: Data?, from run: Run, isFirst: Bool) {
         DispatchQueue.main.async {
-            guard self.lock.withLock({ self.isServing && self.permitted }) else { return }
+            guard self.lock.withLock({ run.isServing && self.permitted }) else { return }
             var promised = offer.formats
             if text != nil { promised.remove(.text) }
             // A copy made here a moment ago is announced next, and is the newer one.
             if self.pasteboard.changeCount != self.lastChange { self.look() }
+            guard self.isNewest(offer.change, from: run) else { return }
+            // The first offer may be old, so it never replaces something that was copied here
+            // and that nobody has been offered.
+            let current = self.pasteboard.changeCount
+            guard !isFirst || current == self.ourChange || current == self.sentChange else { return }
             let change = self.pasteboard.write(text: text, promised: promised) { [weak self] format in
-                self?.paste(format, of: offer)
+                self?.paste(format, of: offer, from: run)
             }
             (self.ourChange, self.lastChange) = (change, change)
-            self.hasPromises = !promised.isEmpty
+            self.promiser = promised.isEmpty ? nil : run
         }
     }
-    private var hasPromises = false
+    /// The connection that delivers what we promised to apps.
+    private var promiser: Run?
 
     /// An app waits for this.
-    private func paste(_ format: ClipboardFormat, of offer: ClipboardOffer) -> Data? {
+    private func paste(_ format: ClipboardFormat, of offer: ClipboardOffer, from run: Run) -> Data? {
         let paste = Paste(offer, format)
         guard lock.withLock({ () -> Bool in
-            guard isServing, run != nil, permitted else { return false }
-            pastes.append(paste)
+            guard run.isServing, permitted else { return false }
+            run.pastes.append(paste)
             return true
         }) else { return nil }
         guard paste.isDone.wait(timeout: .now() + Self.pasteTimeout) == .success else {
-            lock.withLock { pastes.removeAll { $0 === paste } }
+            lock.withLock { run.pastes.removeAll { $0 === paste } }
             return nil
         }
         return paste.data
     }
 
-    /// Takes back what the client can no longer deliver. Text that arrived stays.
-    private func removePromises() {
-        guard hasPromises, let ourChange else { return }
-        hasPromises = false
+    /// Takes back what can no longer be delivered. Text that arrived stays. Nil: whoever
+    /// promised it.
+    private func removePromises(of run: Run? = nil) {
+        guard let promiser, run == nil || run === promiser, let ourChange else { return }
+        self.promiser = nil
         pasteboard.clear(ifUnchangedSince: ourChange)
-        if pasteboard.changeCount == ourChange + 1 { lastChange = pasteboard.changeCount }
+        // What is left there is still ours, and not a copy of the user's.
+        if pasteboard.changeCount == ourChange + 1 {
+            (lastChange, self.ourChange) = (ourChange + 1, ourChange + 1)
+        }
     }
 }

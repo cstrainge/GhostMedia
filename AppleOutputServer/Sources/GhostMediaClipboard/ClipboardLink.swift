@@ -1,18 +1,23 @@
 import Foundation
 import GhostMediaProtocolBridge
 
-/// What the peer has on its clipboard for this computer.
+/// A copy on the peer's clipboard that can be fetched.
 public struct ClipboardOffer: Equatable, Sendable {
     public let change: UInt32
     public let formats: Set<ClipboardFormat>
+
+    public init(change: UInt32, formats: Set<ClipboardFormat>) {
+        (self.change, self.formats) = (change, formats)
+    }
 }
 
-/// The rules of docs/12 section 8 for one connection. It does no input or output itself.
+/// The rules of docs/12 section 8 and docs/14 section 8 for one connection. `ClipboardGroup`
+/// decides which copy is the newest. It does no input or output itself.
 /// Times are in seconds. After an error, close the connection.
 public struct ClipboardLink: Sendable {
     public enum Event: Equatable, Sendable {
-        /// The peer's copy replaces what it offered before. Nil: it offers nothing now.
-        case offered(ClipboardOffer?)
+        /// The numbers count even if the copy is not used.
+        case offered(ClipboardGroup.Offer, isFirst: Bool)
         /// Answer with `data` or `refuse`.
         case requested(change: UInt32, ClipboardFormat, onlyIfSmall: Bool)
         /// Stop sending, with the last part or a `refuse`.
@@ -34,19 +39,17 @@ public struct ClipboardLink: Sendable {
 
     static let firstPartTimeout = 5.0, partTimeout = 2.0, fetchTimeout = 10.0
 
-    private let isClient: Bool
-    /// The latest offer sent, and the highest one received.
-    public private(set) var sent: UInt32 = 0
-    private var seen: UInt32 = 0
+    /// The `change` of the latest offer in each direction. Nil before the first.
+    private var sent: UInt32?
+    private var received: UInt32?
     private var fetch: Fetch?
 
-    public init(isClient: Bool) { self.isClient = isClient }
+    public init() {}
 
-    /// Something was copied here. An empty set means nothing to share.
-    public mutating func copied(_ formats: Set<ClipboardFormat>) throws -> ClipboardMessage {
-        guard sent < .max else { throw InputStreamError.exhausted }
-        sent += 1
-        return .offer(change: sent, seen: seen, formats)
+    /// The first one has to go out before anything else.
+    public mutating func offer(_ offer: ClipboardGroup.Offer) -> ClipboardMessage {
+        sent = offer.change
+        return .offer(change: offer.change, seen: offer.seen, offer.formats)
     }
 
     public var isFetching: Bool { fetch != nil }
@@ -64,23 +67,24 @@ public struct ClipboardLink: Sendable {
         return .request(change: offer.change, format, onlyIfSmall: onlyIfSmall)
     }
 
-    /// `isAllowed` is this computer's own permission to share its clipboard.
-    public mutating func receive(
-        _ message: ClipboardMessage, isAllowed: Bool, at now: Double
-    ) throws -> Event? {
+    public mutating func receive(_ message: ClipboardMessage, at now: Double) throws -> Event? {
+        if received == nil {
+            guard case .offer = message else { throw InputStreamError.outOfSequence }
+        }
         switch message {
-        case .offer(let change, let theirs, let formats):
-            guard change == seen &+ 1, change != 0, theirs <= sent else {
-                throw InputStreamError.outOfSequence
+        case .offer(let change, let seen, let formats):
+            guard change > 0 || formats.isEmpty else { throw InputStreamError.malformed }
+            let last = received
+            if let last {
+                // The same number again may only report how far others are.
+                guard change > last || (change == last && change < seen) else {
+                    throw InputStreamError.outOfSequence
+                }
             }
-            seen = change  // Also counts when the offer is ignored.
-            guard isAllowed else { return nil }
-            // Both copied at the same moment, and the client's copy wins.
-            if theirs < sent, isClient { return nil }
-            return .offered(
-                formats.isEmpty ? nil : ClipboardOffer(change: change, formats: formats))
+            received = change
+            return .offered(.init(change: change, seen: seen, formats: formats), isFirst: last == nil)
         case .request(let change, let format, let onlyIfSmall):
-            guard change <= sent else { throw InputStreamError.malformed }
+            guard let sent, change <= sent else { throw InputStreamError.malformed }
             return .requested(change: change, format, onlyIfSmall: onlyIfSmall)
         case .cancel:
             return .cancelled  // It may cross with the last part, so it may be about nothing.
