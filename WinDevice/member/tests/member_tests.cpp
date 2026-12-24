@@ -8,7 +8,10 @@
 #include <crtdbg.h>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -50,15 +53,28 @@ struct Computer {
     explicit Computer(std::string label) : name(std::move(label)) {
         gm_runtime_identity *made = nullptr;
         require(gm_runtime_identity_generate(&made), "identity");
+        use(made);
+    }
+    // Another computer, of which only the key is known.
+    Computer(std::string label, const MemberKey &known) : key(known), name(std::move(label)) {
+        require(gm_group_key_digest({key.data(), key.size()}, {digest.data(), digest.size()}), "digest");
+    }
+    // Takes the identity over.
+    void use(gm_runtime_identity *made) {
         identity.reset(made);
         require(gm_runtime_identity_public_key(made, {key.data(), key.size()}), "key");
         require(gm_runtime_identity_spki_sha256(made, {digest.data(), digest.size()}), "digest");
+        std::array<uint8_t, GM_SPKI_DIGEST_BYTES> from_key{};
+        require(gm_group_key_digest({key.data(), key.size()}, {from_key.data(), from_key.size()}), "digest");
+        check(from_key == digest, "the key alone gives the same digest");
     }
 };
 
+using GroupId = std::array<uint8_t, GM_GROUP_ID_BYTES>;
+
 // members[0] is the hub, and members[1] the backup if there is one.
 SignedGroup::Ptr make_group(uint32_t term, uint32_t revision, const std::vector<const Computer *> &members, bool with_backup = false,
-                            std::vector<gm_group_route> routes = {}, uint8_t id = 7u) {
+                            std::vector<gm_group_route> routes = {}, uint8_t id = 7u, const GroupId *whole_id = nullptr) {
     std::vector<gm_group_member> list;
     for (size_t index = 0u; index < members.size(); ++index) {
         gm_group_member member{};
@@ -71,6 +87,9 @@ SignedGroup::Ptr make_group(uint32_t term, uint32_t revision, const std::vector<
     config.struct_size = sizeof(config);
     config.abi_version = GM_ABI_VERSION;
     std::memset(config.group_id, id, sizeof(config.group_id));
+    if (whole_id != nullptr) {
+        std::copy(whole_id->begin(), whole_id->end(), config.group_id);
+    }
     config.term = term;
     config.revision = revision;
     config.members = list.data();
@@ -134,9 +153,27 @@ public:
     }
     void request(const gm_member_message &message) override {
         gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
-        if (message.kind == GM_MEMBER_STREAM_OPEN && message.stream_kind == GM_GROUP_CAMERA) {
+        if (message.kind == GM_MEMBER_STREAM_OPEN && (message.stream_kind == GM_GROUP_CAMERA || refuse_sound)) {
             channel_->refuse("DEVICE_UNAVAILABLE", true, "no camera");
+            refused = true;
             return;
+        }
+        if (message.kind == GM_MEMBER_DEVICE_LIST) {
+            for (uint64_t id = first_device; id < first_device + 9u; ++id) {
+                if (id <= message.after) {
+                    continue;
+                }
+                if (result.device_count == GM_MEMBER_MAX_DEVICES) {
+                    result.more = 1u;
+                    break;
+                }
+                gm_member_device &device = result.devices[result.device_count++];
+                device.id = id;
+                device.kind = GM_GROUP_SOUND;
+                device.part = first_device == 11u ? GM_MEMBER_PROVIDES : GM_MEMBER_USES;
+                device.state = GM_MEMBER_DEVICE_READY;
+                set_text(device.label, "device " + std::to_string(id));
+            }
         }
         channel_->answer(result);
     }
@@ -150,6 +187,8 @@ public:
     GroupHolder groups;
     std::atomic<bool> stop{false}, is_ready{false}, over{false}, in_step{false};
     std::atomic<int> streams_ended{0}, stopped{0};
+    std::atomic<bool> refuse_sound{false}, refused{false};
+    std::atomic<uint64_t> first_device{11u};
     // Valid once over is set.
     std::string error, reason;
     uint32_t problem = 0u;
@@ -249,6 +288,26 @@ gm_member_message open_of(uint32_t kind, uint64_t from = 0u, uint64_t to = 0u) {
     return message;
 }
 
+gm_member_message sound_from(uint64_t from, uint64_t to) {
+    gm_member_message sound = open_of(GM_GROUP_SOUND, from, to);
+    sound.playout_target_ms = 30u;
+    sound.audio.struct_size = sizeof(sound.audio);
+    sound.audio.abi_version = GM_ABI_VERSION;
+    sound.audio.codec = GM_AUDIO_CODEC_PCM_S16LE;
+    sound.audio.sample_rate_hz = 48000u;
+    sound.audio.channels = 2u;
+    sound.audio.channel_layout = GM_CHANNEL_LAYOUT_STEREO;
+    sound.audio.frames_per_packet = 240u;
+    sound.audio.payload_bytes = GM_AUDIO_PCM_S16LE_PAYLOAD_BYTES;
+    return sound;
+}
+
+GroupId id_of(const SignedGroup &group) {
+    GroupId id{};
+    std::copy(std::begin(group.config().group_id), std::end(group.config().group_id), id.begin());
+    return id;
+}
+
 uint32_t revision_of(const End &end) {
     const SignedGroup::Ptr group = end.groups.current();
     return group ? group->config().term * 100u + group->config().revision : 0u;
@@ -283,16 +342,7 @@ void test_connect() {
     check(pair.ready() && pair.in_step(), "both are ready");
     pair.opener->with([&](MemberChannel &c) { check(c.peer_udp_port() == 1002u && c.peer_boot_id()[0] == 2u, "the opener knows the other end"); });
     pair.acceptor->with([&](MemberChannel &c) { check(c.peer_udp_port() == 1001u && c.peer_boot_id()[0] == 1u, "and the acceptor"); });
-    gm_member_message sound = open_of(GM_GROUP_SOUND, 5u, 6u);
-    sound.playout_target_ms = 30u;
-    sound.audio.struct_size = sizeof(sound.audio);
-    sound.audio.abi_version = GM_ABI_VERSION;
-    sound.audio.codec = GM_AUDIO_CODEC_PCM_S16LE;
-    sound.audio.sample_rate_hz = 48000u;
-    sound.audio.channels = 2u;
-    sound.audio.channel_layout = GM_CHANNEL_LAYOUT_STEREO;
-    sound.audio.frames_per_packet = 240u;
-    sound.audio.payload_bytes = GM_AUDIO_PCM_S16LE_PAYLOAD_BYTES;
+    const gm_member_message sound = sound_from(5u, 6u);
     const auto began = Clock::now();
     gm_member_message got = pair.opener->ask(sound);
     std::cout << "a stream opened in " << (Clock::now() - began) / 1us << " us\n";
@@ -417,6 +467,210 @@ void test_removed() {
     }
 }
 
+// The probe runs one session with a program on another computer, with a key and a group made
+// only for this. The Mac has the same one, and the steps are the same in both.
+//   probe --identity FOLDER                          prints this end's public key
+//   probe --identity FOLDER --peer KEY --role hub|member --listen PORT|--connect HOST:PORT [--new]
+// Without --new it goes on with the group of the last run, whose hub changes in every run.
+
+void say(const std::string &line) { std::cout << line + "\n" << std::flush; }
+
+void step(bool good, const std::string &what) {
+    say((good ? "ok    " : "WRONG ") + what);
+    if (!good) {
+        throw std::runtime_error("stopped at: " + what);
+    }
+}
+
+std::vector<uint8_t> read_file(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(file)), {});
+}
+
+void write_file(const std::filesystem::path &path, const std::vector<uint8_t> &bytes) {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!file.flush()) {
+        throw std::runtime_error("cannot write " + path.string());
+    }
+}
+
+MemberKey key_from_hex(const std::string &hex) {
+    MemberKey key{};
+    if (hex.size() != key.size() * 2u || hex.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        throw std::runtime_error("--peer needs 64 lowercase hexadecimal digits");
+    }
+    for (size_t index = 0u; index < key.size(); ++index) {
+        key[index] = static_cast<uint8_t>(std::stoul(hex.substr(index * 2u, 2u), nullptr, 16));
+    }
+    return key;
+}
+
+gm_runtime_tcp_socket *probe_socket(const std::string &listen, const std::string &connect) {
+    gm_runtime_tcp_socket *socket = nullptr;
+    if (!listen.empty()) {
+        gm_runtime_tcp_socket *listener = nullptr;
+        require(gm_runtime_tcp_listen_ipv4(static_cast<uint16_t>(std::stoul(listen)), 300'000u, &listener), "listening");
+        const std::unique_ptr<gm_runtime_tcp_socket, Destroy> owned(listener);
+        say("listening on port " + listen);
+        require(gm_runtime_tcp_accept(listener, 300'000u, &socket), "waiting for the other computer");
+        return socket;
+    }
+    const size_t colon = connect.rfind(':');
+    const auto port = static_cast<uint16_t>(std::stoul(connect.substr(colon + 1u)));
+    for (const auto until = Clock::now() + 60s; Clock::now() < until; std::this_thread::sleep_for(300ms)) {
+        if (gm_runtime_tcp_connect(connect.substr(0u, colon).c_str(), port, 3000u, &socket) == GM_OK) {
+            return socket;
+        }
+    }
+    throw std::runtime_error("the other computer does not answer");
+}
+
+void probe(std::map<std::string, std::string> args) {
+    const std::filesystem::path folder = args.at("--identity");
+    std::filesystem::create_directories(folder);
+    Computer self("windows");
+    if (const std::vector<uint8_t> saved = read_file(folder / "key"); !saved.empty()) {
+        gm_runtime_identity *loaded = nullptr;
+        require(gm_runtime_identity_renew_certificate({saved.data(), saved.size()}, &loaded), "reading the test key");
+        self.use(loaded);
+    } else {
+        std::vector<uint8_t> bytes(256u);
+        size_t size = 0u;
+        require(gm_runtime_identity_private_key_pkcs8(self.identity.get(), {bytes.data(), bytes.size()}, &size), "copying the test key");
+        bytes.resize(size);
+        write_file(folder / "key", bytes);
+    }
+    if (args["--peer"].empty()) {
+        for (const uint8_t byte : self.key) {
+            std::cout << "0123456789abcdef"[byte >> 4u] << "0123456789abcdef"[byte & 15u];
+        }
+        std::cout << "\n";
+        return;
+    }
+    const Computer peer("mac", key_from_hex(args["--peer"]));
+    const bool hub = args.at("--role") == "hub";
+    if (!hub && args.at("--role") != "member") {
+        throw std::runtime_error("--role is hub or member");
+    }
+    if (args["--listen"].empty() == args["--connect"].empty()) {
+        throw std::runtime_error("either --listen or --connect");
+    }
+
+    if (args.count("--new") != 0u) {
+        std::filesystem::remove(folder / "group");
+    }
+    SignedGroup::Ptr group;
+    if (std::vector<uint8_t> saved = read_file(folder / "group"); saved.size() > GM_GROUP_SIGNATURE_BYTES) {
+        GroupSignature signature{};
+        std::copy(saved.end() - GM_GROUP_SIGNATURE_BYTES, saved.end(), signature.begin());
+        saved.resize(saved.size() - GM_GROUP_SIGNATURE_BYTES);
+        group = SignedGroup::read(std::move(saved), signature);
+        step(group != nullptr, "the group of the last run is good");
+    }
+    const bool joining = group == nullptr;
+    if (!joining) {
+        step((gm_group_hub(&group->config()) == group->place_of(self.key)) == hub, "it has the right hub");
+    } else if (hub) {
+        group = make_group(1u, 1u, {&self}, false, {}, 0x5au);
+    } else if (args["--connect"].empty()) {
+        throw std::runtime_error("a computer without a group has to connect");
+    }
+    const uint32_t term = joining ? 1u : group->config().term;
+    const uint32_t revision = joining ? 1u : group->config().revision;
+    const GroupId id = group ? id_of(*group) : GroupId{};
+
+    std::vector<Computer> extras;
+    std::vector<const Computer *> all{&self, &peer};
+    if (hub) {
+        for (int index = 0; index < 60; ++index) {
+            extras.emplace_back("computer " + std::to_string(index));
+        }
+        for (const Computer &extra : extras) {
+            all.push_back(&extra);
+        }
+    }
+    const auto big = [&](uint32_t added, std::vector<gm_group_route> routes) {
+        return make_group(term, revision + added, all, true, std::move(routes), 0u, &id);
+    };
+    End end(self, peer, probe_socket(args["--listen"], args["--connect"]), !args["--connect"].empty(), group, [&](MemberChannelConfig &config, GroupHolder &groups) {
+        config.udp_port = 51848u;
+        if (hub && joining) {
+            config.admit = [&](const MemberKey &key) { return key == peer.key && groups.offer(big(1u, {})) == GM_OK; };
+        }
+    });
+    end.first_device = hub ? 11u : 21u;
+    end.refuse_sound = true;
+    const auto until = Clock::now() + 30s;
+    const auto by_then = [&](const std::function<bool()> &condition) {
+        return eventually([&] { return end.over || condition(); }, std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now())) && condition();
+    };
+    const auto have = [&](uint32_t in_term, uint32_t in_revision) {
+        return by_then([&] { return end.in_step && revision_of(end) == in_term * 100u + in_revision; });
+    };
+    // Again if a new configuration is just on its way.
+    const auto ask_in_step = [&](const gm_member_message &message) {
+        gm_member_message answer = end.ask(message);
+        while (answer.form == GM_MEMBER_ERROR && std::strcmp(answer.error_code, "STATE_CONFLICT") == 0 && !end.over && Clock::now() < until) {
+            std::this_thread::sleep_for(100ms);
+            answer = end.ask(message);
+        }
+        return answer;
+    };
+    const auto save = [&] {
+        const SignedGroup::Ptr last = end.groups.current();
+        std::vector<uint8_t> bytes = last->bytes();
+        bytes.insert(bytes.end(), last->signature().begin(), last->signature().end());
+        write_file(folder / "group", bytes);
+    };
+    try {
+        step(by_then([&] { return end.is_ready.load(); }), "0 the session is ready");
+        if (hub && !joining) {
+            step(end.groups.offer(big(1u, {})) == GM_OK, "1 this hub signs the next revision");
+        }
+        // The hub may already be a step further when the member looks.
+        step(hub ? have(term, revision + 1u) : by_then([&] { return revision_of(end) > term * 100u + revision; }), "1 both have revision " + std::to_string(revision + 1u) + " with 62 members");
+        uint64_t next = hub ? 21u : 11u;
+        gm_member_message ask = member_message(GM_MEMBER_REQUEST, GM_MEMBER_DEVICE_LIST);
+        for (int page = 0; page < 2; ++page) {
+            const gm_member_message answer = ask_in_step(ask);
+            bool right = answer.form == GM_MEMBER_RESULT && (answer.more != 0u) == (page == 0) && answer.device_count == (page == 0 ? 8u : 1u);
+            for (uint32_t index = 0u; right && index < answer.device_count; ++index) {
+                right = answer.devices[index].id == next++;
+            }
+            step(right, "2 the other end's devices, part " + std::to_string(page + 1));
+            ask.after = next - 1u;
+        }
+        if (hub) {
+            step(end.groups.offer(big(2u, {{GM_GROUP_SOUND, 0u, 1u, 11u, 22u}})) == GM_OK, "3 this hub signs a route");
+        }
+        const auto routed = [&] { return revision_of(end) >= term * 100u + revision + 2u; };
+        step(hub ? have(term, revision + 2u) : by_then(routed), "3 both have the route");
+        if (hub) {
+            const gm_member_message answer = ask_in_step(sound_from(11u, 22u));
+            step(answer.form == GM_MEMBER_ERROR && std::strcmp(answer.error_code, "DEVICE_UNAVAILABLE") == 0 && answer.retryable == 1u,
+                 "4 the member refuses the stream");
+        } else {
+            step(by_then([&] { return end.refused.load(); }), "4 this member refuses the stream");
+            const GroupId same = id_of(*end.groups.current());
+            step(end.groups.offer(make_group(term + 1u, 1u, {&self, &peer}, false, {}, 0u, &same)) == GM_OK, "5 this member takes over");
+        }
+        step(have(term + 1u, 1u), "5 both have term " + std::to_string(term + 1u));
+        save();
+        if (hub) {
+            std::this_thread::sleep_for(5s);
+            step(!end.over, "6 the session lasts");
+            end.with([](MemberChannel &channel) { channel.close("probe done"); });
+        }
+        step(by_then([&] { return end.over.load(); }) && end.error.empty() && end.reason == "probe done", "6 it closes with the right reason");
+    } catch (const std::exception &) {
+        if (!end.error.empty()) {
+            say("the session ended: " + end.error);
+        }
+        throw;
+    }
+}
+
 }
 
 int main(int argc, char **argv) {
@@ -430,6 +684,15 @@ int main(int argc, char **argv) {
                                                   {"takeover", test_takeover}, {"join", test_join},       {"refused", test_refused},
                                                   {"conflict", test_conflict}, {"silence", test_silence}, {"removed", test_removed}};
     try {
+        if (argc > 1 && std::string(argv[1]) == "probe") {
+            std::map<std::string, std::string> args;
+            for (int index = 2; index < argc; ++index) {
+                const std::string name = argv[index];
+                args[name] = name == "--new" || index + 1 == argc ? "" : argv[++index];
+            }
+            probe(args);
+            return failures == 0 ? 0 : 1;
+        }
         for (const auto &[name, test] : tests) {
             if (argc < 2 || name == argv[1]) {
                 test();

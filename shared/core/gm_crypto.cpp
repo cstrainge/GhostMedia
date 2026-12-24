@@ -382,3 +382,15 @@ gm_status gm_group_version(gm_bytes encoded, gm_member_group *version) {
     sha256(encoded, version->sha256);
     return GM_OK;
 }
+
+gm_status gm_group_key_digest(gm_bytes public_key, gm_mut_bytes output) {
+    if (output.data == nullptr || output.size != GM_SPKI_DIGEST_BYTES) {
+        return GM_BAD_ARGUMENT;
+    }
+    std::array<uint8_t, GM_GROUP_SPKI_BYTES> spki{};
+    if (const gm_status status = gm_group_key_spki(public_key, {spki.data(), spki.size()}); status != GM_OK) {
+        return status;
+    }
+    sha256({spki.data(), spki.size()}, output.data);
+    return GM_OK;
+}
