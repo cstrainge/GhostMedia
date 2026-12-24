@@ -70,7 +70,8 @@ gm_status gm_runtime_tls_server_create(gm_runtime_tcp_socket *connection,
                                        const gm_runtime_identity *identity,
                                        gm_bytes expected_client_spki,
                                        gm_runtime_tls_session **out_session);
-/* The same, but the other end may have any of these keys: 1 to GM_RUNTIME_TLS_MAX_PEERS SPKI
+/* For sessions between members, docs/14, and all their connections: ghostmedia/2 instead of
+ * ghostmedia/1, so 0.2 cannot join. The other end may have any of these keys: 1 to GM_RUNTIME_TLS_MAX_PEERS SPKI
  * digests in a row. The list is copied. It may have changed by the time the handshake is done,
  * so check gm_runtime_tls_peer_spki against the present one before using the session. */
 gm_status gm_runtime_tls_client_create_any(gm_runtime_tcp_socket *connection,

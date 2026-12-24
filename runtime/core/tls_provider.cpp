@@ -24,10 +24,9 @@ using SSLConnection = std::unique_ptr<SSL, decltype(&SSL_free)>;
 using Digest = std::array<uint8_t, GM_SPKI_DIGEST_BYTES>;
 using Digests = std::vector<Digest>;
 
-constexpr unsigned char kAlpnWire[] = {
-    GM_TLS_ALPN_BYTES,
-    'g', 'h', 'o', 's', 't', 'm', 'e', 'd', 'i', 'a', '/', '1',
-};
+using Alpn = std::array<unsigned char, GM_TLS_ALPN_BYTES + 1u>;
+constexpr Alpn kFixedRoles{GM_TLS_ALPN_BYTES, 'g', 'h', 'o', 's', 't', 'm', 'e', 'd', 'i', 'a', '/', '1'};
+constexpr Alpn kMembers{GM_TLS_ALPN_BYTES, 'g', 'h', 'o', 's', 't', 'm', 'e', 'd', 'i', 'a', '/', '2'};
 constexpr auto kHandshakeTimeout = std::chrono::seconds(5);
 constexpr size_t kMaximumPreHandshakeBytes = 32u * 1024u;
 
@@ -87,12 +86,13 @@ void record_handshake_error(SSL *connection) {
 }
 
 int select_alpn(SSL *, const unsigned char **output, unsigned char *output_length,
-                const unsigned char *input, unsigned int input_length, void *) {
+                const unsigned char *input, unsigned int input_length, void *argument) {
+    const Alpn &alpn = *static_cast<const Alpn *>(argument);
     if (SSL_select_next_proto(
             const_cast<unsigned char **>(output),
             output_length,
-            kAlpnWire,
-            sizeof(kAlpnWire),
+            alpn.data(),
+            static_cast<unsigned int>(alpn.size()),
             input,
             input_length) != OPENSSL_NPN_NEGOTIATED) {
         return SSL_TLSEXT_ERR_ALERT_FATAL;
@@ -104,6 +104,7 @@ SSLContext make_context(
     bool server,
     EVP_PKEY *private_key,
     X509 *certificate,
+    const Alpn &alpn,
     const Digests &allowed_digests) { // Must live as long as the context.
     SSLContext context(SSL_CTX_new(TLS_method()), SSL_CTX_free);
     if (!context ||
@@ -128,7 +129,7 @@ SSLContext make_context(
         SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
         verify_peer_certificate);
     if (server) {
-        SSL_CTX_set_alpn_select_cb(context.get(), select_alpn, nullptr);
+        SSL_CTX_set_alpn_select_cb(context.get(), select_alpn, const_cast<Alpn *>(&alpn));
     }
     return context;
 }
@@ -147,13 +148,13 @@ bool handshake_complete(SSL *connection, bool &complete) {
     return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE;
 }
 
-bool negotiated_required_alpn(SSL *connection) {
+bool negotiated_required_alpn(SSL *connection, const Alpn &alpn) {
     const unsigned char *selected = nullptr;
     unsigned int selected_length = 0;
     SSL_get0_alpn_selected(connection, &selected, &selected_length);
     return selected_length == GM_TLS_ALPN_BYTES &&
            selected != nullptr &&
-           std::memcmp(selected, "ghostmedia/1", GM_TLS_ALPN_BYTES) == 0;
+           std::memcmp(selected, alpn.data() + 1, GM_TLS_ALPN_BYTES) == 0;
 }
 
 gm_status apply_deadline(
@@ -238,6 +239,7 @@ gm_status receive_encrypted_input(
 namespace ghostmedia::runtime {
 
 struct TlsSession::Impl {
+    const Alpn *alpn = &kFixedRoles;
     Digests allowed_digests;
     Digest peer_digest{};
     bool established = false;
@@ -255,6 +257,7 @@ TlsSession &TlsSession::operator=(TlsSession &&) noexcept = default;
 
 gm_status TlsSession::create(
     bool server,
+    bool members,
     gm_runtime_tcp_socket *connection,
     const Ed25519Identity &identity,
     gm_bytes allowed_peer_spki,
@@ -269,6 +272,7 @@ gm_status TlsSession::create(
     }
 
     auto impl = std::make_unique<TlsSession::Impl>();
+    impl->alpn = members ? &kMembers : &kFixedRoles;
     impl->allowed_digests.resize(allowed_peer_spki.size / GM_SPKI_DIGEST_BYTES);
     for (size_t index = 0u; index < impl->allowed_digests.size(); ++index) {
         std::memcpy(
@@ -280,6 +284,7 @@ gm_status TlsSession::create(
         server,
         static_cast<EVP_PKEY *>(identity.native_private_key()),
         static_cast<X509 *>(identity.native_certificate()),
+        *impl->alpn,
         impl->allowed_digests);
     impl->connection = SSLConnection(
         impl->context ? SSL_new(impl->context.get()) : nullptr,
@@ -308,8 +313,8 @@ gm_status TlsSession::create(
         SSL_set_connect_state(impl->connection.get());
         if (SSL_set_alpn_protos(
                 impl->connection.get(),
-                kAlpnWire,
-                sizeof(kAlpnWire)) != 0) {
+                impl->alpn->data(),
+                static_cast<unsigned int>(impl->alpn->size())) != 0) {
             return GM_INTERNAL;
         }
     }
@@ -321,16 +326,18 @@ gm_status TlsSession::create_client(
     gm_runtime_tcp_socket *connection,
     const Ed25519Identity &identity,
     gm_bytes allowed_server_spki,
-    std::unique_ptr<TlsSession> &session) {
-    return create(false, connection, identity, allowed_server_spki, session);
+    std::unique_ptr<TlsSession> &session,
+    bool members) {
+    return create(false, members, connection, identity, allowed_server_spki, session);
 }
 
 gm_status TlsSession::create_server(
     gm_runtime_tcp_socket *connection,
     const Ed25519Identity &identity,
     gm_bytes allowed_client_spki,
-    std::unique_ptr<TlsSession> &session) {
-    return create(true, connection, identity, allowed_client_spki, session);
+    std::unique_ptr<TlsSession> &session,
+    bool members) {
+    return create(true, members, connection, identity, allowed_client_spki, session);
 }
 
 gm_status TlsSession::handshake() {
@@ -365,7 +372,7 @@ gm_status TlsSession::handshake() {
                 record_handshake_error(impl_->connection.get());
                 return GM_UNAUTHORIZED;
             }
-            if (!negotiated_required_alpn(impl_->connection.get())) {
+            if (!negotiated_required_alpn(impl_->connection.get(), *impl_->alpn)) {
                 detail::set_last_error("TLS handshake: required ALPN was not negotiated");
                 return GM_UNAUTHORIZED;
             }
@@ -621,16 +628,18 @@ gm_status tls13_exporter_pair_with_pins(
         false,
         static_cast<EVP_PKEY *>(client_identity.native_private_key()),
         static_cast<X509 *>(client_identity.native_certificate()),
+        kFixedRoles,
         allowed_servers);
     SSLContext server_context = make_context(
         true,
         static_cast<EVP_PKEY *>(server_identity.native_private_key()),
         static_cast<X509 *>(server_identity.native_certificate()),
+        kFixedRoles,
         allowed_clients);
     SSLConnection client(client_context ? SSL_new(client_context.get()) : nullptr, SSL_free);
     SSLConnection server(server_context ? SSL_new(server_context.get()) : nullptr, SSL_free);
     if (!client || !server ||
-        SSL_set_alpn_protos(client.get(), kAlpnWire, sizeof(kAlpnWire)) != 0) {
+        SSL_set_alpn_protos(client.get(), kFixedRoles.data(), static_cast<unsigned int>(kFixedRoles.size())) != 0) {
         return GM_INTERNAL;
     }
 
@@ -657,8 +666,8 @@ gm_status tls13_exporter_pair_with_pins(
     if (!client_complete || !server_complete ||
         SSL_get_verify_result(client.get()) != X509_V_OK ||
         SSL_get_verify_result(server.get()) != X509_V_OK ||
-        !negotiated_required_alpn(client.get()) ||
-        !negotiated_required_alpn(server.get())) {
+        !negotiated_required_alpn(client.get(), kFixedRoles) ||
+        !negotiated_required_alpn(server.get(), kFixedRoles)) {
         return GM_UNAUTHORIZED;
     }
 

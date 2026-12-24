@@ -931,7 +931,7 @@ void test_tls_any_of_several_peers() {
     check_status(gm_runtime_tcp_listen_ipv4(0u, 5000u, &listener), GM_OK, "the group listener binds");
     check_status(gm_runtime_tcp_local_port(listener, &port), GM_OK, "and reports its port");
 
-    const auto connect = [&](size_t client, size_t server, bool client_accepts, bool server_accepts) {
+    const auto connect = [&](size_t client, size_t server, bool client_accepts, bool server_accepts, bool old_client = false) {
         const std::string name = std::to_string(client) + " to " + std::to_string(server);
         gm_status server_status = GM_INTERNAL;
         std::array<uint8_t, GM_SPKI_DIGEST_BYTES> seen_by_server{};
@@ -959,7 +959,8 @@ void test_tls_any_of_several_peers() {
         gm_runtime_tls_session *session = nullptr;
         std::array<uint8_t, GM_SPKI_DIGEST_BYTES> seen{};
         check_status(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &socket), GM_OK, (name + " connects").c_str());
-        check_status(gm_runtime_tls_client_create_any(socket, members[client], {digests.data(), digests.size() - GM_SPKI_DIGEST_BYTES}, &session),
+        check_status(old_client ? gm_runtime_tls_client_create(socket, members[client], {digest(server), GM_SPKI_DIGEST_BYTES}, &session)
+                                : gm_runtime_tls_client_create_any(socket, members[client], {digests.data(), digests.size() - GM_SPKI_DIGEST_BYTES}, &session),
                      GM_OK, (name + " has a session").c_str());
         check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_STATE_CONFLICT, (name + " knows nobody yet").c_str());
         const gm_status client_status = gm_runtime_tls_handshake(session);
@@ -984,6 +985,7 @@ void test_tls_any_of_several_peers() {
     // In TLS 1.3 the client is done before the server has judged its certificate.
     connect(3u, 0u, true, false);
     connect(0u, 3u, false, false);
+    connect(0u, 1u, false, false, true); // ghostmedia/1 with the right keys.
 
     gm_runtime_tcp_socket *socket = nullptr;
     check_status(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &socket), GM_OK, "one more connection");
