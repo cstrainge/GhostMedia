@@ -49,39 +49,42 @@ pair today: both people compare the full IDs. The hub then adds it to the member
 no other computer has to be visited. Pairing with the hub is the approval; the others
 do not ask again.
 
-**The member list.** It holds each member's identity (the pinned public key), its label and
-which members are hubs. The hub signs it, with a context of its own so that the signature
-can't be mistaken for any other use of the key. Every member keeps a copy.
+**The group configuration.** It is one document with the member list, the routes (section 5)
+and the arrangement of the monitors. The member list holds each member's identity (the
+pinned public key), its label and which members are hubs. The hub signs the whole document,
+with a context of its own so that the signature can't be mistaken for any other use of the
+key. Every member keeps a copy.
 
-- A member accepts a list only if it is signed by a hub in the list it already has, and only
+- A member accepts a configuration only if it is signed by a hub in the one it already has, and only
   if it is newer. A replayed old list must never bring back a removed computer.
-- Members pass the newest list to each other whenever they connect, so it spreads while the
+- Members pass the newest one to each other whenever they connect, so it spreads while the
   hub is off.
 - Names and addresses are only labels and hints, as now. Changing them breaks nothing.
 
 **Direct connections.** Members connect straight to each other. The hub is needed only to
-add or remove a computer, never to carry sound or to keep existing members working.
+change the configuration, never to carry sound or to keep existing routes working.
 
 **Who connects.** Every member listens, and either one may connect. If both do at once, the
 connection opened by the member with the lower identity is kept. That choice
 means nothing for who provides what.
 
-**Removing a computer.** The hub signs a list without it. Members end its sessions at once
-when they get that list. A member that is switched off, or that only the removed computer
-can reach, does not know until it meets a member with the newer list. The app must say which
-members have not confirmed the removal yet.
+**Removing a computer.** The hub signs a configuration without it, and without its routes.
+Members end its sessions at once when they get the new one. A member that is switched off,
+or that only the removed computer can reach, does not know until it meets a member with the
+newer one. The app must say which members have not confirmed the removal yet.
 
 **A backup hub.** Without one, losing the hub means pairing every computer again. The owner
 can name a second hub. It signs changes only after the owner tells it to take over, so that
-two hubs do not issue different lists. The list therefore has a term as well as a revision,
+two hubs do not issue different ones. A configuration therefore has a term as well as a revision,
 and a takeover raises the term. The higher term wins, then the higher revision.
 
 **What this trusts.** A hub can add any computer to the group. Someone who controls a hub
-controls who is a member, and a stolen hub could also start a new term. The remedy is to
-reset the group and pair again. The hub should be a computer that the owner trusts most.
+controls who is a member and what goes where, and a stolen hub could also start a new term.
+The remedy is to reset the group and pair again. The hub should be a computer that the owner
+trusts most.
 
 **Size.** There is no small fixed number of computers. Sessions, lists and drawings must not
-assume two, or one of anything. A bound on the list, against memory exhaustion, is set with
+assume two, or one of anything. A bound on its size, against memory exhaustion, is set with
 the messages. The number actually tested is stated in each release.
 
 ## 4. Devices
@@ -100,38 +103,37 @@ Each member tells the others what it offers and what it can use:
 A device has a stable random ID, a kind, a label and its formats. A member may have several
 of one kind, or none. A headless computer has no real speakers, and that is normal.
 
-Being in the group does not share anything by itself. Each computer has one switch for each
-thing it gives away or allows.
+Being in the group does not share anything by itself. **The routes are the permission**, by
+the owner's decision: a device is used only where a route in the signed configuration
+says so, and there is no second list of what is allowed.
 
-- Sound and the clipboard have one switch for the whole group.
-- The microphone, the camera, the screen and being controlled are allowed for chosen computers, from a
-  list. With one switch for all, a single member that someone has broken into, such as a
-  Raspberry Pi, could listen to the Mac's microphone, watch the PC's screen or type on it. A computer added
-  to the group later is not chosen. This is proposed, and the owner decides (section 10).
+- The member that provides a device checks this itself. It refuses a request that no route
+  covers, whoever sends it. So a member that someone has broken into gets only what the
+  owner has routed to it, and cannot give itself more.
+- A computer that has just joined has no routes.
+- Each computer keeps what only its own user can decide: a mute for its microphone, a way
+  to stop its camera, its screen and being controlled at once, and the indicators that show
+  when they are in use. These can only take away, and they need no visit to the hub.
+- The operating system's own permissions, such as Accessibility on macOS, are still given on
+  that computer. The routing screen shows which ones are missing.
 
 Members see each other's labels and kinds of device, but not hardware serial numbers or what
 apps are running.
 
 ## 5. Routes
 
-A route joins one device that provides to one that uses. It is kept by the computer whose
-apps work with the virtual side, because that is where the user would look for it:
+A route joins one device that provides to one that uses. It names both members' identities
+and both device IDs, so it survives restarts and changes of name or address, and waits when
+a computer is away.
 
-| Route | Kept by |
-| --- | --- |
-| Sound | the computer whose apps play it |
-| Microphone, camera | the computer whose apps record it |
-| Mouse and keyboard | nobody: it follows the arrangement |
-| Clipboard | nobody: it covers every member that shares it |
-| Screen | the computer that shows the picture |
+All routes are in the group configuration. The hub is where they are changed, also those of a
+headless computer. Every member shows them. When the hub is off, everything keeps
+working as it was last set, but nothing can be rerouted except by a backup hub that takes
+over. Letting chosen members send changes to the hub could come later.
 
-Routes name the member's identity and the device ID. They survive restarts and changes of
-name or address, and wait when a computer is away.
-
-Any member can change any route, because the routing screen shows the whole group and a
-headless computer has no screen of its own. The member that keeps the route makes the
-change and tells the others. This needs no further permission: a route can only use what is
-allowed between those two computers (section 4), and changing a route never allows more.
+- A clipboard route covers a set of members, not a pair.
+- A mouse and keyboard route says which computer may control which. Where the pointer
+  crosses follows from the arrangement.
 
 Rules for sharing one thing:
 
@@ -162,17 +164,17 @@ Both apps show the group as a picture. It is the main window, not a settings pag
 - Each computer is a box with its devices: what it provides on one side, what it uses on the
   other. The user drags from one to the other to make a route, and deletes the line to end it.
 - While dragging, only the devices that fit light up. The rest say why not when pointed at:
-  wrong kind, switched off on that computer, or already in use.
+  wrong kind, stopped by the user of that computer, or already in use.
 - A line shows its state: running, waiting because a computer is away, or failed, with the
   reason in words. Sound lines show a level, so it is clear which one is making the noise.
-- Every member shows the same routes, and a change made on one appears on the others.
+- The hub's screen changes the routes. The others show the same picture, and say on which
+  computer to change it.
 - A computer that is away stays in the picture, greyed out, with its routes.
 - The mouse, keyboard and screen follow the monitor arrangement (document 12 section 5),
   which stays a view of its own: it shows where things stand, and this one what is connected.
   This view shows those connections too, but they are changed by moving monitors.
-- The arrangement becomes one map for the whole group. Every member keeps a copy, with a
-  revision for the place of each computer. A drag uses the highest revision seen plus 1; the
-  higher one wins, and the lower identity's wins a tie.
+- The arrangement is one map for the whole group, in the same configuration. The hub
+  changes it, so the messages of document 12 for settling two drags are no longer needed.
 - Everything can also be done with the keyboard and a screen reader, from a plain list of
   the same routes.
 - With many computers a picture of every line becomes a tangle. Choosing a computer or a kind
@@ -216,7 +218,9 @@ whether and how to go on.
 | Virtual display | needs a display driver | no public way known | depends on the desktop |
 
 - **Windows drivers** are only test-signed. A display driver adds to that, and the release
-  stays a developer preview until Microsoft signs them.
+  stays a developer preview until Microsoft signs them. The owner plans to have that done
+  later, and to get the paid Apple membership; neither has a date, so nothing in 0.3 may
+  depend on them.
 - **Sound from macOS** may need no plug-in. A Core Audio process tap (macOS 14.2 or later)
   captures what apps play, can leave out GhostMedia itself and can mute the local sound. It
   needs the user's permission to record system audio. Try it first.
@@ -240,8 +244,7 @@ whether and how to go on.
 
 - The owner makes one computer the hub. Every computer that it is already paired with
   is asked once to join, because joining also means trusting computers added later. No IDs
-  are typed again. The microphone, the camera and being controlled stay allowed for exactly
-  the computers that had them.
+  are typed again. What was switched on in 0.2 becomes the first routes.
 - 0.2 checks the roles `win-client` and `apple-output-server`, so a session without roles
   needs a new protocol version. 0.3 does not talk to 0.2, by the owner's decision. An app
   that meets the older version says which computer needs the update.
@@ -249,7 +252,7 @@ whether and how to go on.
 ## 9. Order of work
 
 1. This model is agreed, then the messages and their tests are written in shared code:
-   member list, devices, routes, and sessions without roles.
+   the signed configuration, devices, and sessions without roles.
 2. Both apps move to it, with exactly today's features and two computers.
 3. A third computer. A second PC or Mac is enough, before Linux adds its own problems.
 4. Sound to Windows and the virtual speakers on macOS, then the microphone the same way.
@@ -260,9 +263,6 @@ The screen test can run at any time, since it shares no code with the rest. 0.3 
 to 4. Later steps can move, but step 2 comes before any new device: each one built on the
 old roles would have to be built twice.
 
-## 10. Open questions
+## 10. Open question
 
-1. Are the microphone, the camera, the screen and being controlled allowed for each computer
-   separately, as proposed in section 4, or by one switch for the group?
-2. Which computer is the hub, and is there a backup from the start?
-3. Does the owner want a paid Apple membership? The virtual camera on macOS needs it.
+Which computer is the hub, and is there a backup from the start?
