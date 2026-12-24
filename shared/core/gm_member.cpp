@@ -124,6 +124,10 @@ bool valid_devices(const Message &m) {
         name_of(kDeviceStates, m.input_state).empty() || name_of(kDeviceStates, m.clipboard_state).empty()) {
         return false;
     }
+    size_t name_size = 0u;
+    if (!terminated(m.name, &name_size) || !ghostmedia::valid_label(reinterpret_cast<const uint8_t *>(m.name), name_size)) {
+        return false;
+    }
     uint64_t last = 0u;
     for (uint32_t index = 0u; index < m.device_count; ++index) {
         const gm_member_device &device = m.devices[index];
@@ -324,7 +328,7 @@ void write_result(Writer &to, const Message &m) {
             .base64("signature", m.signature, sizeof(m.signature));
         break;
     case GM_MEMBER_DEVICE_LIST:
-        to.text("input", name_of(kDeviceStates, m.input_state)).text("clipboard", name_of(kDeviceStates, m.clipboard_state))
+        to.text("name", m.name).text("input", name_of(kDeviceStates, m.input_state)).text("clipboard", name_of(kDeviceStates, m.clipboard_state))
             .flag("more", m.more != 0u).open("devices", '[');
         for (uint32_t index = 0u; index < m.device_count; ++index) {
             const gm_member_device &device = m.devices[index];
@@ -522,7 +526,7 @@ bool read_request(const JsonValue &from, Message &m) {
 bool read_devices(const JsonValue &from, Message &m) {
     const JsonValue *devices = nullptr;
     bool more = false;
-    if (!read_name(from, "input", kDeviceStates, m.input_state) || !read_name(from, "clipboard", kDeviceStates, m.clipboard_state) ||
+    if (!read_text(from, "name", m.name) || !read_name(from, "input", kDeviceStates, m.input_state) || !read_name(from, "clipboard", kDeviceStates, m.clipboard_state) ||
         !get_required_bool(from, "more", &more) || !get_required_array(from, "devices", &devices) ||
         devices->array_values.size() > GM_MEMBER_MAX_DEVICES) {
         return false;
@@ -565,7 +569,7 @@ bool read_result(const JsonValue &root, Message &m) {
         m.block_size = static_cast<uint32_t>(block);
         return read;
     }
-    case GM_MEMBER_DEVICE_LIST: return object_has_exact_keys(from, {"input", "clipboard", "more", "devices"}) && read_devices(from, m);
+    case GM_MEMBER_DEVICE_LIST: return object_has_exact_keys(from, {"name", "input", "clipboard", "more", "devices"}) && read_devices(from, m);
     case GM_MEMBER_PING:
         return object_has_exact_keys(from, {"token", "monotonic_ns"}) && read_text(from, "token", m.token) &&
                read_u64(from, "monotonic_ns", m.monotonic_ns);

@@ -105,13 +105,17 @@ which is the parser's limit for a list. `after` is the last ID already read:
 
 ```json
 {"v":2,"id":3,"type":"device.list","after":"0"}
-{"v":2,"id":3,"type":"result","result":{"input":"ready","clipboard":"ready","more":false,"devices":[
+{"v":2,"id":3,"type":"result","result":{"name":"STUDIO-PC","input":"ready","clipboard":"ready","more":false,"devices":[
   {"id":"8412907731","kind":"sound","part":"provide","label":"GhostMedia Speakers","state":"ready"}]}}
 ```
 
 `id` is a random nonzero u64 in decimal, stable across restarts. `part` is `provide` or `use`.
 `state` is `ready`, `missing`, `not_permitted` for a permission of the operating system, or
 `stopped`. `event.device.changed` says that the list should be read again.
+
+`name` is what the computer calls itself, with the rules for labels in document 13. Every result
+has it. The hub writes it into the configuration when it differs, so a label given at pairing is
+only a placeholder, and a renamed computer sends `event.device.changed`.
 
 `input` and `clipboard` have no devices, so every result gives their states: whether the other
 end can be controlled, and whether its clipboard can take part.

@@ -26,7 +26,8 @@ constexpr int kRouteHint = 209;
 
 struct RouteWindowActions {
     std::function<std::optional<Membership::View>()> view; // Nothing without a pairing.
-    std::function<gm_status(const SignedGroup::Ptr &seen, const gm_route_edit &edit)> apply;
+    // moved are the old routes of a line that was moved, and empty for a new one.
+    std::function<gm_status(const SignedGroup::Ptr &seen, const gm_route_edit &edit, const std::vector<gm_group_route> &moved)> apply;
     std::function<gm_status(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes)> erase;
     std::function<void()> pair;
     std::function<void()> arrange;

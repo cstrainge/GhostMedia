@@ -75,7 +75,7 @@ public:
 
     // For the routing screen. There is no view without a pairing.
     std::optional<Membership::View> group() const;
-    gm_status apply(const SignedGroup::Ptr &seen, const gm_route_edit &edit);
+    gm_status apply(const SignedGroup::Ptr &seen, const gm_route_edit &edit, const std::vector<gm_group_route> &moved);
     gm_status erase(const SignedGroup::Ptr &seen, const std::vector<gm_group_route> &routes);
 
     // Asks it to stop, and returns whether it did so in time.

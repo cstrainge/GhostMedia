@@ -159,6 +159,7 @@ void DeviceSession::read_devices(uint64_t after) {
             next_list_ = std::chrono::steady_clock::now() + kListAgain;
             return;
         }
+        list_.name = answer.name;
         list_.input_state = answer.input_state;
         list_.clipboard_state = answer.clipboard_state;
         list_.devices.insert(list_.devices.end(), answer.devices, answer.devices + answer.device_count);
@@ -358,6 +359,7 @@ void DeviceSession::request(const gm_member_message &message) {
 
 MemberDevices devices_of(const LocalDevices &devices) {
     MemberDevices made;
+    made.name = devices.name;
     const auto add = [&](uint64_t id, uint32_t kind, uint32_t part, const std::string &label) {
         if (id != 0u) {
             gm_member_device device{};
@@ -381,6 +383,7 @@ MemberDevices devices_of(const LocalDevices &devices) {
 void DeviceSession::list_devices(const gm_member_message &message) {
     const MemberDevices all = devices_of(devices_);
     gm_member_message result = member_message(GM_MEMBER_RESULT, message.kind);
+    set_text(result.name, all.name);
     result.input_state = all.input_state;
     result.clipboard_state = all.clipboard_state;
     for (const gm_member_device &device : all.devices) {

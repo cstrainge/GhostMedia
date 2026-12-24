@@ -77,9 +77,9 @@ const std::vector<Example> kExamples{
     {0u, request("group.read", R"("term":1,"revision":0,"offset":3072)")},
     {GM_MEMBER_GROUP_READ, result(R"("revision":4,"size":552,"data":"/+8=","signature":)" + kSignature)},
     {0u, request("device.list", R"("after":"0")")},
-    {GM_MEMBER_DEVICE_LIST, result(R"("input":"ready","clipboard":"stopped","more":false,"devices":[])")},
+    {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","input":"ready","clipboard":"stopped","more":false,"devices":[])")},
     {GM_MEMBER_DEVICE_LIST,
-     result(R"("input":"ready","clipboard":"stopped","more":true,"devices":[{"id":"5","kind":"sound","part":"provide","label":"Speakers \"A\"\\","state":"ready"},)"
+     result(R"("name":"Studio","input":"ready","clipboard":"stopped","more":true,"devices":[{"id":"5","kind":"sound","part":"provide","label":"Speakers \"A\"\\","state":"ready"},)"
             "{\"id\":\"6\",\"kind\":\"camera\",\"part\":\"use\",\"label\":\"Cam\xC3\xA9ra\",\"state\":\"not_permitted\"}]")},
     {0u, request("stream.open", R"("kind":"sound",)" + kDevices + kStereo + R"(,"playout_target_ms":30)")},
     {0u, request("stream.open", R"("kind":"microphone",)" + kDevices + kMono)},
@@ -187,13 +187,16 @@ void test_refused() {
         {GM_MEMBER_GROUP_READ, result(R"("revision":4,"size":552,"data":"","signature":)" + kSignature)},
         {GM_MEMBER_GROUP_READ, result(R"("revision":4,"size":552,"data":"/+8=","signature":"AAAA")")},
         {GM_MEMBER_GROUP_READ, result("\"revision\":4,\"size\":55316,\"data\":\"" + std::string(4100u, 'A') + "\",\"signature\":" + kSignature)},
-        {GM_MEMBER_DEVICE_LIST, result(R"("input":"ready","clipboard":"stopped","more":true,"devices":[])")},
-        {GM_MEMBER_DEVICE_LIST, result(R"("more":false,"devices":[])")},
-        {GM_MEMBER_DEVICE_LIST, result(R"("input":"off","clipboard":"ready","more":false,"devices":[])")},
-        {GM_MEMBER_DEVICE_LIST, result(R"("input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"sound","part":"use","label":"a","state":"ready"},{"id":"6","kind":"sound","part":"use","label":"b","state":"ready"}])")},
-        {GM_MEMBER_DEVICE_LIST, result(R"("input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"input","part":"use","label":"a","state":"ready"}])")},
-        {GM_MEMBER_DEVICE_LIST, result(R"("input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"sound","part":"use","label":"","state":"ready"}])")},
-        {GM_MEMBER_DEVICE_LIST, result(R"("input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"sound","part":"use","label":"a\nb","state":"ready"}])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","input":"ready","clipboard":"stopped","more":true,"devices":[])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","more":false,"devices":[])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("input":"ready","clipboard":"stopped","more":false,"devices":[])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"","input":"ready","clipboard":"stopped","more":false,"devices":[])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"a\nb","input":"ready","clipboard":"stopped","more":false,"devices":[])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","input":"off","clipboard":"ready","more":false,"devices":[])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"sound","part":"use","label":"a","state":"ready"},{"id":"6","kind":"sound","part":"use","label":"b","state":"ready"}])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"input","part":"use","label":"a","state":"ready"}])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"sound","part":"use","label":"","state":"ready"}])")},
+        {GM_MEMBER_DEVICE_LIST, result(R"("name":"Studio","input":"ready","clipboard":"stopped","more":false,"devices":[{"id":"6","kind":"sound","part":"use","label":"a\nb","state":"ready"}])")},
     };
     for (const Example &each : bad) {
         check(decode(each.text, each.answered, message) != GM_OK, "refused: " + each.text.substr(0u, 160u));
@@ -236,6 +239,7 @@ void test_encode_checks() {
     message.form = GM_MEMBER_RESULT;
     message.kind = GM_MEMBER_DEVICE_LIST;
     message.input_state = GM_MEMBER_DEVICE_STOPPED;
+    std::memset(message.name, '"', GM_GROUP_LABEL_BYTES);
     message.clipboard_state = GM_MEMBER_DEVICE_NOT_PERMITTED;
     message.id = 1u;
     message.more = 1u;
