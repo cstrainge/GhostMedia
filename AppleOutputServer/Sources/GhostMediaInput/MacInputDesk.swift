@@ -2,7 +2,6 @@ import AppKit
 import ApplicationServices
 import GhostMediaCursor
 import GhostMediaProtocolBridge
-import IOKit.pwr_mgt
 import os
 
 /// What the target needs to know about this Mac. Answers that are slow to get are kept for a
@@ -42,8 +41,7 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
     private var isLockedInPlace = false
     private var nudgedAt = -Double.infinity
     private var keyCount: UInt32 = 0
-    private var wokeAt = 0.0
-    private var activity = IOPMAssertionID(0)
+    private let waker = DisplayWaker()
 
     public init() {
         // The first look is slow, so it is done before control begins.
@@ -79,12 +77,12 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
 
     public func controlChanged(isControlled: Bool) {
         watcher.setWatching(isControlled)
-        guard isControlled else { return }
+        guard isControlled else { return lock.withLock { waker.end() } }
         lock.withLock {
             keyCount = Self.keyPresses
             readHidden()
             (isLockedInPlace, nudgedAt) = (false, -.infinity)
-            stayAwake(at: Self.now)
+            waker.begin()
         }
     }
 
@@ -96,8 +94,6 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
             let count = Self.keyPresses
             if count != keyCount, !watcher.seesKeys { input.isPressed = true }
             keyCount = count
-            let now = Self.now
-            if now - wokeAt > 20 { stayAwake(at: now) }
         }
         return input
     }
@@ -170,13 +166,6 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
     /// it is allowed already.
     public static func requestAccess() -> Bool {
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-    }
-
-    /// Wakes the display, and keeps it and the screen lock from acting as if nobody is here.
-    private func stayAwake(at now: Double) {
-        wokeAt = now
-        IOPMAssertionDeclareUserActivity(
-            "GhostMedia is being controlled" as CFString, kIOPMUserActiveLocal, &activity)
     }
 
     /// Only how many keys were pressed on this Mac, never which.
