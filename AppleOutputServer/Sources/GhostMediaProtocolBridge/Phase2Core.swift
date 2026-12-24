@@ -495,6 +495,19 @@ public extension ProtocolCore {
     }
 
     static func exporterContext(_ input: ExporterContextInput) throws -> Data {
+        try exporterContext(input, "gm_crypto_build_exporter_context", gm_crypto_build_exporter_context)
+    }
+
+    /// The same for a session between members, where direction 1 (`windowsToApple`) runs from
+    /// the opener to the acceptor.
+    static func memberExporterContext(_ input: ExporterContextInput) throws -> Data {
+        try exporterContext(input, "gm_member_exporter_context", gm_member_exporter_context)
+    }
+
+    private static func exporterContext(
+        _ input: ExporterContextInput, _ operation: String,
+        _ build: (UnsafePointer<gm_crypto_exporter_context_input>?, gm_mut_bytes, UnsafeMutablePointer<Int>?) -> gm_status
+    ) throws -> Data {
         var rawInput = gm_crypto_exporter_context_input()
         rawInput.struct_size = MemoryLayout<gm_crypto_exporter_context_input>.size
         rawInput.abi_version = UInt32(GM_ABI_VERSION)
@@ -520,7 +533,7 @@ public extension ProtocolCore {
         var output = Data(count: Int(GM_TLS_EXPORTER_CONTEXT_BYTES))
         var written = 0
         let status = output.withUnsafeMutableBytes { outputBytes in
-            gm_crypto_build_exporter_context(
+            build(
                 &rawInput,
                 gm_mut_bytes(
                     data: outputBytes.bindMemory(to: UInt8.self).baseAddress,
@@ -529,7 +542,7 @@ public extension ProtocolCore {
                 &written
             )
         }
-        try requireOK(status, operation: "gm_crypto_build_exporter_context")
+        try requireOK(status, operation: operation)
         output.removeSubrange(written..<output.count)
         return output
     }

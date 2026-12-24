@@ -18,6 +18,8 @@ public struct AppleOutputIdentity: Sendable {
     public let serverID: UUID
     public let peerID: String
     public let spkiDER: Data
+    /// The raw Ed25519 key, which names this computer in a group.
+    public let publicKey: Data
     public let spkiDigest: Data
     public let certificateDER: Data
 
@@ -49,12 +51,37 @@ public struct AppleOutputIdentity: Sendable {
             operation: "gm_runtime_identity_certificate_der",
             gm_runtime_identity_certificate_der
         )
+        var publicKey = Data(count: Int(GM_GROUP_KEY_BYTES))
+        let keyStatus = publicKey.withUnsafeMutableBytes {
+            gm_runtime_identity_public_key(
+                runtimeIdentity.pointer,
+                gm_mut_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count)
+            )
+        }
+        try requireRuntimeOK(keyStatus, operation: "gm_runtime_identity_public_key")
         self.serverID = serverID
         self.runtimeIdentity = runtimeIdentity
+        self.publicKey = publicKey
         self.spkiDER = spkiDER
         self.spkiDigest = digest
         self.peerID = try ProtocolCore.peerID(forSPKIDigest: digest)
         self.certificateDER = certificateDER
+    }
+
+    /// Signs an encoded configuration that names this computer as the hub.
+    func sign(group configuration: Data) throws -> Data {
+        var signature = Data(count: Int(GM_GROUP_SIGNATURE_BYTES))
+        let status = configuration.withUnsafeBytes { configuration in
+            signature.withUnsafeMutableBytes {
+                gm_runtime_group_sign(
+                    runtimeIdentity.pointer,
+                    gm_bytes(data: configuration.bindMemory(to: UInt8.self).baseAddress, size: configuration.count),
+                    gm_mut_bytes(data: $0.bindMemory(to: UInt8.self).baseAddress, size: $0.count)
+                )
+            }
+        }
+        try requireRuntimeOK(status, operation: "gm_runtime_group_sign")
+        return signature
     }
 
     public static func ephemeral(serverID: UUID = UUID()) throws -> AppleOutputIdentity {

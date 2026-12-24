@@ -514,7 +514,7 @@ public enum ProtocolCore {
         return rawHeader
     }
 
-    private static func rawAudioProfile(from profile: AudioProfile) -> gm_audio_profile {
+    static func rawAudioProfile(from profile: AudioProfile) -> gm_audio_profile {
         var rawProfile = gm_audio_profile()
         rawProfile.struct_size = MemoryLayout<gm_audio_profile>.size
         rawProfile.abi_version = UInt32(GM_ABI_VERSION)
@@ -542,7 +542,7 @@ public enum ProtocolCore {
         return rawProfile
     }
 
-    private static func audioProfile(from rawProfile: gm_audio_profile) -> AudioProfile {
+    static func audioProfile(from rawProfile: gm_audio_profile) -> AudioProfile {
         let codec: AudioCodec
         switch rawProfile.codec {
         case UInt32(GM_AUDIO_CODEC_PCM_S16LE.rawValue):
