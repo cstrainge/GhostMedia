@@ -36,6 +36,10 @@ support them and the owner of the Apple device permits each one.
     Windows/macOS delivery plan, shared C ABI core, synchronization gates, and CI.
 11. [Phase checklist](11-phase-checklist.md): trackable phase-by-phase component
    checklist and current integration checkpoint.
+12. [Shared keyboard, mouse and clipboard](12-input-and-clipboard.md): crossings,
+    arrangement, relative movement and the clipboard.
+13. [Groups, devices and routes](13-groups-devices-and-routes.md): proposal for 0.3, not
+    built. Several computers, with either end providing any device.
 
 The repository-wide convention for inspectable final build artifacts is defined
 in the [repository and build strategy](10-implementation-plan.md#repository-and-build-strategy).

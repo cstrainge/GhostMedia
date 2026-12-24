@@ -1,0 +1,212 @@
+# 13. Groups, devices and routes
+
+Status: **proposal for 0.3**, 2026-12-23. Nothing here is built. The messages are not
+specified yet; that follows once this model is agreed. Until then documents 01 to 12
+describe what GhostMedia does.
+
+## 1. Goal
+
+Computers pair with a group. Each one says which devices it offers, and routes connect them.
+No computer is "the server".
+
+The example to design for: the owner works at a desktop PC. A headless Raspberry Pi makes a
+sound, which comes out of the Mac. The owner pushes the mouse off the left edge of the
+PC's monitor. The monitor shows the Pi's screen, and the mouse and keyboard work there.
+Pushing back returns to the PC.
+
+That takes three computers with three operating systems, and three routes:
+
+| Route | From | To |
+| --- | --- | --- |
+| Sound | the Pi's virtual speakers | the Mac's real speakers |
+| Mouse and keyboard | the PC | the Pi |
+| Screen | the Pi's virtual display | the PC's monitor |
+
+## 2. What stands in the way today
+
+- The PC always connects and the Mac always listens. Discovery, the session, the names in
+  the messages and the text in the apps are built on that.
+- A PC stores exactly one server.
+- Sound goes only from Windows to macOS, and the microphone and camera only the other way.
+
+The input and clipboard connections already work in both directions, and the arrangement
+screen is drawn for several computers. They carry over with the least change.
+
+## 3. The group
+
+**Pairing once.** One computer is the hub. A new computer pairs with the hub, as computers
+pair today: both people compare the full IDs. The hub then adds it to the member list, and
+no other computer has to be visited. Pairing with the hub is the approval; the others
+do not ask again.
+
+**The member list.** It holds each member's identity (the pinned public key), its label and
+which members are hubs. The hub signs it, with a context of its own so that the signature
+can't be mistaken for any other use of the key. Every member keeps a copy.
+
+- A member accepts a list only if it is signed by a hub in the list it already has, and only
+  if it is newer. A replayed old list must never bring back a removed computer.
+- Members pass the newest list to each other whenever they connect, so it spreads while the
+  hub is off.
+- Names and addresses are only labels and hints, as now. Changing them breaks nothing.
+
+**Direct connections.** Members connect straight to each other. The hub is needed only to
+add or remove a computer, never to carry sound or to keep existing members working.
+
+**Who connects.** Every member listens, and either one may connect. If both do at once, the
+connection opened by the member with the lower identity is kept. That choice
+means nothing for who provides what.
+
+**Removing a computer.** The hub signs a list without it. Members end its sessions at once
+when they get that list. A member that is switched off, or that only the removed computer
+can reach, does not know until it meets a member with the newer list. The app must say which
+members have not confirmed the removal yet.
+
+**A backup hub.** Without one, losing the hub means pairing every computer again. The owner
+can name a second hub. It signs changes only after the owner tells it to take over, so that
+two hubs do not issue different lists. The list therefore has a term as well as a revision,
+and a takeover raises the term. The higher term wins, then the higher revision.
+
+**What this trusts.** A hub can add any computer to the group. Someone who controls a hub
+controls who is a member, and a stolen hub could also start a new term. The remedy is to
+reset the group and pair again. The hub should be a computer that the owner trusts most.
+
+**Size.** There is no small fixed number of computers. Sessions, lists and drawings must not
+assume two, or one of anything. A bound on the list, against memory exhaustion, is set with
+the messages. The number actually tested is stated in each release.
+
+## 4. Devices
+
+Each member tells the others what it offers and what it can use:
+
+| Device | Provides | Uses |
+| --- | --- | --- |
+| Sound | what apps play to the virtual speakers | real speakers |
+| Microphone | a real microphone | a virtual microphone that apps can open |
+| Camera | a real camera | a virtual camera that apps can open |
+| Mouse and keyboard | the real ones | injection, or a virtual device |
+| Clipboard | what was copied | what is pasted |
+| Screen | a real or virtual display | a window or a whole monitor |
+
+A device has a stable random ID, a kind, a label and its formats. A member may have several
+of one kind, or none. A headless computer has no real speakers, and that is normal.
+
+Being in the group does not share anything by itself. Each computer has one switch for each
+thing it gives away or allows, such as its microphone or being controlled. The switch covers
+the whole group and is set once. An exception for one computer is possible but not
+required. Members see each other's labels and kinds of device, but not hardware serial
+numbers or what apps are running.
+
+## 5. Routes
+
+A route joins one device that provides to one that uses. It is kept by the computer whose
+apps work with the virtual side, because that is where the user would look for it:
+
+| Route | Kept by |
+| --- | --- |
+| Sound | the computer whose apps play it |
+| Microphone, camera | the computer whose apps record it |
+| Mouse and keyboard | nobody: it follows the arrangement |
+| Clipboard | nobody: it covers every member that shares it |
+| Screen | the computer that shows the picture |
+
+Routes name the member's identity and the device ID. They survive restarts and changes of
+name or address, and wait when a computer is away. A headless computer has no
+screen on which to choose its speakers, so another member must be able to set its routes.
+That needs its own switch on the headless computer, set when it is installed.
+
+Rules for sharing one thing:
+
+- **Speakers** mix every route that arrives. Each has its own jitter buffer, clock
+  correction and volume.
+- **A microphone or camera** can feed several computers at once. It is opened once, and
+  encoded once where the formats match.
+- **A virtual microphone or camera** gets one route at a time.
+- **Being controlled:** by one computer at a time. A second one is refused, as now.
+- **The clipboard** holds the latest copy in the group. The rule for two copies made at the
+  same time now depends on client and server, and needs one that works for several members.
+
+**Sound never loops.** Received sound plays on a real device, never on a GhostMedia
+virtual one, even when that is the system's default. Otherwise a PC whose default output is
+GhostMedia would send the Mac's sound back to the Mac. If there is no real device, the
+route says so and stays silent. Sound is never passed on to a third computer.
+
+**Echo.** A computer that provides its microphone removes the sound that it is playing
+itself, as the Mac does today.
+
+## 6. The screen
+
+This is the least certain part, and nothing about it is promised for 0.3.
+
+The arrangement already knows where each computer's monitors stand. A virtual display is
+placed like any other. When the pointer crosses into it, the monitor that it left shows that
+display, and shows its own desktop again when the pointer comes back. Whether other monitors
+should change too is open.
+
+What it needs:
+
+- **Delay.** 60 pictures a second is not enough by itself; the picture has to follow the
+  hand. That means encoding and decoding in hardware where possible, UDP instead of the
+  camera's TCP connection, no queue of old pictures, and a pointer drawn by the computer
+  that shows the picture.
+- **Getting home.** If pictures stop, the monitor must return to its own desktop by itself,
+  together with the mouse (document 12 section 7). A frozen picture must never cover a
+  working computer.
+- **A computer where nobody has signed in.** Today both apps run only after sign-in. After
+  a restart a headless computer shows a sign-in screen, which an app like that cannot
+  show or control. It needs a system service, with its own security review.
+
+**The test that comes first** is a small throwaway program between the PC and the Mac. It
+measures the time from a movement to the changed picture, the pictures shown per second, and
+the bit rate, at 1080p and 4K, over the owner's Wi-Fi and over a cable. The numbers decide
+whether and how to go on.
+
+## 7. Platforms
+
+| | Windows | macOS | Linux (Raspberry Pi) |
+| --- | --- | --- | --- |
+| Virtual speakers, microphone | have both | to build: audio server plug-in | to build: PipeWire |
+| Virtual camera | have it | to build: camera extension | later |
+| Being controlled | have it | have it | to build: `uinput` |
+| Virtual display | needs a display driver | no public way known | depends on the desktop |
+
+- **Windows drivers** are only test-signed. A display driver adds to that, and the release
+  stays a developer preview until Microsoft signs them.
+- **The macOS camera extension** needs a restricted entitlement, authorised by a profile
+  from Apple. Whether the owner's present account can have one is to be checked first.
+- **Linux** is a new platform for the shared code, the runtime and an app without
+  windows. Where it stores its private key has to be decided, because a headless computer
+  often has no unlocked keyring.
+- **Raspberry Pi video:** the Pi 5 has no hardware H.264 encoder. The Pi 4 is reported to
+  have one that reaches 1080p at 30 pictures a second, which is to be checked. So 60 is in
+  doubt on either, and may need a smaller picture or sending only what changed.
+
+## 8. From 0.2 to 0.3
+
+- The owner makes one computer the hub. Every computer that it is already paired with
+  is asked once to join, because joining also means trusting computers added later. No IDs
+  are typed again, and what was switched on stays on for that pair only.
+- 0.2 checks the roles `win-client` and `apple-output-server`, so a session without roles
+  needs a new protocol version. Whether 0.3 also talks to 0.2 is to be decided. The cheaper
+  answer is no, with a clear message to update.
+
+## 9. Order of work
+
+1. This model is agreed, then the messages and their tests are written in shared code:
+   member list, devices, routes, and sessions without roles.
+2. Both apps move to it, with exactly today's features and two computers.
+3. A third computer. A second PC or Mac is enough, before Linux adds its own problems.
+4. Sound to Windows and the virtual speakers on macOS, then the microphone the same way.
+5. Linux without windows: its sound, and being controlled.
+6. The macOS virtual camera, and the screen if the test in section 6 went well.
+
+The screen test can run at any time, since it shares no code with the rest. 0.3 is steps 1
+to 4. Later steps can move, but step 2 comes before any new device: each one built on the
+old roles would have to be built twice.
+
+## 10. Open questions
+
+1. Which computer is the hub, and is there a backup from the start?
+2. Which Raspberry Pi is it, and does it run a desktop?
+3. Does crossing to a headless screen change one monitor or all of them?
+4. Does 0.3 have to work with 0.2?
+5. Can the owner's Apple account sign a camera extension?
