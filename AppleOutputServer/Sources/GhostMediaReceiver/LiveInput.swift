@@ -16,11 +16,15 @@ public struct SavedDesk: Codable, Equatable, Sendable {
     }
 }
 
-/// Lets one client control this Mac's pointer over the input connection: it applies the
-/// owner's permission, matches connections to the stream that was started, and makes sure
-/// that everything held is released. Safe to call from any thread.
+/// Lets clients control this Mac's pointer over their input connections: it applies the
+/// owner's permission, matches connections to the streams that were started, and makes sure
+/// that everything held is released. Each may stay connected, but only one has control at a
+/// time. The others are refused when they try to enter. Safe to call from any thread.
 ///
-/// The injector and the environment are used by one connection thread at a time.
+/// The injector is used only by the thread of the connection that has control.
+///
+/// Until the group's configuration arranges all computers, the desk on screen and this Mac's
+/// own mouse belong to whichever connection came first.
 public final class LiveInput: @unchecked Sendable {
     /// How long one wait for the client lasts, and so how soon a change takes effect.
     private static let pollMilliseconds: UInt32 = 20
@@ -30,19 +34,28 @@ public final class LiveInput: @unchecked Sendable {
     /// One accepted connection.
     private final class Run {}
 
+    private final class Session {
+        /// Held by the connection being served, so that a new one waits for it to release
+        /// everything.
+        let serving = NSLock()
+        // Guarded by the owner's lock.
+        var ticket: StreamTicket
+        var run: Run?
+        init(_ ticket: StreamTicket) { self.ticket = ticket }
+    }
+
     private let injector: any InputInjector
     private let environment: any InputTargetEnvironment
     private let source: MacInputSource?
     private let hasAccess: @Sendable () -> Bool
-    /// Held while a connection may inject, so that a new one waits for the old to release.
-    private let injecting = NSLock()
     private let lock = NSLock()
 
     // Guarded by lock.
     private var permitted = false
     private var controlling = false
-    private var ticket: StreamTicket?  // Nil unless started.
-    private var run: Run?
+    private var sessions: [Data: Session] = [:]  // Those that were started.
+    private var controller: Run?  // The only one that may inject.
+    private var deskOwner: Run?  // Uses `link` and `source`.
     private var onChange: @Sendable () -> Void = {}
     private var link: DeskLink
     private var isLinked = false
@@ -135,15 +148,36 @@ public final class LiveInput: @unchecked Sendable {
     /// present. Any earlier token and connection end.
     func start(sessionID: Data, streamID: UInt32) -> Data {
         let created = StreamTicket(sessionID: sessionID, streamID: streamID)
-        lock.withLock { (ticket, run) = (created, nil) }
+        lock.withLock {
+            if let session = sessions[sessionID] {
+                (session.ticket, session.run) = (created, nil)
+            } else {
+                sessions[sessionID] = Session(created)
+            }
+        }
         return created.token
     }
 
-    /// Ends the stream and its connection, and waits a moment for everything held to be
-    /// released, because the app may be about to quit.
-    func stop() {
-        lock.withLock { (ticket, run) = (nil, nil) }
-        if injecting.lock(before: Date(timeIntervalSinceNow: 0.5)) { injecting.unlock() }
+    /// Ends the session's stream and its connection, and waits a moment for everything held to
+    /// be released, because the app may be about to quit.
+    func stop(for sessionID: Data) { stop { $0 == sessionID } }
+
+    /// Ends them all.
+    func stop() { stop { _ in true } }
+
+    private func stop(_ isEnding: (Data) -> Bool) {
+        let ending = lock.withLock { () -> [Session] in
+            let ending = sessions.filter { isEnding($0.key) }
+            for (id, session) in ending {
+                session.run = nil
+                sessions[id] = nil
+            }
+            return Array(ending.values)
+        }
+        let deadline = Date(timeIntervalSinceNow: 0.5)
+        for session in ending where session.serving.lock(before: deadline) {
+            session.serving.unlock()
+        }
     }
 
     /// Serves one connection until it ends. A wrong attach returns at once. Dropping the
@@ -153,37 +187,73 @@ public final class LiveInput: @unchecked Sendable {
         guard let bytes = try? connection.read(count: ProtocolCore.inputAttachLength),
               let attach = try? ProtocolCore.parseInputAttach(bytes),
               (try? connection.setLowLatency()) != nil,
-              lock.withLock({ () -> Bool in
-                  guard ticket?.use(
+              let session = lock.withLock({ () -> Session? in
+                  guard let session = sessions[attach.sessionID], session.ticket.use(
                       sessionID: attach.sessionID, streamID: attach.streamID, token: attach.token
-                  ) ?? false else { return false }
-                  run = mine
-                  return true
+                  ) else { return nil }
+                  session.run = mine
+                  return session
               })
         else { return }
-        injecting.withLock { serve(connection, as: mine) }
-        lock.withLock { if run === mine { run = nil } }
+        session.serving.withLock { serve(connection, of: session, as: mine) }
+        lock.withLock { if session.run === mine { session.run = nil } }
     }
 
-    private func serve(_ connection: SecureConnection, as mine: Run) {
+    /// False while another connection has control, or this Mac's own mouse is on a client.
+    private func claimControl(_ mine: Run) -> Bool {
+        let isFree = lock.withLock { () -> Bool in
+            guard controller == nil || controller === mine else { return false }
+            controller = mine
+            return true
+        }
+        guard isFree else { return false }
+        if source?.yieldToClient() ?? true { return true }
+        lock.withLock { controller = nil }
+        return false
+    }
+
+    /// Keeps the claim only while there is control, and tells this Mac's mouse. Call it before
+    /// waiting, and after everything held was released.
+    private func settleControl(_ mine: Run, isControlled: Bool) {
+        lock.withLock {
+            if controller === mine, !isControlled { controller = nil }
+            controlling = controller != nil
+            source?.setControlled(controlling)
+        }
+    }
+
+    private func serve(_ connection: SecureConnection, of session: Session, as mine: Run) {
         let target = InputTarget(
             injector: injector, environment: environment, peerIsClient: true,
             isControlAllowed: { [self] in lock.withLock { permitted } })
         var codec = InputMessageCodec()
         var slowest = 0.0
         var monitorsReadAt = Self.now
+        var isInControl = false
         let monitors = environment.monitors
-        lock.withLock {
+        let ownsDesk = lock.withLock { () -> Bool in
+            guard deskOwner == nil else { return false }
+            deskOwner = mine
             _ = link.monitorsChanged(to: monitors)
             unsent = link.begin()
             isLinked = true
+            return true
         }
+        let source = ownsDesk ? self.source : nil
+        // The others stand where a computer stands that nobody has moved.
+        var otherLink = DeskLink(own: monitors, saved: nil, isClient: false)
+        var otherUnsent = ownsDesk ? [] : otherLink.begin()
         source?.connect(tapping: isTapping)
         source?.setDesk(desk)
         func sendDesk() throws {
-            let events = lock.withLock { () -> [DeskEvent] in
-                defer { unsent = [] }
-                return unsent
+            let events: [DeskEvent]
+            if ownsDesk {
+                events = lock.withLock {
+                    defer { unsent = [] }
+                    return unsent
+                }
+            } else {
+                (events, otherUnsent) = (otherUnsent, [])
             }
             for event in events { try connection.tls.sendAll(codec.encode(event)) }
         }
@@ -202,25 +272,41 @@ public final class LiveInput: @unchecked Sendable {
                 }
             }
         }
+        func settle() {
+            settleControl(mine, isControlled: target.isControlled)
+            guard target.isControlled != isInControl else { return }
+            isInControl = target.isControlled
+            notify()
+            if !isInControl {
+                Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest)
+            }
+        }
         defer {
             // Release first: telling the client may fail or take time.
             let goodbye = target.end(.ending) + (source?.disconnect() ?? [])
-            if setControlling(false) { Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest) }
+            settle()
             try? send(goodbye)
-            lock.withLock {
-                link.end()
-                (isLinked, unsent) = (false, [])
+            if ownsDesk {
+                lock.withLock {
+                    link.end()
+                    (isLinked, unsent, deskOwner) = (false, [], nil)
+                }
             }
         }
         do {
-            while lock.withLock({ run === mine }) {
+            while lock.withLock({ session.run === mine }) {
                 try sendDesk()
                 while let bytes = connection.take(count: InputMessageCodec.messageBytes) {
                     if InputMessageCodec.isDeskMessage(bytes) {
                         let event = try codec.decodeDesk(bytes)
-                        try changeDesk { try $0.receive(event) }
-                        target.exits = lock.withLock { link.exits }
-                        source?.setDesk(desk)
+                        if ownsDesk {
+                            try changeDesk { try $0.receive(event) }
+                            target.exits = lock.withLock { link.exits }
+                            source?.setDesk(desk)
+                        } else {
+                            otherUnsent += try otherLink.receive(event)
+                            target.exits = otherLink.exits
+                        }
                         continue
                     }
                     let message = try codec.decode(bytes)
@@ -229,7 +315,7 @@ public final class LiveInput: @unchecked Sendable {
                         try source.receive(message)
                         continue
                     }
-                    if case .enter = message.event, let source, !source.yieldToClient() {
+                    if case .enter = message.event, !claimControl(mine) {
                         try send([InputMessage(control: message.control, event: .refuse(.busy))])
                         continue
                     }
@@ -237,20 +323,23 @@ public final class LiveInput: @unchecked Sendable {
                     if case .enter = message.event { slowest = 0 }
                     let replies = try target.receive(message, at: began)
                     slowest = max(slowest, Self.now - began)
+                    // Before the client hears of it, so that this Mac's mouse knows first.
+                    if case .enter = message.event { settle() }
                     try send(replies)
                 }
                 try send(target.tick(at: Self.now))
                 if Self.now - monitorsReadAt >= 1 {
                     monitorsReadAt = Self.now
                     let monitors = environment.monitors
-                    changeDesk { $0.monitorsChanged(to: monitors) }
-                    source?.setDesk(desk)  // The user may have moved the client too.
+                    if ownsDesk {
+                        changeDesk { $0.monitorsChanged(to: monitors) }
+                        source?.setDesk(desk)  // The user may have moved the client too.
+                    } else {
+                        otherUnsent += otherLink.monitorsChanged(to: monitors)
+                    }
                 }
-                if setControlling(target.isControlled), !target.isControlled {
-                    Self.logEnd(target.roundTrips, wasPointerHeld: target.wasPointerHeld, slowest: slowest)
-                }
+                settle()
                 if let source {
-                    source.setControlled(target.isControlled)
                     for message in source.takeMessages() {
                         try connection.tls.sendAll(codec.encode(message))
                     }
@@ -289,16 +378,6 @@ public final class LiveInput: @unchecked Sendable {
             an app held the pointer: \(wasPointerHeld ? "yes" : "no", privacy: .public); \
             slowest step \(slowest * 1_000, format: .fixed(precision: 1)) ms
             """)
-    }
-
-    /// Returns whether this is a change.
-    private func setControlling(_ isControlling: Bool) -> Bool {
-        let isChange = lock.withLock { () -> Bool in
-            defer { controlling = isControlling }
-            return controlling != isControlling
-        }
-        if isChange { notify() }
-        return isChange
     }
 
     private func notify() { lock.withLock { onChange }() }

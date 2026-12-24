@@ -56,8 +56,9 @@ public enum ReceiverEvent: Equatable, Sendable {
 }
 
 /// Accepts sessions from the paired computers and plays what they send through a sink. Each
-/// computer can have one session. Their sounds are mixed. Any other device serves the first
-/// session that asks, and the others are told that it is busy.
+/// computer can have one session. Their sounds are mixed, and all may use the microphone and
+/// the camera. One at a time controls this Mac. The clipboard serves the first that asks, and
+/// the others are told that it is busy.
 ///
 /// It listens on every IPv4 interface and does not yet react to interface loss or enforce
 /// the 12-hour session limit.
@@ -181,6 +182,7 @@ public final class ReceiverServer: @unchecked Sendable {
         let tls = connection.tls
         let host = connection.host
         let sessionID = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
+        let sessionKey = Data(sessionID)
         let sessionText = sessionID.map { String(format: "%02x", $0) }.joined()
         let udpPort = try udp.localPort()
         let serverID = configuration.identity.serverID.uuidString.lowercased()
@@ -208,9 +210,10 @@ public final class ReceiverServer: @unchecked Sendable {
         var cameraNotices: MicrophoneNotices?  // The same rules apply.
 
         defer {
-            for device in LeasedDevice.allCases {
-                stop(device, for: sessionID)
-            }
+            microphone?.stop(for: sessionKey)
+            camera?.stop(for: sessionKey)
+            input?.stop(for: sessionKey)
+            stopClipboard(for: sessionID)
             if let worker {
                 hub.remove(worker)
                 lock.withLock {
@@ -242,14 +245,14 @@ public final class ReceiverServer: @unchecked Sendable {
             // The client pings every two seconds, so it hears of a change here soon. No audio
             // is sent after capture ends.
             if let microphone, let notices = microphoneNotices?.next(
-                isStarted: isMicrophoneStarted, isRunning: microphone.isRunning,
+                isStarted: isMicrophoneStarted, isRunning: microphone.isRunning(for: sessionKey),
                 isPermitted: microphone.isPermitted, grantCount: microphone.grantCount
             ) {
                 for notice in notices {
                     switch notice {
                     case .stopped(let reason):
                         isMicrophoneStarted = false
-                        stop(.microphone, for: sessionID)
+                        microphone.stop(for: sessionKey)
                         worker?.send(.stopMicrophone)
                         try send(tls, [
                             "v": 1, "type": "event.stream.stopped",
@@ -261,14 +264,14 @@ public final class ReceiverServer: @unchecked Sendable {
                 }
             }
             if let camera, let notices = cameraNotices?.next(
-                isStarted: isCameraStarted, isRunning: camera.isRunning,
+                isStarted: isCameraStarted, isRunning: camera.isRunning(for: sessionKey),
                 isPermitted: camera.isPermitted, grantCount: camera.grantCount
             ) {
                 for notice in notices {
                     switch notice {
                     case .stopped(let reason):
                         isCameraStarted = false
-                        stop(.camera, for: sessionID)
+                        camera.stop(for: sessionKey)
                         try send(tls, [
                             "v": 1, "type": "event.stream.stopped",
                             "stream_id": Int(cameraID), "reason": reason,
@@ -301,10 +304,6 @@ public final class ReceiverServer: @unchecked Sendable {
                     inputID = action.streamID
                     try sendResult(tls, id: id, ["stream_id": stream, "state": "open"])
                 case .streamStartResult:
-                    guard leases.take(.input, for: sessionID) else {
-                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
-                        continue
-                    }
                     // Needs no permission: the client asks for that each time it takes control.
                     let token = input.start(
                         sessionID: Data(sessionID), streamID: action.streamID
@@ -317,7 +316,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     let isClose = action.kind == .streamCloseResult
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == inputID {
-                        stop(.input, for: sessionID)
+                        input.stop(for: sessionKey)
                         if isClose { inputID = 0 }
                     }
                     try sendResult(tls, id: id, [
@@ -352,7 +351,7 @@ public final class ReceiverServer: @unchecked Sendable {
                     let isClose = action.kind == .streamCloseResult
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == clipboardID {
-                        stop(.clipboard, for: sessionID)
+                        stopClipboard(for: sessionID)
                         if isClose { clipboardID = 0 }
                     }
                     try sendResult(tls, id: id, [
@@ -377,10 +376,6 @@ public final class ReceiverServer: @unchecked Sendable {
                         ],
                     ])
                 case .streamStartResult:
-                    guard leases.take(.camera, for: sessionID) else {
-                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
-                        continue
-                    }
                     let token: Data
                     do {
                         token = try camera.start(
@@ -389,7 +384,7 @@ public final class ReceiverServer: @unchecked Sendable {
                         )
                     } catch {
                         isCameraStarted = false
-                        stop(.camera, for: sessionID)
+                        camera.stop(for: sessionKey)
                         try sendError(tls, id: id, code: "DEVICE_UNAVAILABLE")
                         continue
                     }
@@ -399,13 +394,13 @@ public final class ReceiverServer: @unchecked Sendable {
                         "attach_token": token.map { String(format: "%02x", $0) }.joined(),
                     ])
                 case .cameraKeyframeResult:
-                    camera.requestKeyframe()
+                    camera.requestKeyframe(for: sessionKey)
                     try sendResult(tls, id: id, ["stream_id": stream, "state": "requested"])
                 case .streamStopResult, .streamCloseResult:
                     let isClose = action.kind == .streamCloseResult
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == cameraID {
-                        stop(.camera, for: sessionID)
+                        camera.stop(for: sessionKey)
                         isCameraStarted = false
                         if isClose { cameraID = 0 }
                     }
@@ -438,15 +433,10 @@ public final class ReceiverServer: @unchecked Sendable {
                     guard let microphone, let current = worker else {
                         throw ReceiverError.unexpectedRequest(message.type)
                     }
-                    guard leases.take(.microphone, for: sessionID) else {
-                        try sendError(tls, id: id, code: "RESOURCE_BUSY")
-                        continue
-                    }
                     let first: UInt64
                     do {
-                        first = try microphone.start { [weak current] in current?.sendMicrophone($0) }
+                        first = try microphone.start(for: sessionKey) { [weak current] in current?.sendMicrophone($0) }
                     } catch {
-                        leases.release(.microphone, by: sessionID)
                         try sendError(tls, id: id, code: "DEVICE_UNAVAILABLE")
                         continue
                     }
@@ -456,7 +446,7 @@ public final class ReceiverServer: @unchecked Sendable {
                         "state": "started", "first_media_timestamp": String(first),
                     ])
                 case .streamStopResult:
-                    stop(.microphone, for: sessionID)
+                    microphone?.stop(for: sessionKey)
                     worker?.send(.stopMicrophone)
                     isMicrophoneStarted = false
                     try sendResult(tls, id: id, [
@@ -465,7 +455,7 @@ public final class ReceiverServer: @unchecked Sendable {
                 case .streamCloseResult:
                     // A repeated close can arrive after a new stream has opened.
                     if action.streamID == microphoneID {
-                        stop(.microphone, for: sessionID)
+                        microphone?.stop(for: sessionKey)
                         worker?.send(.closeMicrophone)
                         isMicrophoneStarted = false
                         microphoneID = 0
@@ -497,7 +487,7 @@ public final class ReceiverServer: @unchecked Sendable {
                 let created = MediaWorker(
                     socket: udp, mixer: hub.mixer, peerHost: host, peerPort: port, sessionID: sessionID,
                     // Runs only while the microphone is started for this session.
-                    onMicrophoneExpired: { [microphone] in microphone?.stop() }
+                    onMicrophoneExpired: { [microphone] in microphone?.stop(for: sessionKey) }
                 )
                 worker = created
                 lock.withLock {
@@ -618,16 +608,11 @@ public final class ReceiverServer: @unchecked Sendable {
         ]
     }
 
-    /// Stops a device that this session is using, and lets others have it.
-    private func stop(_ device: LeasedDevice, for sessionID: [UInt8]) {
-        guard leases.holds(device, sessionID) else { return }
-        switch device {
-        case .microphone: microphone?.stop()
-        case .camera: camera?.stop()
-        case .input: input?.stop()
-        case .clipboard: clipboard?.stop()
-        }
-        leases.release(device, by: sessionID)
+    /// Stops the clipboard if this session is using it, and lets others have it.
+    private func stopClipboard(for sessionID: [UInt8]) {
+        guard leases.holds(.clipboard, sessionID) else { return }
+        clipboard?.stop()
+        leases.release(.clipboard, by: sessionID)
     }
 
     private func deriveEpoch(

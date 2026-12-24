@@ -12,15 +12,20 @@ public protocol MicrophoneSource: AnyObject, Sendable {
     /// How many times permission has changed from refused to allowed.
     var grantCount: Int { get }
 
-    /// False once capture has ended for any reason, including a withdrawn permission.
-    /// Muting does not end capture.
-    var isRunning: Bool { get }
+    /// False once capture has ended for this session, for any reason, including a withdrawn
+    /// permission. Muting does not end capture.
+    func isRunning(for sessionID: Data) -> Bool
 
-    /// Begins capture and returns the timestamp of the first packet, which is later than
-    /// every packet delivered before. Changes nothing if already running.
-    func start(deliver: @escaping @Sendable (MicrophonePacket) -> Void) throws -> UInt64
+    /// Begins capture for a session and returns the timestamp of its first packet, which is
+    /// later than every packet delivered before. Changes nothing if that already runs. The
+    /// device is opened once for all sessions.
+    func start(
+        for sessionID: Data, deliver: @escaping @Sendable (MicrophonePacket) -> Void
+    ) throws -> UInt64
 
-    /// Ends capture, so that macOS shows the microphone as off.
+    /// Ends capture for a session. After the last one macOS shows the microphone as off.
+    func stop(for sessionID: Data)
+    /// Ends it for all.
     func stop()
 }
 

@@ -3,9 +3,15 @@ import Foundation
 import GhostMediaAppleCore
 import GhostMediaAudio
 
-/// Applies the owner's permission and mute to a capture device. Both take effect at once;
+/// Applies the owner's permission and mute to a capture device, and gives what it records to
+/// every session that has started it. Permission and mute take effect at once;
 /// closing the device follows on a private queue, so no caller waits for Core Audio.
 public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
+    private struct Listener {
+        let first: UInt64
+        let deliver: @Sendable (MicrophonePacket) -> Void
+    }
+
     private let capture: any MicrophoneCapture
     private let queue = DispatchQueue(label: "GhostMedia.LiveMicrophone", qos: .userInitiated)
     private let lock = NSLock()
@@ -23,8 +29,7 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
     private var permitted = false
     private var grants = 0
     private var muted = false
-    private var session: UInt64 = 0
-    private var firstTimestamp: UInt64?  // Nil while not running.
+    private var listeners: [Data: Listener] = [:]  // By session. Empty while not running.
     private var packetizer = MicrophonePacketizer(firstTimestamp: 0)
     private var onChange: @Sendable () -> Void = {}
     private var onDeviceChange: @Sendable (Bool) -> Void = { _ in }
@@ -33,12 +38,15 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
 
     public var status: MicrophoneStatus {
         lock.withLock {
-            MicrophoneStatus(isAllowed: permitted, isMuted: muted, isLive: firstTimestamp != nil)
+            MicrophoneStatus(isAllowed: permitted, isMuted: muted, isLive: !listeners.isEmpty)
         }
     }
     public var isPermitted: Bool { lock.withLock { permitted } }
     public var grantCount: Int { lock.withLock { grants } }
-    public var isRunning: Bool { lock.withLock { firstTimestamp != nil } }
+    public var isRunning: Bool { lock.withLock { !listeners.isEmpty } }
+    public func isRunning(for sessionID: Data) -> Bool {
+        lock.withLock { listeners[sessionID] != nil }
+    }
 
     /// `body` runs on whichever thread made the change.
     public func observe(_ body: @escaping @Sendable () -> Void) { lock.withLock { onChange = body } }
@@ -66,44 +74,54 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
         notify()
     }
 
-    public func start(deliver: @escaping @Sendable (MicrophonePacket) -> Void) throws -> UInt64 {
-        let (current, first, isNew) = try lock.withLock { () -> (UInt64, UInt64, Bool) in
+    public func start(
+        for sessionID: Data, deliver: @escaping @Sendable (MicrophonePacket) -> Void
+    ) throws -> UInt64 {
+        let (first, isNew) = try lock.withLock { () -> (UInt64, Bool) in
             guard permitted else { throw MicrophoneCaptureError.notAuthorized }
-            if let firstTimestamp { return (session, firstTimestamp, false) }
-            session += 1
-            let first = packetizer.restart()
-            firstTimestamp = first
-            return (session, first, true)
+            if let listener = listeners[sessionID] { return (listener.first, false) }
+            let first = listeners.isEmpty ? packetizer.restart() : packetizer.joiningTimestamp
+            listeners[sessionID] = Listener(first: first, deliver: deliver)
+            return (first, true)
         }
         guard isNew else { return first }
         do {
+            // Waits here if another session is opening the device.
             try queue.sync {
-                let opening = isOpen ? nil : beginOpening()
-                defer { opening.map(endOpening) }
-                try capture.start { [weak self] samples, lost in
-                    self?.receive(samples, lost: lost, session: current, deliver: deliver)
-                }
+                guard !isOpen else { return }
+                let opening = beginOpening()
+                defer { endOpening(opening) }
+                try capture.start { [weak self] in self?.receive($0, lost: $1) }
                 isOpen = true
             }
         } catch {
-            endSession(current)
+            lock.withLock { listeners[sessionID] = nil }
             throw error
         }
         // Permission may have been withdrawn while the device was opening.
-        guard lock.withLock({ session == current && firstTimestamp != nil }) else {
+        guard isRunning(for: sessionID) else {
+            closeIfUnused()
             throw MicrophoneCaptureError.notAuthorized
         }
         notify()
         return first
     }
 
-    public func stop() {
-        endSession(nil)
-        queue.async { [self] in
-            // A new session may have begun; it opened the device after this point.
-            if !isRunning { close() }
-        }
+    public func stop(for sessionID: Data) {
+        guard lock.withLock({ listeners.removeValue(forKey: sessionID) }) != nil else { return }
+        closeIfUnused()
         notify()
+    }
+
+    public func stop() {
+        lock.withLock { listeners = [:] }
+        closeIfUnused()
+        notify()
+    }
+
+    private func closeIfUnused() {
+        // A new session may begin before this runs. Then the device stays open.
+        queue.async { [self] in if !isRunning { close() } }
     }
 
     private func close() {
@@ -138,21 +156,16 @@ public final class LiveMicrophone: MicrophoneSource, @unchecked Sendable {
         }
     }
 
-    private func endSession(_ expected: UInt64?) {
-        lock.withLock {
-            if expected == nil || expected == session { firstTimestamp = nil }
-        }
-    }
-
-    private func receive(
-        _ samples: UnsafeBufferPointer<Float>, lost: Int, session: UInt64,
-        deliver: (MicrophonePacket) -> Void
-    ) {
+    private func receive(_ samples: UnsafeBufferPointer<Float>, lost: Int) {
         // Delivered under the lock, so that nothing follows a stop, mute, or withdrawal.
         lock.withLock {
-            guard self.session == session, firstTimestamp != nil, permitted else { return }
+            guard permitted, !listeners.isEmpty else { return }
             packetizer.skip(frames: lost)
-            packetizer.append(samples, emit: deliver)
+            packetizer.append(samples) { packet in
+                for listener in listeners.values where packet.timestamp >= listener.first {
+                    listener.deliver(packet)
+                }
+            }
         }
     }
 

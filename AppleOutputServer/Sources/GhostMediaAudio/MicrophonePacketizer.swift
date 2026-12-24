@@ -38,6 +38,11 @@ public struct MicrophonePacketizer: Sendable {
         return nextTimestamp
     }
 
+    /// The first timestamp for someone who joins now: that of the next packet to begin.
+    public var joiningTimestamp: UInt64 {
+        nextTimestamp + (payload.isEmpty ? 0 : UInt64(Self.framesPerPacket))
+    }
+
     /// Accounts for frames that the device lost, so later audio keeps its place in time.
     public mutating func skip(frames: Int) {
         for _ in 0..<max(0, frames) {

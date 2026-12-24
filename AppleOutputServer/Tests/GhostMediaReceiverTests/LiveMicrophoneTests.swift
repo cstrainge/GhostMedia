@@ -5,6 +5,8 @@ import Testing
 
 @testable import GhostMediaReceiver
 
+private let pc = Data([1]), laptop = Data([2])
+
 private final class FakeCapture: MicrophoneCapture, @unchecked Sendable {
     private let lock = NSLock()
     private var handler: (@Sendable (UnsafeBufferPointer<Float>, Int) -> Void)?
@@ -12,6 +14,8 @@ private final class FakeCapture: MicrophoneCapture, @unchecked Sendable {
     private var failure: MicrophoneCaptureError?
     var isOpen: Bool { lock.withLock { handler != nil } }
     private var delay = 0.0
+    private var opens = 0
+    var openings: Int { lock.withLock { opens } }
     func openSlowly(_ seconds: Double) { lock.withLock { delay = seconds } }
     func fail(_ error: MicrophoneCaptureError?) { lock.withLock { failure = error } }
     func start(onSamples: @escaping @Sendable (UnsafeBufferPointer<Float>, Int) -> Void) throws {
@@ -19,6 +23,7 @@ private final class FakeCapture: MicrophoneCapture, @unchecked Sendable {
         try lock.withLock {
             if let failure { throw failure }
             handler = onSamples
+            opens += 1
             last = onSamples
         }
     }
@@ -45,11 +50,11 @@ private final class Sent: @unchecked Sendable {
 func withdrawingPermissionStopsAudioAtOnceAndClosesTheDevice() throws {
     let capture = FakeCapture(), sent = Sent()
     let microphone = LiveMicrophone(capture: capture)
-    #expect(throws: MicrophoneCaptureError.notAuthorized) { try microphone.start(deliver: sent.add) }
+    #expect(throws: MicrophoneCaptureError.notAuthorized) { try microphone.start(for: pc, deliver: sent.add) }
     #expect(!capture.isOpen)
     microphone.setPermitted(true)
-    let first = try microphone.start(deliver: sent.add)
-    #expect(try microphone.start(deliver: sent.add) == first)
+    let first = try microphone.start(for: pc, deliver: sent.add)
+    #expect(try microphone.start(for: pc, deliver: sent.add) == first)
     capture.speak()
     #expect(sent.timestamps == [first])
     microphone.setPermitted(false)
@@ -72,7 +77,7 @@ func theOutputIsQuietWhileTheDeviceOpensAndCloses() throws {
     microphone.observeDeviceChange { log.add("\($0 ? "quiet" : "audible"), open: \(capture.isOpen)") }
     microphone.setPermitted(true)
     microphone.stop()  // Not open, so nothing to fade.
-    _ = try microphone.start { _ in }
+    _ = try microphone.start(for: pc) { _ in }
     for _ in 0..<200 where log.all.count < 2 { Thread.sleep(forTimeInterval: 0.005) }
     #expect(log.all == ["quiet, open: false", "audible, open: true"])
     microphone.stop()
@@ -88,7 +93,7 @@ func eachRecordingStartsLaterThanEverythingSent() throws {
     microphone.setPermitted(true)
     for _ in 0..<3 {
         let latest = sent.timestamps.last
-        let first = try microphone.start(deliver: sent.add)
+        let first = try microphone.start(for: pc, deliver: sent.add)
         #expect(latest.map { first > $0 } ?? true)
         capture.speak(frames: 700)
         #expect(sent.timestamps.suffix(2) == [first, first + 240])
@@ -103,7 +108,7 @@ func mutingSendsNothingButKeepsTheRecordingAndItsTimeline() throws {
     let microphone = LiveMicrophone(capture: capture)
     microphone.setPermitted(true)
     microphone.setMuted(true)
-    let first = try microphone.start(deliver: sent.add)
+    let first = try microphone.start(for: pc, deliver: sent.add)
     capture.speak(frames: 480)
     #expect(sent.timestamps.isEmpty && microphone.isRunning && microphone.status.isMuted)
     microphone.setMuted(false)
@@ -112,15 +117,61 @@ func mutingSendsNothingButKeepsTheRecordingAndItsTimeline() throws {
 }
 
 @Test
+func twoComputersShareOneMicrophone() throws {
+    let capture = FakeCapture(), one = Sent(), two = Sent()
+    let microphone = LiveMicrophone(capture: capture)
+    microphone.setPermitted(true)
+    let first = try microphone.start(for: pc, deliver: one.add)
+    capture.speak(frames: 340)
+    // The second gets nothing that was recorded before it asked, not even part of a packet.
+    let second = try microphone.start(for: laptop, deliver: two.add)
+    #expect(second == first + 480)
+    capture.speak(frames: 380)
+    #expect(one.timestamps == [first, first + 240, first + 480] && two.timestamps == [second])
+    #expect(capture.openings == 1)
+
+    // Each stops only its own.
+    microphone.stop(for: pc)
+    #expect(!microphone.isRunning(for: pc) && microphone.isRunning(for: laptop))
+    capture.speak()
+    #expect(one.timestamps.count == 3 && two.timestamps == [second, second + 240])
+    // It can come back while the other goes on, still later than all it got before.
+    let again = try microphone.start(for: pc, deliver: one.add)
+    #expect(again > first + 480 && capture.openings == 1)
+    microphone.stop(for: laptop)
+    microphone.stop(for: laptop)
+    Thread.sleep(forTimeInterval: 0.05)
+    #expect(capture.isOpen && microphone.status.isLive)
+
+    // The owner stops both.
+    microphone.setPermitted(false)
+    #expect(!microphone.isRunning(for: pc))
+    #expect(capture.waitUntilClosed())
+}
+
+@Test
+func twoComputersCanAskWhileTheMicrophoneOpens() throws {
+    let capture = FakeCapture()
+    let microphone = LiveMicrophone(capture: capture)
+    microphone.setPermitted(true)
+    capture.openSlowly(0.1)
+    DispatchQueue.concurrentPerform(iterations: 2) {
+        _ = try? microphone.start(for: $0 == 0 ? pc : laptop) { _ in }
+    }
+    #expect(microphone.isRunning(for: pc) && microphone.isRunning(for: laptop))
+    #expect(capture.openings == 1)
+}
+
+@Test
 func aDeviceThatFailsToOpenIsNotRunning() throws {
     let capture = FakeCapture(), sent = Sent()
     let microphone = LiveMicrophone(capture: capture)
     microphone.setPermitted(true)
     capture.fail(.unavailable(operation: "test", status: -1))
-    #expect(throws: MicrophoneCaptureError.self) { try microphone.start(deliver: sent.add) }
+    #expect(throws: MicrophoneCaptureError.self) { try microphone.start(for: pc, deliver: sent.add) }
     #expect(!microphone.isRunning && !microphone.status.isLive)
     capture.fail(nil)
-    _ = try microphone.start(deliver: sent.add)
+    _ = try microphone.start(for: pc, deliver: sent.add)
     #expect(microphone.isRunning)
 }
 
@@ -141,14 +192,14 @@ func theClientHearsOfEachPermissionChangeInOrder() throws {
     microphone.setPermitted(true)
     #expect(next() == [])
 
-    _ = try microphone.start { _ in }
+    _ = try microphone.start(for: pc) { _ in }
     isStarted = true
     #expect(next() == [])
     microphone.setPermitted(false)
     microphone.setPermitted(true)
     #expect(next() == [.stopped(reason: "permission_withdrawn"), .permitted])
 
-    _ = try microphone.start { _ in }
+    _ = try microphone.start(for: pc) { _ in }
     microphone.setPermitted(false)
     #expect(next() == [.stopped(reason: "permission_withdrawn")])
     isStarted = false

@@ -212,6 +212,7 @@ func aCameraThatEndsIsReported() throws {
     let retry = try rig.start()
     #expect(retry.events.first?["reason"] as? String == "capture_ended")
     #expect(retry.reply["code"] as? String == "DEVICE_UNAVAILABLE")
+    #expect(retry.reply["retryable"] as? Bool == true)
     rig.capture.isAvailable = true
     #expect(try readFrame(rig.attach()).isKeyframe)
 }

@@ -203,12 +203,11 @@ private final class ClockedOutput: PlayoutSink, @unchecked Sendable {
 
 @Test func aLeaseBelongsToOneSessionUntilItIsReleased() {
     let leases = DeviceLeases()
-    #expect(leases.take(.camera, for: [1]))
-    #expect(leases.take(.camera, for: [1]))
-    #expect(!leases.take(.camera, for: [2]))
-    #expect(leases.take(.microphone, for: [2]))
-    leases.release(.camera, by: [2])  // Not its own, so nothing happens.
-    #expect(leases.holds(.camera, [1]))
-    leases.release(.camera, by: [1])
-    #expect(leases.take(.camera, for: [2]))
+    #expect(leases.take(.clipboard, for: [1]))
+    #expect(leases.take(.clipboard, for: [1]))
+    #expect(!leases.take(.clipboard, for: [2]))
+    leases.release(.clipboard, by: [2])  // Not its own, so nothing happens.
+    #expect(leases.holds(.clipboard, [1]))
+    leases.release(.clipboard, by: [1])
+    #expect(leases.take(.clipboard, for: [2]))
 }

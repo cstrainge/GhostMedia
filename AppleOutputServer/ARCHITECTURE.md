@@ -88,9 +88,11 @@ it, and `PointerPicture` notices one hidden behind an empty picture. `GhostMedia
 `GhostMediaReceiver` is the live server that the app runs through `LiveOutputServer`.
 `ReceiverServer` serves the pinned clients over TLS, one session each, and answers control
 requests. `ConnectionAcceptor` lets them open their video and input connections during a
-session. `DeviceLeases` gives the microphone, camera, input and clipboard to one session at
-a time.
-`LiveMicrophone`, `LiveCamera` and `LiveInput` apply the owner's permission, and `LocalPairing` keeps the
+session. `LiveMicrophone`, `LiveCamera` and `LiveInput` apply the owner's permission. The microphone
+and the camera are opened once and serve every session that starts them; the camera is opened at the
+largest size in use, and each session has its own encoder. Every session may keep its input
+connection open, and `LiveInput` gives control to one at a time and refuses the others when they
+enter. `DeviceLeases` gives the clipboard to one session at a time. `LocalPairing` keeps the
 identity and the pairing. `MediaHub` owns the UDP
 socket and `PlayoutMixer` on one real-time thread, which also runs a `MediaWorker` for each
 session. The worker owns its session's `PlayoutEngine`, answers path challenges, and sends
