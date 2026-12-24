@@ -23,16 +23,19 @@ public:
     TlsSession &operator=(TlsSession &&) noexcept;
 
     // Each takes one or more SPKI digests in a row. Any other key fails the handshake.
+    // members: for ghostmedia/2, the connections of docs/14, which ghostmedia/1 cannot join.
     static gm_status create_client(
         gm_runtime_tcp_socket *connection,
         const Ed25519Identity &identity,
         gm_bytes allowed_server_spki,
-        std::unique_ptr<TlsSession> &session);
+        std::unique_ptr<TlsSession> &session,
+        bool members = false);
     static gm_status create_server(
         gm_runtime_tcp_socket *connection,
         const Ed25519Identity &identity,
         gm_bytes allowed_client_spki,
-        std::unique_ptr<TlsSession> &session);
+        std::unique_ptr<TlsSession> &session,
+        bool members = false);
 
     gm_status handshake();
     // Who is at the other end. GM_STATE_CONFLICT before a successful handshake.
@@ -52,6 +55,7 @@ private:
         size_t &received);
     static gm_status create(
         bool server,
+        bool members,
         gm_runtime_tcp_socket *connection,
         const Ed25519Identity &identity,
         gm_bytes allowed_peer_spki,

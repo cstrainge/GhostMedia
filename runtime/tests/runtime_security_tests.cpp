@@ -916,6 +916,45 @@ void test_group_signature() {
     gm_runtime_identity_destroy(other);
 }
 
+// Shared code has its own SHA-256. OpenSSL must agree about configurations of every size.
+void test_group_version() {
+    for (size_t count = 1u; count <= GM_GROUP_MAX_MEMBERS; count += count < 20u ? 1u : 59u) {
+        std::vector<gm_group_member> members(count);
+        std::vector<gm_group_route> routes;
+        for (size_t index = 0u; index < count; ++index) {
+            members[index].public_key[0] = static_cast<uint8_t>(index);
+            members[index].public_key[1] = 1u;
+            members[index].role = index == 0u ? GM_GROUP_HUB : GM_GROUP_MEMBER;
+            members[index].label[0] = 'm';
+            if (index % 3u == 0u) {
+                routes.push_back({GM_GROUP_CLIPBOARD, static_cast<uint32_t>(index), GM_GROUP_NOBODY, 0u, 0u});
+            }
+        }
+        gm_group_config config{};
+        config.struct_size = sizeof(config);
+        config.abi_version = GM_ABI_VERSION;
+        config.group_id[0] = 9u;
+        config.term = 3u;
+        config.revision = 0x01020304u;
+        config.members = members.data();
+        config.member_count = members.size();
+        config.routes = routes.data();
+        config.route_count = routes.size();
+        check_status(gm_group_sort(&config), GM_OK, "the configuration sorts");
+        std::vector<uint8_t> bytes(GM_MEMBER_GROUP_MAX_BYTES);
+        size_t size = 0u;
+        check_status(gm_group_encode(&config, {bytes.data(), bytes.size()}, &size), GM_OK, "and encodes");
+        std::array<uint8_t, 32u> expected{};
+        check(EVP_Digest(bytes.data(), size, expected.data(), nullptr, EVP_sha256(), nullptr) == 1, "OpenSSL has a digest");
+        gm_member_group version{};
+        check_status(gm_group_version({bytes.data(), size}, &version), GM_OK, "a configuration has a version");
+        check(std::memcmp(version.sha256, expected.data(), expected.size()) == 0 && version.term == 3u && version.revision == 0x01020304u &&
+                  version.id[0] == 9u,
+              "and it is the right one");
+        check(gm_group_version({bytes.data(), size - 1u}, &version) != GM_OK, "a damaged one has none");
+    }
+}
+
 // The other end may be any member of a group, and both ends learn which one it is.
 void test_tls_any_of_several_peers() {
     constexpr size_t kMembers = 4u; // The last one is not on any list.
@@ -931,7 +970,7 @@ void test_tls_any_of_several_peers() {
     check_status(gm_runtime_tcp_listen_ipv4(0u, 5000u, &listener), GM_OK, "the group listener binds");
     check_status(gm_runtime_tcp_local_port(listener, &port), GM_OK, "and reports its port");
 
-    const auto connect = [&](size_t client, size_t server, bool client_accepts, bool server_accepts) {
+    const auto connect = [&](size_t client, size_t server, bool client_accepts, bool server_accepts, bool old_client = false) {
         const std::string name = std::to_string(client) + " to " + std::to_string(server);
         gm_status server_status = GM_INTERNAL;
         std::array<uint8_t, GM_SPKI_DIGEST_BYTES> seen_by_server{};
@@ -959,7 +998,8 @@ void test_tls_any_of_several_peers() {
         gm_runtime_tls_session *session = nullptr;
         std::array<uint8_t, GM_SPKI_DIGEST_BYTES> seen{};
         check_status(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &socket), GM_OK, (name + " connects").c_str());
-        check_status(gm_runtime_tls_client_create_any(socket, members[client], {digests.data(), digests.size() - GM_SPKI_DIGEST_BYTES}, &session),
+        check_status(old_client ? gm_runtime_tls_client_create(socket, members[client], {digest(server), GM_SPKI_DIGEST_BYTES}, &session)
+                                : gm_runtime_tls_client_create_any(socket, members[client], {digests.data(), digests.size() - GM_SPKI_DIGEST_BYTES}, &session),
                      GM_OK, (name + " has a session").c_str());
         check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_STATE_CONFLICT, (name + " knows nobody yet").c_str());
         const gm_status client_status = gm_runtime_tls_handshake(session);
@@ -984,6 +1024,7 @@ void test_tls_any_of_several_peers() {
     // In TLS 1.3 the client is done before the server has judged its certificate.
     connect(3u, 0u, true, false);
     connect(0u, 3u, false, false);
+    connect(0u, 1u, false, false, true); // ghostmedia/1 with the right keys.
 
     gm_runtime_tcp_socket *socket = nullptr;
     check_status(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &socket), GM_OK, "one more connection");
@@ -1152,6 +1193,7 @@ int main() {
     test_tls13_over_runtime_tcp();
     test_tls_brief_waits();
     test_tls_handshake_reports_rejection();
+    test_group_version();
     test_tls_any_of_several_peers();
     test_group_signature();
     test_udp_loopback_and_randomness();

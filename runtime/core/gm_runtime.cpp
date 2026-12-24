@@ -37,13 +37,13 @@ gm_status copy_output(const std::vector<uint8_t> &source, gm_mut_bytes output, s
 
 template <typename Create>
 gm_status create_session(Create create, gm_runtime_tcp_socket *connection, const gm_runtime_identity *identity,
-                         gm_bytes allowed_spki, gm_runtime_tls_session **out_session) {
+                         gm_bytes allowed_spki, bool members, gm_runtime_tls_session **out_session) {
     if (identity == nullptr || !identity->value || out_session == nullptr) {
         return GM_BAD_ARGUMENT;
     }
     *out_session = nullptr;
     std::unique_ptr<ghostmedia::runtime::TlsSession> session;
-    if (const gm_status status = create(connection, *identity->value, allowed_spki, session); status != GM_OK) {
+    if (const gm_status status = create(connection, *identity->value, allowed_spki, session, members); status != GM_OK) {
         return status;
     }
     auto handle = std::unique_ptr<gm_runtime_tls_session>(new (std::nothrow) gm_runtime_tls_session());
@@ -382,14 +382,14 @@ gm_status gm_runtime_tls_client_create_any(gm_runtime_tcp_socket *connection,
                                            const gm_runtime_identity *identity,
                                            gm_bytes allowed_server_spki,
                                            gm_runtime_tls_session **out_session) {
-    return create_session(ghostmedia::runtime::TlsSession::create_client, connection, identity, allowed_server_spki, out_session);
+    return create_session(ghostmedia::runtime::TlsSession::create_client, connection, identity, allowed_server_spki, true, out_session);
 }
 
 gm_status gm_runtime_tls_server_create_any(gm_runtime_tcp_socket *connection,
                                            const gm_runtime_identity *identity,
                                            gm_bytes allowed_client_spki,
                                            gm_runtime_tls_session **out_session) {
-    return create_session(ghostmedia::runtime::TlsSession::create_server, connection, identity, allowed_client_spki, out_session);
+    return create_session(ghostmedia::runtime::TlsSession::create_server, connection, identity, allowed_client_spki, true, out_session);
 }
 
 gm_status gm_runtime_tls_client_create(gm_runtime_tcp_socket *connection,
@@ -397,7 +397,7 @@ gm_status gm_runtime_tls_client_create(gm_runtime_tcp_socket *connection,
                                        gm_bytes expected_server_spki,
                                        gm_runtime_tls_session **out_session) {
     return expected_server_spki.size == GM_SPKI_DIGEST_BYTES
-        ? gm_runtime_tls_client_create_any(connection, identity, expected_server_spki, out_session)
+        ? create_session(ghostmedia::runtime::TlsSession::create_client, connection, identity, expected_server_spki, false, out_session)
         : GM_BAD_ARGUMENT;
 }
 
@@ -406,7 +406,7 @@ gm_status gm_runtime_tls_server_create(gm_runtime_tcp_socket *connection,
                                        gm_bytes expected_client_spki,
                                        gm_runtime_tls_session **out_session) {
     return expected_client_spki.size == GM_SPKI_DIGEST_BYTES
-        ? gm_runtime_tls_server_create_any(connection, identity, expected_client_spki, out_session)
+        ? create_session(ghostmedia::runtime::TlsSession::create_server, connection, identity, expected_client_spki, false, out_session)
         : GM_BAD_ARGUMENT;
 }
 

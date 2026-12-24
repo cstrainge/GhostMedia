@@ -1246,6 +1246,8 @@ GM_API gm_status gm_group_validate(const gm_group_config *config);
 GM_API gm_status gm_group_encode(const gm_group_config *config, gm_mut_bytes output, size_t *written);
 /* Lists that are too short give GM_BUFFER_TOO_SMALL and the counts that are needed. */
 GM_API gm_status gm_group_decode(gm_bytes input, gm_group_config *config);
+/* What hello and event.group.changed say about an encoded configuration. */
+GM_API gm_status gm_group_version(gm_bytes encoded, gm_member_group *version);
 /* The member's position, or GM_GROUP_NOBODY. */
 GM_API uint32_t gm_group_find(const gm_group_config *config, gm_bytes public_key);
 /* The position of the hub, or GM_GROUP_NOBODY. */
