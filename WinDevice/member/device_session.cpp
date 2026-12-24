@@ -1,9 +1,17 @@
 #include "device_session.h"
 
+#include "camera_connection.h"
+
 #include <utility>
 
 namespace ghostmedia::win {
 namespace {
+
+using std::chrono::milliseconds;
+
+constexpr milliseconds kCameraSilence{3'000};
+constexpr milliseconds kKeyframeInterval{1'000};
+constexpr gm_video_profile kVideo{GM_VIDEO_CODEC_H264, 1280u, 720u, 30u};
 
 AudioStreamsConfig streams_config(const MemberLink &link, std::function<void(const std::string &)> log) {
     AudioStreamsConfig config;
@@ -37,22 +45,41 @@ private:
 
 class DeviceSession::Microphone final : public PacketSink {
 public:
-    explicit Microphone(MicrophoneSink &sink) : sink_(sink) {}
-    void begin(uint64_t first_timestamp) override { sink_.begin(first_timestamp); }
-    void packet(uint64_t timestamp, std::span<const uint8_t> payload) override { sink_.packet(timestamp, payload); }
-    void end() override { sink_.end(); }
+    Microphone(MicrophoneSink &sink, LocalDevices::Turn &turn) : sink_(sink), turn_(turn) {}
+    void begin(uint64_t first_timestamp) override {
+        const std::lock_guard lock(turn_.mutex);
+        if (turn_.owner != nullptr && turn_.owner != this) {
+            sink_.end();
+        }
+        turn_.owner = this;
+        sink_.begin(first_timestamp);
+    }
+    void packet(uint64_t timestamp, std::span<const uint8_t> payload) override {
+        const std::lock_guard lock(turn_.mutex);
+        if (turn_.owner == this) {
+            sink_.packet(timestamp, payload);
+        }
+    }
+    void end() override {
+        const std::lock_guard lock(turn_.mutex);
+        if (turn_.owner == this) {
+            turn_.owner = nullptr;
+            sink_.end();
+        }
+    }
 
 private:
     MicrophoneSink &sink_;
+    LocalDevices::Turn &turn_;
 };
 
 DeviceSession::DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log)
     : channel_(link.channel), own_(link.own), peer_(link.peer), devices_(devices),
       attached_(link.channel, {link.identity, link.host, link.port, link.peer, link.peer_digest, link.points,
                                [this](const AttachedRoute &route) { return job(route); }, log}),
-      streams_(link.channel, streams_config(link, log)) {
+      log_(log), streams_(link.channel, streams_config(link, log)) {
     if (devices_.microphone_sink != nullptr) {
-        microphone_ = std::make_unique<Microphone>(*devices_.microphone_sink);
+        microphone_ = std::make_unique<Microphone>(*devices_.microphone_sink, devices_.microphone_turn);
     }
 }
 
@@ -63,6 +90,7 @@ void DeviceSession::poll() {
         follow_routes();
     }
     follow_microphone();
+    follow_camera();
     follow_clipboard();
     streams_.poll();
     attached_.poll();
@@ -72,6 +100,7 @@ void DeviceSession::follow_routes() {
     followed_ = channel_.group();
     std::map<uint64_t, bool> wanted; // The devices there that play this computer's sound.
     uint64_t microphone = 0u;
+    camera_from_ = 0u;
     clipboard_ = false;
     if (followed_) {
         const gm_group_config &config = followed_->config();
@@ -84,6 +113,8 @@ void DeviceSession::follow_routes() {
                 wanted[route.to_device] = true;
             } else if (route.kind == GM_GROUP_MICROPHONE && route.from == peer && route.to_device == devices_.microphone && devices_.microphone != 0u) {
                 microphone = route.from_device;
+            } else if (route.kind == GM_GROUP_CAMERA && route.from == peer && route.to_device == devices_.camera && devices_.camera != 0u) {
+                camera_from_ = route.from_device;
             } else if (route.kind == GM_GROUP_CLIPBOARD) {
                 here = here || route.from == followed_->place_of(own_);
                 there = there || route.from == peer;
@@ -131,6 +162,41 @@ void DeviceSession::follow_microphone() {
     if (recording != 0u) {
         streams_.record(route.from, route.to, *microphone_);
     }
+}
+
+void DeviceSession::follow_camera() {
+    const bool in_use = devices_.camera_sink != nullptr && devices_.camera_sink->in_use() != 0u;
+    const uint64_t wanted = in_use ? camera_from_ : 0u;
+    const AttachedRoute route{GM_GROUP_CAMERA, looking_, devices_.camera};
+    if (wanted == looking_) {
+        const auto now = std::chrono::steady_clock::now();
+        if (looking_ != 0u && *needs_keyframe_ && now >= next_keyframe_) {
+            next_keyframe_ = now + kKeyframeInterval;
+            attached_.request_keyframe(route);
+        }
+        return;
+    }
+    if (looking_ != 0u) {
+        attached_.stop(route);
+    }
+    looking_ = wanted;
+    if (wanted == 0u) {
+        return;
+    }
+    needs_keyframe_ = std::make_shared<std::atomic<bool>>(false);
+    attached_.want({GM_GROUP_CAMERA, wanted, devices_.camera},
+                   {[&devices = devices_, needs_keyframe = needs_keyframe_, log = log_](gm_runtime_tls_session *tls, Wake &wake, const std::atomic<bool> &cancelled) {
+                        std::unique_lock turn(devices.camera_turn, std::try_to_lock);
+                        while (!turn && !cancelled) {
+                            wake.wait(milliseconds(10));
+                            (void)turn.try_lock();
+                        }
+                        *needs_keyframe = false;
+                        if (turn) {
+                            receive_camera(tls, *devices.camera_sink, *needs_keyframe, cancelled, kCameraSilence, log);
+                        }
+                    }},
+                   kVideo);
 }
 
 // The session's opener asks for the stream. The other end only allows it.
@@ -190,6 +256,7 @@ void DeviceSession::list_devices(const gm_member_message &message) {
     };
     add(devices_.speakers, GM_GROUP_SOUND, GM_MEMBER_PROVIDES, devices_.speakers_label);
     add(devices_.microphone, GM_GROUP_MICROPHONE, GM_MEMBER_USES, devices_.microphone_label);
+    add(devices_.camera, GM_GROUP_CAMERA, GM_MEMBER_USES, devices_.camera_label);
     for (const auto &[id, device] : all) {
         if (result.device_count == GM_MEMBER_MAX_DEVICES) {
             result.more = 1u;

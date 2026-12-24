@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -79,6 +80,70 @@ private:
 
 }
 
+void receive_camera(gm_runtime_tls_session *tls, CameraSink &sink, std::atomic<bool> &needs_keyframe,
+                    const std::atomic<bool> &cancelled, std::chrono::milliseconds silence,
+                    const std::function<void(const std::string &)> &log) {
+    const auto began = Clock::now();
+    auto last_arrival = began;
+    // Returns false if it was cancelled.
+    const auto receive = [&](std::span<uint8_t> into) {
+        size_t done = 0u;
+        while (done < into.size() && !cancelled) {
+            size_t count = 0u;
+            require(gm_runtime_tls_receive_within(tls, 50u, gm_mut_bytes{into.data() + done, into.size() - done}, &count), "receive");
+            const auto now = Clock::now();
+            if (count != 0u) {
+                last_arrival = now;
+            } else if (now - last_arrival > silence) {
+                throw std::runtime_error("no video arrived");
+            }
+            done += count;
+        }
+        return !cancelled.load();
+    };
+    struct Delivery {
+        explicit Delivery(CameraSink &camera) : sink(camera) { sink.begin(); }
+        ~Delivery() { sink.end(); }
+        CameraSink &sink;
+    };
+    std::unique_ptr<Delivery> delivery;
+    Report report(log);
+    std::vector<uint8_t> payload;
+    uint64_t last_time = 0u;
+    while (!cancelled) {
+        std::array<uint8_t, GM_VIDEO_FRAME_HEADER_BYTES> bytes{};
+        if (!receive(bytes)) {
+            return;
+        }
+        gm_video_frame_header header{};
+        header.struct_size = sizeof(header);
+        require(gm_video_decode_frame_header(gm_bytes{bytes.data(), bytes.size()}, delivery ? 0u : 1u, &header),
+                "reading a frame header");
+        if (delivery && header.capture_time_us <= last_time) {
+            throw std::runtime_error("the capture time did not increase");
+        }
+        last_time = header.capture_time_us;
+        payload.resize(header.payload_length);
+        if (!receive(payload)) {
+            return;
+        }
+        if (!delivery) {
+            delivery = std::make_unique<Delivery>(sink);
+            log("first camera frame after " +
+                 std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count()) + " ms");
+        }
+        report.frame(header.capture_time_us, bytes.size() + payload.size());
+        if (needs_keyframe && (header.flags & GM_VIDEO_FRAME_KEYFRAME) == 0u) {
+            report.discarded();
+            continue;
+        }
+        needs_keyframe = !sink.frame(payload);
+        if (needs_keyframe) {
+            report.failed();
+        }
+    }
+}
+
 CameraConnection::CameraConnection(Target target, CameraSink &sink, Log log)
     : target_(std::move(target)), sink_(sink), log_(std::move(log)), thread_([this] { run(); }) {}
 
@@ -99,7 +164,6 @@ void CameraConnection::run() {
 }
 
 void CameraConnection::receive() {
-    const auto began = Clock::now();
     const AttachedLink link(target_);
     gm_video_attach attach{};
     attach.struct_size = sizeof(attach);
@@ -113,46 +177,7 @@ void CameraConnection::receive() {
     require(gm_video_encode_attach(&attach, gm_mut_bytes{hello.data(), hello.size()}), "attach");
     require(gm_runtime_tls_send_all(link.tls(), gm_bytes{hello.data(), hello.size()}), "attach");
 
-    struct Delivery {
-        explicit Delivery(CameraSink &camera) : sink(camera) { sink.begin(); }
-        ~Delivery() { sink.end(); }
-        CameraSink &sink;
-    };
-    std::unique_ptr<Delivery> delivery;
-    Report report(log_);
-    std::vector<uint8_t> payload;
-    uint64_t last_time = 0u;
-    while (!cancelled_) {
-        std::array<uint8_t, GM_VIDEO_FRAME_HEADER_BYTES> bytes{};
-        require(gm_runtime_tls_receive_exact(link.tls(), gm_mut_bytes{bytes.data(), bytes.size()}), "receive");
-        gm_video_frame_header header{};
-        header.struct_size = sizeof(header);
-        require(gm_video_decode_frame_header(gm_bytes{bytes.data(), bytes.size()}, delivery ? 0u : 1u, &header),
-                "reading a frame header");
-        if (delivery && header.capture_time_us <= last_time) {
-            throw std::runtime_error("the capture time did not increase");
-        }
-        last_time = header.capture_time_us;
-        payload.resize(header.payload_length);
-        require(gm_runtime_tls_receive_exact(link.tls(), gm_mut_bytes{payload.data(), payload.size()}), "receive");
-        if (cancelled_) {
-            return;
-        }
-        if (!delivery) {
-            delivery = std::make_unique<Delivery>(sink_);
-            log_("first camera frame after " +
-                 std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count()) + " ms");
-        }
-        report.frame(header.capture_time_us, bytes.size() + payload.size());
-        if (needs_keyframe_ && (header.flags & GM_VIDEO_FRAME_KEYFRAME) == 0u) {
-            report.discarded();
-            continue;
-        }
-        needs_keyframe_ = !sink_.frame(payload);
-        if (needs_keyframe_) {
-            report.failed();
-        }
-    }
+    receive_camera(link.tls(), sink_, needs_keyframe_, cancelled_, std::chrono::milliseconds(target_.silence_ms), log_);
 }
 
 }

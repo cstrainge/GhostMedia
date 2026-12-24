@@ -4,12 +4,19 @@
 #include "camera_sink.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <thread>
 
 namespace ghostmedia::win {
+
+// Receives video over a connection that is attached already, whoever opened it. Returns soon
+// after it is cancelled, and throws when nothing arrives for silence or anything is wrong.
+void receive_camera(gm_runtime_tls_session *tls, CameraSink &sink, std::atomic<bool> &needs_keyframe,
+                    const std::atomic<bool> &cancelled, std::chrono::milliseconds silence,
+                    const std::function<void(const std::string &)> &log);
 
 // One video connection (docs/04 section 6). It runs on its own thread, so it can never
 // delay the sound, and ends by itself when anything is wrong.

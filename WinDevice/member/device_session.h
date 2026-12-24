@@ -2,6 +2,7 @@
 
 #include "audio_source.h"
 #include "attached_streams.h"
+#include "camera_sink.h"
 #include "audio_streams.h"
 #include "clipboard_connection.h"
 #include "member_network.h"
@@ -23,11 +24,23 @@ struct LocalDevices {
     uint64_t microphone = 0u; // The virtual one that apps record from. Used.
     std::string microphone_label = "GhostMedia Microphone";
     MicrophoneSink *microphone_sink = nullptr;
+    uint64_t camera = 0u; // The virtual one that apps look through. Used.
+    std::string camera_label = "GhostMedia Camera";
+    CameraSink *camera_sink = nullptr;
     ClipboardEndpoint *clipboard = nullptr; // One for all sessions.
+
+    // When a route moves, the session that had the device can end after the next one has begun.
+    struct Turn {
+        std::mutex mutex;
+        const void *owner = nullptr;
+    };
+    mutable Turn microphone_turn;
+    mutable std::mutex camera_turn; // Held as long as video arrives.
 };
 
-// Runs the sound, microphone and clipboard routes between this computer and one other. A route plays as
-// long as the configuration has it. The microphone is only asked for while an app records.
+// Runs the sound, microphone, camera and clipboard routes between this computer and one other.
+// Sound plays as long as the configuration has the route. The microphone and camera are only
+// asked for while an app uses them.
 class DeviceSession final : public MemberPeer {
 public:
     DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log);
@@ -48,6 +61,7 @@ private:
 
     void follow_routes();
     void follow_microphone();
+    void follow_camera();
     void follow_clipboard();
     std::optional<AttachedJob> job(const AttachedRoute &route);
     void list_devices(const gm_member_message &message);
@@ -60,9 +74,14 @@ private:
     std::unique_ptr<Microphone> microphone_;
     uint64_t microphone_from_ = 0u; // The other end's device, or 0 without a route.
     uint64_t recording_ = 0u;       // The one that was asked for.
+    uint64_t camera_from_ = 0u;
+    uint64_t looking_ = 0u; // The camera that was asked for.
+    std::shared_ptr<std::atomic<bool>> needs_keyframe_;
+    std::chrono::steady_clock::time_point next_keyframe_{};
     bool clipboard_ = false; // The configuration has it for both ends.
     bool sharing_ = false;
     SignedGroup::Ptr followed_;
+    const std::function<void(const std::string &)> log_;
     AttachedStreams attached_;
     AudioStreams streams_; // Destroyed first: its threads use the sources and the sink.
 };

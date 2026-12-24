@@ -160,6 +160,16 @@ void AttachedStreams::stop(const AttachedRoute &route) {
     }
 }
 
+void AttachedStreams::request_keyframe(const AttachedRoute &route) {
+    const Wanted *const wanted = find_wanted(route);
+    const Stream *const stream = wanted == nullptr ? nullptr : find(wanted->stream);
+    if (stream != nullptr && stream->run && !stream->run->finished()) {
+        gm_member_message message = member_message(GM_MEMBER_REQUEST, GM_MEMBER_CAMERA_KEYFRAME);
+        message.stream_id = stream->id;
+        channel_.request(message);
+    }
+}
+
 void AttachedStreams::withdraw(uint32_t kind, const std::string &reason) {
     for (Stream &stream : streams_) {
         const bool ours = std::any_of(wanted_.begin(), wanted_.end(), [&](const Wanted &each) { return each.stream == stream.id; });

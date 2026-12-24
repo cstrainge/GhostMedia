@@ -52,6 +52,8 @@ public:
     // Keeps a stream open and connected until stop().
     void want(const AttachedRoute &route, AttachedJob job, const gm_video_profile &video = {});
     void stop(const AttachedRoute &route);
+    // Asks the camera at the other end for a keyframe, if it is running.
+    void request_keyframe(const AttachedRoute &route);
     // Ends what the other end asked for. It may ask again.
     void withdraw(uint32_t kind, const std::string &reason);
 
