@@ -60,6 +60,12 @@ void test_headers() {
     Wire wire{};
     check(encode(offer, wire) == GM_OK && wire == Wire{1, 0, 0, 0, 1, 2, 3, 4, 0xA0, 0xB0, 0xC0, 0xD0, 0, 0, 0, 2}, "its bytes");
     accepted(make(GM_CLIPBOARD_OFFER, 0u), "an empty offer");
+    auto nothing = make(GM_CLIPBOARD_OFFER, 0u);
+    nothing.change = 0u;
+    nothing.seen = 7u;
+    accepted(nothing, "the first offer of a computer that has not copied anything");
+    nothing.length = 1u;
+    rejected(nothing, "formats without a copy");
     rejected(make(GM_CLIPBOARD_OFFER, 0u, 3u), "more formats than there are");
     rejected(make(GM_CLIPBOARD_OFFER, GM_CLIPBOARD_TEXT, 1u), "an offer with a format in its header");
     for (const uint32_t format : {GM_CLIPBOARD_TEXT, GM_CLIPBOARD_PNG}) {

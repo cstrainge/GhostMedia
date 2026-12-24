@@ -36,7 +36,8 @@ bool known_format(uint32_t format) {
 }
 
 bool valid_header(const gm_clipboard_header &h) {
-    if (h.change == 0u) {
+    // Only a computer that has not copied anything yet says 0, and it has nothing to offer.
+    if (h.change == 0u && (h.type != GM_CLIPBOARD_OFFER || h.length != 0u)) {
         return false;
     }
     bool format = known_format(h.format);
