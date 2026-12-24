@@ -48,7 +48,10 @@ struct LocalDevices {
 // asked for while an app uses them.
 class DeviceSession final : public MemberPeer {
 public:
-    DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log);
+    using Listed = std::function<void(const std::vector<gm_member_device> &)>;
+
+    // listed gets the other end's devices, at the start and after every change of them.
+    DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log, Listed listed = {});
 
     ~DeviceSession() override;
 
@@ -71,6 +74,8 @@ private:
     void share(uint32_t kind, bool wanted, bool &shared);
     std::optional<AttachedJob> job(const AttachedRoute &route);
     void list_devices(const gm_member_message &message);
+    void follow_devices();
+    void read_devices(uint64_t after);
 
     MemberChannel &channel_;
     const MemberKey own_;
@@ -90,6 +95,11 @@ private:
     bool input_shared_ = false;
     SignedGroup::Ptr followed_;
     const std::function<void(const std::string &)> log_;
+    const Listed listed_;
+    std::vector<gm_member_device> list_; // As far as it has arrived.
+    bool list_due_ = true;
+    bool reading_ = false;
+    std::chrono::steady_clock::time_point next_list_{};
     AttachedStreams attached_;
     AudioStreams streams_; // Destroyed first: its threads use the sources and the sink.
 };

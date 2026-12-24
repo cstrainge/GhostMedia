@@ -14,6 +14,8 @@ namespace {
 
 using std::chrono::milliseconds;
 
+constexpr size_t kMaxDevices = 256u; // Far more than any computer has.
+constexpr milliseconds kListAgain{2'000};
 constexpr milliseconds kCameraSilence{3'000};
 constexpr milliseconds kKeyframeInterval{1'000};
 constexpr gm_video_profile kVideo{GM_VIDEO_CODEC_H264, 1280u, 720u, 30u};
@@ -88,11 +90,11 @@ private:
     LocalDevices::Turn &turn_;
 };
 
-DeviceSession::DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log)
+DeviceSession::DeviceSession(const MemberLink &link, const LocalDevices &devices, std::function<void(const std::string &)> log, Listed listed)
     : channel_(link.channel), own_(link.own), peer_(link.peer), devices_(devices),
       attached_(link.channel, {link.identity, link.host, link.port, link.peer, link.peer_digest, link.points,
                                [this](const AttachedRoute &route) { return job(route); }, log}),
-      log_(log), streams_(link.channel, streams_config(link, log)) {
+      log_(log), listed_(std::move(listed)), streams_(link.channel, streams_config(link, log)) {
     if (devices_.microphone_sink != nullptr) {
         microphone_ = std::make_unique<Microphone>(*devices_.microphone_sink, devices_.microphone_turn);
     }
@@ -100,10 +102,44 @@ DeviceSession::DeviceSession(const MemberLink &link, const LocalDevices &devices
 
 DeviceSession::~DeviceSession() = default;
 
+// A computer that is just joining answers only once it has the group.
+void DeviceSession::follow_devices() {
+    if (listed_ && list_due_ && !reading_ && channel_.in_step() && std::chrono::steady_clock::now() >= next_list_) {
+        list_due_ = false;
+        reading_ = true;
+        list_.clear();
+        read_devices(0u);
+    }
+}
+
+// Page by page. The rules make sure that the IDs increase, so it ends.
+void DeviceSession::read_devices(uint64_t after) {
+    gm_member_message message = member_message(GM_MEMBER_REQUEST, GM_MEMBER_DEVICE_LIST);
+    message.after = after;
+    channel_.request(message, [this](const gm_member_message &answer) {
+        if (answer.form == GM_MEMBER_ERROR || list_.size() > kMaxDevices) {
+            reading_ = false;
+            list_due_ = true;
+            next_list_ = std::chrono::steady_clock::now() + kListAgain;
+            return;
+        }
+        list_.insert(list_.end(), answer.devices, answer.devices + answer.device_count);
+        if (answer.more != 0u && answer.device_count != 0u) {
+            read_devices(answer.devices[answer.device_count - 1u].id);
+            return;
+        }
+        reading_ = false;
+        if (!list_due_) { // Otherwise it has changed in the meantime.
+            listed_(list_);
+        }
+    });
+}
+
 void DeviceSession::poll() {
     if (channel_.group() != followed_) {
         follow_routes();
     }
+    follow_devices();
     follow_microphone();
     follow_camera();
     follow_shared();
@@ -300,7 +336,13 @@ void DeviceSession::list_devices(const gm_member_message &message) {
     channel_.answer(result);
 }
 
-void DeviceSession::event(const gm_member_message &message) { (void)(streams_.event(message) || attached_.event(message)); }
+void DeviceSession::event(const gm_member_message &message) {
+    if (message.kind == GM_MEMBER_EVENT_DEVICE_CHANGED) {
+        list_due_ = true;
+    } else {
+        (void)(streams_.event(message) || attached_.event(message));
+    }
+}
 void DeviceSession::ended(const std::vector<gm_session_stream> &streams) {
     streams_.ended(streams);
     attached_.ended(streams);
