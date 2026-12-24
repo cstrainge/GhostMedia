@@ -197,6 +197,31 @@ double tone_level(const std::vector<int16_t> &samples) {
     return 2.0 * std::hypot(real, imaginary) / static_cast<double>(std::max<size_t>(samples.size(), 1u));
 }
 
+// Only what a reader loses counts, also after that reader is gone.
+void test_taps() {
+    CaptureTaps taps;
+    const std::vector<float> burst(480u * kChannels, 0.5f);
+    PcmPacket packet{};
+    for (int index = 0; index < 100; ++index) {
+        taps.push(burst.data(), 480u);
+    }
+    check(taps.frames_dropped() == 0u, "without a reader nothing is lost");
+
+    const auto prompt = taps.add();
+    auto slow = taps.add();
+    for (int index = 0; index < 100; ++index) {
+        taps.push(burst.data(), 480u);
+        prompt->pop(packet);
+        prompt->pop(packet);
+    }
+    check(prompt->stats().frames_with_sound == 48000u && packet[0] != 0, "a reader gets the sound");
+    const uint64_t lost = slow->stats().frames_dropped + prompt->stats().frames_dropped;
+    check(slow->stats().frames_dropped > 40000u && prompt->stats().frames_dropped < 1000u, "only the slow reader loses sound");
+    check(taps.frames_dropped() == lost && taps.frames_dropped() == lost, "each loss is counted once");
+    slow.reset();
+    check(taps.frames_dropped() == lost, "a loss stays counted");
+}
+
 void test_device() {
     std::atomic<bool> stop{false};
     std::thread player([&] { play_quiet_tone(stop); });
@@ -241,6 +266,7 @@ int main(int argument_count, char **arguments) {
         test_conversion();
         test_prime_and_underrun();
         test_overflow();
+        test_taps();
     } else if (scenario == "late_bursts") {
         test_late_bursts();
     } else if (scenario == "drift_none") {

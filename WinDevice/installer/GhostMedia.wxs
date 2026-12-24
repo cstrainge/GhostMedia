@@ -41,7 +41,6 @@
       <ComponentGroupRef Id="Licenses" />
       <Component Id="Shortcuts" Directory="MenuFolder" Guid="5B7F7A44-2B0E-4C39-8E4B-0E5E9A6B1F02">
         <Shortcut Id="AppShortcut" Name="GhostMedia" Target="[#App]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
-        <Shortcut Id="PairShortcut" Name="Pair GhostMedia with a server" Target="[#Pair]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
         <RemoveFolder Id="RemoveMenu" On="uninstall" />
         <!-- Windows Installer's rules ask for a per-user key with shortcuts. -->
         <RegistryValue Root="HKCU" Key="Software\GhostMedia" Name="Shortcuts" Type="integer" Value="1" KeyPath="yes" />
@@ -54,9 +53,6 @@
         <!-- Other computers connect to this one, but only from the same network. -->
         <fw:FirewallException Id="AppTcp" Name="GhostMedia (TCP)" Program="[#App]" Protocol="tcp" Scope="localSubnet" Profile="all" />
         <fw:FirewallException Id="AppUdp" Name="GhostMedia (UDP)" Program="[#App]" Protocol="udp" Scope="localSubnet" Profile="all" />
-      </Component>
-      <Component>
-        <File Id="Pair" Source="$(Stage)\GhostMediaPair.exe" KeyPath="yes" />
       </Component>
       <Component><File Id="Setup" Source="$(Stage)\GhostMediaSetup.exe" /></Component>
       <Component><File Source="$(Stage)\libcrypto-3-x64.dll" /></Component>
@@ -117,7 +113,7 @@
     <WixVariable Id="WixUILicenseRtf" Value="$(Stage)\license.rtf" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start GhostMedia" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
-    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Click the GhostMedia icon near the clock, then Pair with a server. Choose GhostMedia as the PC's sound output to hear it on the server." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Click the GhostMedia icon near the clock, then Pair with a computer. Choose GhostMedia as the PC's sound output to hear it on the other computer." />
     <Property Id="WixShellExecTarget" Value="[#App]" />
     <CustomAction Id="StartApp" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />

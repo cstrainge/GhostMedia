@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -53,6 +54,27 @@ private:
     double average_fill_ = 0.0;
     uint32_t packets_since_adjustment_ = 0u;
     CaptureStats stats_;
+};
+
+// The same sound for several readers, each at its own pace.
+class CaptureTaps {
+public:
+    // Lasts until its reader lets it go.
+    std::shared_ptr<CaptureQueue> add();
+    void push(const float *samples, size_t frames);
+    void clear();
+    // What readers lost so far because they fell behind.
+    uint64_t frames_dropped();
+
+private:
+    struct Tap {
+        std::weak_ptr<CaptureQueue> queue;
+        uint64_t counted = 0u;
+    };
+
+    std::mutex mutex_;
+    std::vector<Tap> taps_;
+    uint64_t dropped_ = 0u;
 };
 
 // Float to signed 16-bit conversion exactly as docs/05 defines it.

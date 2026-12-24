@@ -72,31 +72,17 @@ private:
 }
 
 std::unique_ptr<AudioSource> LoopbackSource::tap() {
-    auto queue = std::make_shared<CaptureQueue>();
-    const std::lock_guard lock(taps_mutex_);
-    std::erase_if(taps_, [](const auto &each) { return each.expired(); });
-    taps_.push_back(queue);
-    return std::make_unique<Tap>(std::move(queue));
+    return std::make_unique<Tap>(taps_.add());
 }
 
 void LoopbackSource::push(const float *samples, size_t frames) {
     queue_.push(samples, frames);
-    const std::lock_guard lock(taps_mutex_);
-    for (const auto &each : taps_) {
-        if (const auto queue = each.lock()) {
-            queue->push(samples, frames);
-        }
-    }
+    taps_.push(samples, frames);
 }
 
 void LoopbackSource::clear() {
     queue_.clear();
-    const std::lock_guard lock(taps_mutex_);
-    for (const auto &each : taps_) {
-        if (const auto queue = each.lock()) {
-            queue->clear();
-        }
-    }
+    taps_.clear();
 }
 
 void LoopbackSource::render(uint64_t, PcmPacket &packet) {

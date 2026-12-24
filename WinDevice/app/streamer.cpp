@@ -279,7 +279,7 @@ void Streamer::stream_while_paired() {
         log(std::string("other computers cannot find this one: ") + error.what()); // This one can find them.
     }
 
-    CaptureStats minute = sound.stats();
+    uint64_t dropped = sound.tap_frames_dropped();
     for (int step = 1; !quit_; ++step) {
         std::this_thread::sleep_for(milliseconds(50));
         if (const HubChoices now = choices(); now != chosen) {
@@ -304,11 +304,11 @@ void Streamer::stream_while_paired() {
             }
         }
         if (step % 1'200 == 0) {
-            const CaptureStats now = sound.stats();
-            if (now.frames_dropped != minute.frames_dropped) {
-                log("last minute: dropped frames " + std::to_string(now.frames_dropped - minute.frames_dropped));
+            const uint64_t now = sound.tap_frames_dropped();
+            if (now != dropped) {
+                log("last minute: dropped frames " + std::to_string(now - dropped));
             }
-            minute = now;
+            dropped = now;
         }
     }
 }
