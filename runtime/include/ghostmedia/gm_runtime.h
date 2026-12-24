@@ -115,6 +115,9 @@ gm_status gm_runtime_tcp_peer_ipv4(const gm_runtime_tcp_socket *socket, char *ho
  * slow network blocks the sender instead of building up delay. */
 gm_status gm_runtime_tcp_set_low_latency(gm_runtime_tcp_socket *connection,
                                          uint32_t send_buffer_bytes);
+/* The time limit for each operation on a connection. gm_runtime_tcp_accept sets it to its own
+ * waiting time, which is often too short for that. */
+gm_status gm_runtime_tcp_set_timeout(gm_runtime_tcp_socket *connection, uint32_t timeout_ms);
 void gm_runtime_tcp_socket_destroy(gm_runtime_tcp_socket *socket);
 
 /* IPv4-only datagram adapter used by the Phase 3 command-line slice. The

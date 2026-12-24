@@ -2,6 +2,7 @@
 
 #include "audio_streams.h"
 #include "member_channel.h"
+#include "member_network.h"
 
 #include <algorithm>
 #include <atomic>
@@ -684,6 +685,145 @@ void test_audio_path() {
     check(!pair.opener->over && !pair.acceptor->over, "the session goes on");
 }
 
+// A whole computer: it finds others by address, and keeps one session with each.
+class Node {
+public:
+    using Addresses = std::vector<ServerAddress>;
+    struct Shared { // What the network search would find.
+        std::mutex mutex;
+        std::map<std::string, ServerAddress> addresses;
+    };
+
+    Node(const Computer &self, Shared &shared, SignedGroup::Ptr group, uint8_t boot, std::function<void(MemberNetworkConfig &, GroupHolder &)> adjust = {})
+        : groups(std::move(group)), self_(self), shared_(shared) {
+        MemberNetworkConfig config;
+        config.identity = self.identity.get();
+        config.boot_id.fill(boot);
+        config.start = [this](const MemberLink &link) { return std::make_unique<Peer>(*this, link.peer); };
+        config.find = [this](const std::atomic<bool> &) {
+            const std::lock_guard lock(shared_.mutex);
+            Addresses all;
+            for (const auto &[name, address] : shared_.addresses) {
+                all.push_back(address);
+            }
+            return all;
+        };
+        config.log = [this](const std::string &line) { std::cout << self_.name + ": " + line + "\n"; };
+        if (adjust) {
+            adjust(config, groups);
+        }
+        network = std::make_unique<MemberNetwork>(config, groups);
+        const std::lock_guard lock(shared_.mutex);
+        shared_.addresses[self.name] = {"127.0.0.1", network->port()};
+    }
+    ~Node() { network.reset(); }
+
+    int live(const Computer &other) const {
+        const std::lock_guard lock(mutex_);
+        const auto found = live_.find(other.key);
+        return found == live_.end() ? 0 : found->second;
+    }
+    int starts() const { return starts_; }
+    int most() const { return most_; } // With one member at the same time.
+
+    GroupHolder groups;
+    std::unique_ptr<MemberNetwork> network;
+
+private:
+    struct Peer final : MemberPeer {
+        Peer(Node &owner, const MemberKey &key) : node(owner), other(key) {
+            const std::lock_guard lock(node.mutex_);
+            node.most_ = std::max<int>(node.most_, ++node.live_[other]);
+            ++node.starts_;
+        }
+        ~Peer() override {
+            const std::lock_guard lock(node.mutex_);
+            --node.live_[other];
+        }
+        void request(const gm_member_message &) override {}
+        Node &node;
+        const MemberKey other;
+    };
+
+    const Computer &self_;
+    Shared &shared_;
+    mutable std::mutex mutex_;
+    std::map<MemberKey, int> live_;
+    std::atomic<int> starts_{0}, most_{0};
+};
+
+bool meet(const Node &one, const Computer &one_is, const Node &other, const Computer &other_is) { return one.live(other_is) == 1 && other.live(one_is) == 1; }
+
+void test_network_meet() {
+    const Computer a("a"), b("b"), c("c"), stranger("stranger");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b, &c});
+    Node::Shared shared;
+    // It knows them, but they do not know it.
+    Node outside(stranger, shared, make_group(1u, 1u, {&stranger, &a, &b, &c}, false, {}, 9u), 9u);
+    const auto began = Clock::now();
+    Node on_a(a, shared, group, 1u), on_b(b, shared, group, 2u), on_c(c, shared, group, 3u);
+    const auto all = [&] { return meet(on_a, a, on_b, b) && meet(on_a, a, on_c, c) && meet(on_b, b, on_c, c); };
+    check(eventually(all), "everybody meets everybody");
+    std::cout << "all met after " << (Clock::now() - began) / 1ms << " ms\n";
+    std::this_thread::sleep_for(700ms); // Let connections that crossed sort themselves out.
+    check(eventually(all), "and stays");
+    const int starts = on_a.starts() + on_b.starts() + on_c.starts();
+    std::this_thread::sleep_for(1500ms);
+    check(all() && starts == on_a.starts() + on_b.starts() + on_c.starts(), "nothing changes any more");
+    check(on_a.most() == 1 && on_b.most() == 1 && on_c.most() == 1, "never two sessions with one member");
+    check(outside.starts() == 0 && on_a.live(stranger) == 0, "a stranger gets no session");
+    check(on_a.network->connected().size() == 2u, "two others are connected");
+}
+
+void test_network_restart() {
+    const Computer a("a"), b("b");
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b});
+    Node::Shared shared;
+    Node on_a(a, shared, group, 1u);
+    for (uint8_t boot = 2u; boot < 5u; ++boot) {
+        const auto began = Clock::now();
+        Node on_b(b, shared, group, boot);
+        check(eventually([&] { return meet(on_a, a, on_b, b); }), "they meet again");
+        std::cout << "start " << boot - 1 << ": met after " << (Clock::now() - began) / 1ms << " ms\n";
+        std::this_thread::sleep_for(400ms);
+        check(eventually([&] { return meet(on_a, a, on_b, b); }), "and stay");
+    }
+    check(eventually([&] { return on_a.live(b) == 0; }, 2s), "a program that ends says goodbye");
+    check(on_a.most() == 1, "never two at once");
+}
+
+void test_network_change() {
+    const Computer a("a"), b("b"), c("c");
+    Node::Shared shared;
+    const SignedGroup::Ptr group = make_group(1u, 1u, {&a, &b, &c});
+    Node on_a(a, shared, group, 1u), on_b(b, shared, group, 2u), on_c(c, shared, group, 3u);
+    const auto all = [&] { return meet(on_a, a, on_b, b) && meet(on_a, a, on_c, c) && meet(on_b, b, on_c, c); };
+    check(eventually(all), "all meet");
+    check(on_a.groups.offer(make_group(1u, 2u, {&a, &b})) == GM_OK, "the hub removes one");
+    check(eventually([&] { return on_a.live(c) == 0 && on_b.live(c) == 0 && on_c.live(a) == 0 && on_c.live(b) == 0; }), "its sessions end everywhere");
+    std::this_thread::sleep_for(1000ms);
+    check(on_a.live(c) == 0 && on_b.live(c) == 0 && meet(on_a, a, on_b, b), "and do not come back, while the others go on");
+    check(on_a.groups.offer(make_group(1u, 3u, {&a, &b, &c})) == GM_OK, "the hub adds it again");
+    check(eventually(all, 12s), "and all meet again");
+}
+
+void test_network_join() {
+    const Computer hub("hub"), fresh("new");
+    Node::Shared shared;
+    std::atomic<bool> approved{false};
+    Node on_hub(hub, shared, make_group(1u, 1u, {&hub}), 1u, [&](MemberNetworkConfig &config, GroupHolder &groups) {
+        config.approved = [&] { return approved ? std::vector<MemberKey>{fresh.key} : std::vector<MemberKey>{}; };
+        config.admit = [&](const MemberKey &) { return groups.offer(make_group(1u, 2u, {&hub, &fresh})) == GM_OK; };
+    });
+    Node on_new(fresh, shared, nullptr, 2u, [&](MemberNetworkConfig &config, GroupHolder &) { config.approved = [&] { return std::vector<MemberKey>{hub.key}; }; });
+    std::this_thread::sleep_for(700ms);
+    check(on_hub.starts() == 0 && on_new.starts() == 0 && on_new.groups.current() == nullptr, "nothing happens without the hub's approval");
+    approved = true;
+    on_new.network->look_now();
+    check(eventually([&] { return meet(on_hub, hub, on_new, fresh); }, 12s), "then it joins");
+    check(eventually([&] { return on_new.groups.current() != nullptr && on_new.groups.current()->version().revision == 2u; }), "and has the group");
+}
+
 // The probe runs one session with a program on another computer, with a key and a group made
 // only for this. The Mac has the same one, and the steps are the same in both.
 //   probe --identity FOLDER                          prints this end's public key
@@ -962,7 +1102,9 @@ int main(int argc, char **argv) {
     const std::map<std::string, void (*)()> tests{{"group", test_group},       {"connect", test_connect}, {"update", test_update},
                                                   {"takeover", test_takeover}, {"join", test_join},       {"refused", test_refused},
                                                   {"conflict", test_conflict}, {"silence", test_silence}, {"removed", test_removed},
-                                                  {"audio", test_audio},       {"audio_changes", test_audio_changes}, {"audio_path", test_audio_path}};
+                                                  {"audio", test_audio},       {"audio_changes", test_audio_changes}, {"audio_path", test_audio_path},
+                                                  {"network_meet", test_network_meet}, {"network_restart", test_network_restart},
+                                                  {"network_change", test_network_change}, {"network_join", test_network_join}};
     try {
         if (argc > 1 && std::string(argv[1]) == "probe") {
             std::map<std::string, std::string> args;
@@ -973,6 +1115,7 @@ int main(int argc, char **argv) {
             probe(args);
             return failures == 0 ? 0 : 1;
         }
+        check(argc < 2 || tests.count(argv[1]) != 0u, "there is such a test");
         for (const auto &[name, test] : tests) {
             if (argc < 2 || name == argv[1]) {
                 test();
