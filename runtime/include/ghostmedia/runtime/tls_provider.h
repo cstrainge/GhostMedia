@@ -22,18 +22,21 @@ public:
     TlsSession(TlsSession &&) noexcept;
     TlsSession &operator=(TlsSession &&) noexcept;
 
+    // Each takes one or more SPKI digests in a row. Any other key fails the handshake.
     static gm_status create_client(
         gm_runtime_tcp_socket *connection,
         const Ed25519Identity &identity,
-        gm_bytes expected_server_spki,
+        gm_bytes allowed_server_spki,
         std::unique_ptr<TlsSession> &session);
     static gm_status create_server(
         gm_runtime_tcp_socket *connection,
         const Ed25519Identity &identity,
-        gm_bytes expected_client_spki,
+        gm_bytes allowed_client_spki,
         std::unique_ptr<TlsSession> &session);
 
     gm_status handshake();
+    // Who is at the other end. GM_STATE_CONFLICT before a successful handshake.
+    gm_status peer_spki(std::array<uint8_t, GM_SPKI_DIGEST_BYTES> &digest) const;
     gm_status send_all(gm_bytes plaintext);
     gm_status receive(gm_mut_bytes output, size_t &received);
     gm_status receive_within(uint32_t timeout_ms, gm_mut_bytes output, size_t &received);
@@ -51,7 +54,7 @@ private:
         bool server,
         gm_runtime_tcp_socket *connection,
         const Ed25519Identity &identity,
-        gm_bytes expected_peer_spki,
+        gm_bytes allowed_peer_spki,
         std::unique_ptr<TlsSession> &session);
 
     struct Impl;

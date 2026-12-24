@@ -848,6 +848,100 @@ void test_tls_brief_waits() {
     gm_runtime_identity_destroy(server_identity);
 }
 
+// The other end may be any member of a group, and both ends learn which one it is.
+void test_tls_any_of_several_peers() {
+    constexpr size_t kMembers = 4u; // The last one is not on any list.
+    std::array<gm_runtime_identity *, kMembers> members{};
+    std::vector<uint8_t> digests(kMembers * GM_SPKI_DIGEST_BYTES);
+    const auto digest = [&](size_t index) { return digests.data() + index * GM_SPKI_DIGEST_BYTES; };
+    for (size_t index = 0u; index < kMembers; ++index) {
+        check_status(gm_runtime_identity_generate(&members[index]), GM_OK, "a member's identity generates");
+        check_status(gm_runtime_identity_spki_sha256(members[index], {digest(index), GM_SPKI_DIGEST_BYTES}), GM_OK, "and has a digest");
+    }
+    gm_runtime_tcp_socket *listener = nullptr;
+    uint16_t port = 0u;
+    check_status(gm_runtime_tcp_listen_ipv4(0u, 5000u, &listener), GM_OK, "the group listener binds");
+    check_status(gm_runtime_tcp_local_port(listener, &port), GM_OK, "and reports its port");
+
+    const auto connect = [&](size_t client, size_t server, bool client_accepts, bool server_accepts) {
+        const std::string name = std::to_string(client) + " to " + std::to_string(server);
+        gm_status server_status = GM_INTERNAL;
+        std::array<uint8_t, GM_SPKI_DIGEST_BYTES> seen_by_server{};
+        std::thread server_thread([&] {
+            gm_runtime_tcp_socket *socket = nullptr;
+            gm_runtime_tls_session *session = nullptr;
+            server_status = gm_runtime_tcp_accept(listener, 5000u, &socket);
+            // The list is copied, so what happens to the caller's own does not matter.
+            std::vector<uint8_t> list(digests.begin(), digests.end() - GM_SPKI_DIGEST_BYTES);
+            if (server_status == GM_OK) {
+                server_status = gm_runtime_tls_server_create_any(socket, members[server], {list.data(), list.size()}, &session);
+            }
+            std::fill(list.begin(), list.end(), uint8_t{0});
+            if (server_status == GM_OK) {
+                server_status = gm_runtime_tls_handshake(session);
+                const gm_status known = gm_runtime_tls_peer_spki(session, {seen_by_server.data(), seen_by_server.size()});
+                if (server_status != GM_OK && known != GM_STATE_CONFLICT) {
+                    server_status = GM_OK; // Reported below as a refusal that was not one.
+                }
+            }
+            gm_runtime_tls_session_destroy(session);
+            gm_runtime_tcp_socket_destroy(socket);
+        });
+        gm_runtime_tcp_socket *socket = nullptr;
+        gm_runtime_tls_session *session = nullptr;
+        std::array<uint8_t, GM_SPKI_DIGEST_BYTES> seen{};
+        check_status(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &socket), GM_OK, (name + " connects").c_str());
+        check_status(gm_runtime_tls_client_create_any(socket, members[client], {digests.data(), digests.size() - GM_SPKI_DIGEST_BYTES}, &session),
+                     GM_OK, (name + " has a session").c_str());
+        check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_STATE_CONFLICT, (name + " knows nobody yet").c_str());
+        const gm_status client_status = gm_runtime_tls_handshake(session);
+        check((client_status == GM_OK) == client_accepts, (name + ": the client's answer").c_str());
+        if (client_status == GM_OK) {
+            check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_OK, (name + " knows the server").c_str());
+            check(std::memcmp(seen.data(), digest(server), seen.size()) == 0, (name + ": it is the right one").c_str());
+        } else {
+            check_status(gm_runtime_tls_peer_spki(session, {seen.data(), seen.size()}), GM_STATE_CONFLICT, (name + " still knows nobody").c_str());
+        }
+        server_thread.join();
+        check((server_status == GM_OK) == server_accepts, (name + ": the server's answer").c_str());
+        if (server_accepts) {
+            check(std::memcmp(seen_by_server.data(), digest(client), seen_by_server.size()) == 0, (name + ": the server knows the client").c_str());
+        }
+        gm_runtime_tls_session_destroy(session);
+        gm_runtime_tcp_socket_destroy(socket);
+    };
+    connect(0u, 1u, true, true);
+    connect(1u, 2u, true, true);
+    connect(2u, 0u, true, true);
+    // In TLS 1.3 the client is done before the server has judged its certificate.
+    connect(3u, 0u, true, false);
+    connect(0u, 3u, false, false);
+
+    gm_runtime_tcp_socket *socket = nullptr;
+    check_status(gm_runtime_tcp_connect("127.0.0.1", port, 5000u, &socket), GM_OK, "one more connection");
+    gm_runtime_tls_session *session = nullptr;
+    std::vector<uint8_t> many((GM_RUNTIME_TLS_MAX_PEERS + 1u) * GM_SPKI_DIGEST_BYTES, uint8_t{1});
+    const auto refused = [&](size_t size, const char *what) {
+        check_status(gm_runtime_tls_client_create_any(socket, members[0], {many.data(), size}, &session), GM_BAD_ARGUMENT, what);
+        check_status(gm_runtime_tls_server_create_any(socket, members[0], {many.data(), size}, &session), GM_BAD_ARGUMENT, what);
+        check(session == nullptr, what);
+    };
+    refused(0u, "nobody allowed");
+    refused(GM_SPKI_DIGEST_BYTES - 1u, "less than one digest");
+    refused(GM_SPKI_DIGEST_BYTES + 1u, "a digest and a bit");
+    refused(many.size(), "too many");
+    check_status(gm_runtime_tls_client_create(socket, members[0], {many.data(), 2u * GM_SPKI_DIGEST_BYTES}, &session), GM_BAD_ARGUMENT,
+                 "the call for one key takes only one");
+    check_status(gm_runtime_tls_client_create_any(socket, members[0], {many.data(), many.size() - GM_SPKI_DIGEST_BYTES}, &session), GM_OK,
+                 "a full list");
+    gm_runtime_tls_session_destroy(session);
+    gm_runtime_tcp_socket_destroy(socket);
+    gm_runtime_tcp_socket_destroy(listener);
+    for (gm_runtime_identity *member : members) {
+        gm_runtime_identity_destroy(member);
+    }
+}
+
 void test_tls_handshake_reports_rejection() {
     std::unique_ptr<ghostmedia::runtime::Ed25519Identity> client_identity;
     std::unique_ptr<ghostmedia::runtime::Ed25519Identity> server_identity;
@@ -990,6 +1084,7 @@ int main() {
     test_tls13_over_runtime_tcp();
     test_tls_brief_waits();
     test_tls_handshake_reports_rejection();
+    test_tls_any_of_several_peers();
     test_udp_loopback_and_randomness();
 
     if (failures != 0) {

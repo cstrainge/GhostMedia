@@ -34,6 +34,26 @@ gm_status copy_output(const std::vector<uint8_t> &source, gm_mut_bytes output, s
     }
     return GM_OK;
 }
+
+template <typename Create>
+gm_status create_session(Create create, gm_runtime_tcp_socket *connection, const gm_runtime_identity *identity,
+                         gm_bytes allowed_spki, gm_runtime_tls_session **out_session) {
+    if (identity == nullptr || !identity->value || out_session == nullptr) {
+        return GM_BAD_ARGUMENT;
+    }
+    *out_session = nullptr;
+    std::unique_ptr<ghostmedia::runtime::TlsSession> session;
+    if (const gm_status status = create(connection, *identity->value, allowed_spki, session); status != GM_OK) {
+        return status;
+    }
+    auto handle = std::unique_ptr<gm_runtime_tls_session>(new (std::nothrow) gm_runtime_tls_session());
+    if (!handle) {
+        return GM_INTERNAL;
+    }
+    handle->value = std::move(session);
+    *out_session = handle.release();
+    return GM_OK;
+}
 }
 
 extern "C" {
@@ -286,58 +306,48 @@ gm_status gm_runtime_tls13_exporter_pair(const gm_runtime_identity *client_ident
     return status;
 }
 
+gm_status gm_runtime_tls_client_create_any(gm_runtime_tcp_socket *connection,
+                                           const gm_runtime_identity *identity,
+                                           gm_bytes allowed_server_spki,
+                                           gm_runtime_tls_session **out_session) {
+    return create_session(ghostmedia::runtime::TlsSession::create_client, connection, identity, allowed_server_spki, out_session);
+}
+
+gm_status gm_runtime_tls_server_create_any(gm_runtime_tcp_socket *connection,
+                                           const gm_runtime_identity *identity,
+                                           gm_bytes allowed_client_spki,
+                                           gm_runtime_tls_session **out_session) {
+    return create_session(ghostmedia::runtime::TlsSession::create_server, connection, identity, allowed_client_spki, out_session);
+}
+
 gm_status gm_runtime_tls_client_create(gm_runtime_tcp_socket *connection,
                                        const gm_runtime_identity *identity,
                                        gm_bytes expected_server_spki,
                                        gm_runtime_tls_session **out_session) {
-    if (identity == nullptr || !identity->value || out_session == nullptr) {
-        return GM_BAD_ARGUMENT;
-    }
-    *out_session = nullptr;
-    std::unique_ptr<ghostmedia::runtime::TlsSession> session;
-    const gm_status status = ghostmedia::runtime::TlsSession::create_client(
-        connection,
-        *identity->value,
-        expected_server_spki,
-        session);
-    if (status != GM_OK) {
-        return status;
-    }
-    auto handle = std::unique_ptr<gm_runtime_tls_session>(
-        new (std::nothrow) gm_runtime_tls_session());
-    if (!handle) {
-        return GM_INTERNAL;
-    }
-    handle->value = std::move(session);
-    *out_session = handle.release();
-    return GM_OK;
+    return expected_server_spki.size == GM_SPKI_DIGEST_BYTES
+        ? gm_runtime_tls_client_create_any(connection, identity, expected_server_spki, out_session)
+        : GM_BAD_ARGUMENT;
 }
 
 gm_status gm_runtime_tls_server_create(gm_runtime_tcp_socket *connection,
                                        const gm_runtime_identity *identity,
                                        gm_bytes expected_client_spki,
                                        gm_runtime_tls_session **out_session) {
-    if (identity == nullptr || !identity->value || out_session == nullptr) {
+    return expected_client_spki.size == GM_SPKI_DIGEST_BYTES
+        ? gm_runtime_tls_server_create_any(connection, identity, expected_client_spki, out_session)
+        : GM_BAD_ARGUMENT;
+}
+
+gm_status gm_runtime_tls_peer_spki(const gm_runtime_tls_session *session, gm_mut_bytes output) {
+    if (session == nullptr || !session->value || output.data == nullptr || output.size != GM_SPKI_DIGEST_BYTES) {
         return GM_BAD_ARGUMENT;
     }
-    *out_session = nullptr;
-    std::unique_ptr<ghostmedia::runtime::TlsSession> session;
-    const gm_status status = ghostmedia::runtime::TlsSession::create_server(
-        connection,
-        *identity->value,
-        expected_client_spki,
-        session);
-    if (status != GM_OK) {
-        return status;
+    std::array<uint8_t, GM_SPKI_DIGEST_BYTES> digest{};
+    const gm_status status = session->value->peer_spki(digest);
+    if (status == GM_OK) {
+        std::memcpy(output.data, digest.data(), digest.size());
     }
-    auto handle = std::unique_ptr<gm_runtime_tls_session>(
-        new (std::nothrow) gm_runtime_tls_session());
-    if (!handle) {
-        return GM_INTERNAL;
-    }
-    handle->value = std::move(session);
-    *out_session = handle.release();
-    return GM_OK;
+    return status;
 }
 
 gm_status gm_runtime_tls_handshake(gm_runtime_tls_session *session) {
