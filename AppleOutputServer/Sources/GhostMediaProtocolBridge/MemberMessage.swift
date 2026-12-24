@@ -31,13 +31,15 @@ public struct MemberDevice: Equatable, Sendable {
 
 /// Everything that `device.list` tells about a computer.
 public struct MemberDeviceList: Equatable, Sendable {
+    /// What the computer calls itself.
+    public var name: String
     public var devices: [MemberDevice]
     /// Whether the computer can be controlled, and whether its clipboard can take part.
     public var input: MemberDevice.State
     public var clipboard: MemberDevice.State
 
-    public init(devices: [MemberDevice], input: MemberDevice.State, clipboard: MemberDevice.State) {
-        (self.devices, self.input, self.clipboard) = (devices, input, clipboard)
+    public init(name: String, devices: [MemberDevice], input: MemberDevice.State, clipboard: MemberDevice.State) {
+        (self.name, self.devices, self.input, self.clipboard) = (name, devices, input, clipboard)
     }
 }
 
@@ -211,6 +213,8 @@ public struct MemberMessage: Sendable {
             }
         }
     }
+    /// Empty in a message that holds no list.
+    public var computerName: String { fixedText(raw.name) }
     /// Nil in a message that holds no list.
     public var inputState: MemberDevice.State? { MemberDevice.State(rawValue: raw.input_state) }
     public var clipboardState: MemberDevice.State? { MemberDevice.State(rawValue: raw.clipboard_state) }
@@ -218,6 +222,7 @@ public struct MemberMessage: Sendable {
     /// Fills in the answer to a `device.list` that asked for what comes after an ID.
     public mutating func setDevices(from all: MemberDeviceList, after: UInt64) throws {
         (raw.input_state, raw.clipboard_state) = (all.input.rawValue, all.clipboard.rawValue)
+        try setFixedText(&raw.name, to: all.name)
         let rest = all.devices.filter { $0.id > after }.sorted { $0.id < $1.id }
         let listed = try rest.prefix(Self.maximumDevices).map { device in
             var entry = gm_member_device()

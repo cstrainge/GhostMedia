@@ -4,6 +4,25 @@ import GhostMediaCursor
 import GhostMediaProtocolBridge
 import os
 
+/// Decides about keys that macOS has counted but the tap has not shown yet. The tap can be a
+/// little later than the count.
+struct UnseenKeys {
+    static let patience = 0.25
+    private var deadline: Double?
+
+    /// True once it is clear that the tap cannot see keys, so that this may be the Mac's own.
+    mutating func isPress(isCounted: Bool, seesKeys: Bool, at now: Double) -> Bool {
+        guard !seesKeys else {
+            deadline = nil
+            return false
+        }
+        if isCounted, deadline == nil { deadline = now + Self.patience }
+        guard let time = deadline, now >= time else { return false }
+        deadline = nil
+        return true
+    }
+}
+
 /// What the target needs to know about this Mac. Answers that are slow to get are kept for a
 /// moment. Safe to call from any thread.
 public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
@@ -41,6 +60,7 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
     private var isLockedInPlace = false
     private var nudgedAt = -Double.infinity
     private var keyCount: UInt32 = 0
+    private var unseenKeys = UnseenKeys()
     private let waker = DisplayWaker()
 
     public init() {
@@ -80,6 +100,7 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         guard isControlled else { return lock.withLock { waker.end() } }
         lock.withLock {
             keyCount = Self.keyPresses
+            unseenKeys = UnseenKeys()
             readHidden()
             (isLockedInPlace, nudgedAt) = (false, -.infinity)
             waker.begin()
@@ -92,7 +113,10 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
             // The count may include our own keys, so it is only for when they cannot be told
             // apart. Then the first key ends control, which is annoying but safe.
             let count = Self.keyPresses
-            if count != keyCount, !watcher.seesKeys { input.isPressed = true }
+            if unseenKeys.isPress(isCounted: count != keyCount, seesKeys: watcher.seesKeys, at: Self.now) {
+                input.isPressed = true
+                watcher.startOver()
+            }
             keyCount = count
         }
         return input
@@ -203,6 +227,7 @@ private final class LocalMouseWatcher: @unchecked Sendable {
     private var input = LocalInput()
     private var isNudging = false
     private var unmarkedRepeats = 0
+    private var hasSeenKey = false  // Anybody's, since control began.
     private var nudged: CGVector?
 
     private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "input")
@@ -226,7 +251,21 @@ private final class LocalMouseWatcher: @unchecked Sendable {
     }
 
     /// Whether it is running and macOS lets it see keys. Needs Accessibility or Input Monitoring.
-    var seesKeys: Bool { lock.withLock { tap != nil } && CGPreflightListenEventAccess() }
+    /// macOS may keep answering no to an app that got the permission while it was running, so a
+    /// key that has arrived counts for more than the answer.
+    var seesKeys: Bool {
+        let (isRunning, hasSeenKey) = lock.withLock { (tap != nil, hasSeenKey) }
+        return isRunning && (hasSeenKey || CGPreflightListenEventAccess())
+    }
+
+    /// Watches anew the next time, because this tap does not see keys.
+    func startOver() {
+        lock.withLock {
+            guard let old = tap else { return }
+            (tap, isStarted) = (nil, false)
+            CFMachPortInvalidate(old)  // Its thread ends with it.
+        }
+    }
 
     func take() -> LocalInput {
         lock.withLock {
@@ -243,7 +282,7 @@ private final class LocalMouseWatcher: @unchecked Sendable {
             if !isWatching, unmarkedRepeats > 0 {
                 Self.log.notice("ignored \(self.unmarkedRepeats) key repeats without our mark")
             }
-            unmarkedRepeats = 0
+            (unmarkedRepeats, hasSeenKey) = (0, false)
             guard isWatching, !isStarted else { return false }
             isStarted = true
             return true
@@ -284,6 +323,7 @@ private final class LocalMouseWatcher: @unchecked Sendable {
 
     private func saw(_ type: CGEventType, _ event: CGEvent) {
         lock.withLock {
+            if type == .keyDown || type == .flagsChanged { hasSeenKey = true }
             switch type {
             case .tapDisabledByTimeout, .tapDisabledByUserInput:
                 if let tap { CGEvent.tapEnable(tap: tap, enable: isWatching) }

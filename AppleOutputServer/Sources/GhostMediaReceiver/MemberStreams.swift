@@ -8,6 +8,8 @@ import GhostMediaVideo
 struct MemberDevices {
     /// Everything that `device.list` shows, as it is now.
     var list: () -> [MemberDevice] = { [] }
+    /// What this computer calls itself. The user may change it at any time.
+    var name: () -> String = ComputerName.current
     var microphone: (any MicrophoneSource)?
     var camera: LiveCamera?
     var clipboard: LiveClipboard?
@@ -404,7 +406,7 @@ final class MemberStreams: MemberHandler {
             }
         }
         return MemberDeviceList(
-            devices: all, input: devices.input?.deviceState ?? .missing,
+            name: devices.name(), devices: all, input: devices.input?.deviceState ?? .missing,
             clipboard: devices.clipboard.map { $0.isPermitted ? .ready : .stopped } ?? .missing)
     }
 
