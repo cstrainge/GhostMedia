@@ -19,7 +19,7 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse }
 New-Item -ItemType Directory -Force "$stage\driver", "$stage\licenses" | Out-Null
 
 Copy-Item "$build\WinDevice\app\Release\GhostMedia.exe", "$build\WinDevice\app\Release\libcrypto-3-x64.dll",
-    "$build\WinDevice\app\Release\libssl-3-x64.dll", "$build\WinDevice\tools\pair\Release\GhostMediaPair.exe",
+    "$build\WinDevice\app\Release\libssl-3-x64.dll",
     "$build\WinDevice\installer\Release\GhostMediaSetup.exe", "$build\WinDevice\camera\Release\GhostMediaCamera.dll",
     "$root\assets\icon\ghostmedia.ico" $stage
 

@@ -176,11 +176,14 @@ the camera while it runs. Both play the PC's sound, so the other computer can he
 
 ## Pairing
 
-Run `GhostMediaPair` (in `tools/pair/`) once, in a terminal. It shows this PC's ID, asks
-for the Mac's ID, and saves the Mac as trusted after you compare the ID and approve it.
-Enter this PC's ID on the Mac as well. Later connections need no approval.
-`GhostMediaPair show` prints both IDs. `GhostMediaPair forget` removes the pairing, and
-a running client stops within a second or so.
+Click the GhostMedia icon near the clock, then **Pair with a computer...**. The window shows this
+PC's ID with a Copy button. Paste the other computer's ID, check that it is the one shown there,
+and click Pair. Enter this PC's ID on the other computer as well. Later connections need no
+approval. Forget in the same window removes the pairing, and the app stops within a second or so.
+
+For development without the app, `GhostMediaPair` (in `tools/pair/`) does the same in a terminal:
+`GhostMediaPair show` prints both IDs and `GhostMediaPair forget` removes the pairing. It is not
+installed.
 
 `GhostMediaWinPairing` under `pairing/` keeps this PC's private key and the pairing in
 `%LOCALAPPDATA%\GhostMedia`, encrypted with DPAPI for the current Windows user. A

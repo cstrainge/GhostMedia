@@ -1,6 +1,7 @@
 // The GhostMedia tray app: streams this PC's audio to the paired server while it runs.
 
 #include "desk_window.h"
+#include "pair_window.h"
 #include "pairing_store.h"
 #include "release_guard.h"
 #include "streamer.h"
@@ -164,7 +165,7 @@ void show_menu(HWND window) {
     AppendMenuW(menu, MF_STRING | (allows_control() ? MF_CHECKED : 0u), kAllowControl, L"Let the server control this PC");
     AppendMenuW(menu, MF_STRING | (shares_clipboard() ? MF_CHECKED : 0u), kShareClipboard, L"Share my clipboard");
     AppendMenuW(menu, MF_STRING, kArrange, L"Arrange monitors...");
-    AppendMenuW(menu, MF_STRING, kPair, L"Pair with a server...");
+    AppendMenuW(menu, MF_STRING, kPair, L"Pair with a computer...");
     AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING, kQuit, L"Quit");
@@ -203,9 +204,10 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
         } else if (LOWORD(wide) == kOpenLog) {
             ShellExecuteW(window, L"open", log_file->path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         } else if (LOWORD(wide) == kPair) {
-            const std::filesystem::path tool = program_path().parent_path() / L"GhostMediaPair.exe";
-            if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", tool.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
-                MessageBoxW(window, L"GhostMediaPair.exe is missing.", kName, MB_ICONERROR);
+            try {
+                (void)open_pair_window(GetModuleHandleW(nullptr), PairingStore::for_current_user());
+            } catch (const std::exception &error) { // Such as an identity that cannot be read.
+                MessageBoxW(window, widen(error.what()).c_str(), kName, MB_ICONERROR);
             }
         } else if (LOWORD(wide) == kQuit) {
             DestroyWindow(window);
@@ -298,10 +300,14 @@ int run(HINSTANCE instance) {
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0u, 0u) > 0) {
+        if (pair_window_takes(message)) {
+            continue;
+        }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
     close_desk_window();
+    close_pair_window();
     const bool clean = !streamer || streamer->stop(std::chrono::seconds(3));
     log_file->write(clean ? "GhostMedia stopped" : "GhostMedia stopped without closing the session");
     if (!clean) {
