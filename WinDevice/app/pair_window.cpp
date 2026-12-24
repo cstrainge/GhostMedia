@@ -5,6 +5,9 @@
 #include <optional>
 #include <string>
 
+// Gives this program's buttons and boxes the present look of Windows.
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
 namespace ghostmedia::win {
 namespace {
 
@@ -56,7 +59,7 @@ public:
         own_id_ = add(L"EDIT", in_groups(encode_peer_id(own_)), ES_MULTILINE | ES_READONLY, kPairOwnId);
         copy_ = add(L"BUTTON", L"Copy", WS_TABSTOP, kCopy);
         other_title_ = add(L"STATIC", L"The other computer's ID", 0u, 0);
-        help_ = add(L"STATIC", L"Copy it from GhostMedia on the other computer, and enter this PC's ID there.", 0u, 0);
+        help_ = add(L"STATIC", L"Paste the ID that GhostMedia shows there. Enter this PC's ID there too.", 0u, 0);
         other_id_ = add(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | WS_BORDER | WS_TABSTOP, kPairOtherId);
         hint_ = add(L"STATIC", L"", 0u, kPairHint);
         status_ = add(L"STATIC", L"", 0u, kStatus);
