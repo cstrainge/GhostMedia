@@ -5,7 +5,10 @@ import Observation
 @MainActor
 @Observable
 public final class OutputServerModel {
+    /// Without health, because each change makes macOS redraw the menu bar icon, which is costly.
     public private(set) var snapshot = OutputServerSnapshot(state: .stopped)
+    /// Changes every second while sound plays. Only an open window shows it.
+    public private(set) var health: OutputServerHealth?
     public private(set) var pairing: PairingStatus?
     public private(set) var pairingError: String?
     /// Shown prominently, for example while public test keys are in use.
@@ -33,7 +36,13 @@ public final class OutputServerModel {
         await loadPairing()
         let snapshots = service.snapshots()
         await service.start()
-        for await snapshot in snapshots { self.snapshot = snapshot }
+        for await snapshot in snapshots { show(snapshot) }
+    }
+
+    func show(_ next: OutputServerSnapshot) {
+        if health != next.health { health = next.health }
+        let next = next.withoutHealth
+        if snapshot != next { snapshot = next }
     }
 
     public func togglePause() { service?.setPaused(!snapshot.isPaused) }

@@ -350,18 +350,19 @@ final class MemberMedia: HubSession, @unchecked Sendable {
         else { return false }
         guard let payload = open(received, &receiver.keys.epochs[index], receiver.keys.epochs[index].forward)
         else { return false }
-        if header.kind == .pathChallenge {
-            receivers[id] = receiver
-            guard payload.count == 12 else { return false }
-            if send(.pathResponse, payload, on: id, epoch: header.keyEpoch) { metrics.challengesAnswered += 1 }
-            return true
-        }
+        // Challenges are numbered like audio, so they count here too.
         if let highest = receiver.keys.epochs[index].highestReceived, header.sequence < highest {
             if metrics.missingPackets > 0 { metrics.missingPackets -= 1 }  // Only delayed.
         } else {
             let highest = receiver.keys.epochs[index].highestReceived ?? header.sequence &- 1
             metrics.missingPackets &+= header.sequence &- highest &- 1
             receiver.keys.epochs[index].highestReceived = header.sequence
+        }
+        if header.kind == .pathChallenge {
+            receivers[id] = receiver
+            guard payload.count == 12 else { return false }
+            if send(.pathResponse, payload, on: id, epoch: header.keyEpoch) { metrics.challengesAnswered += 1 }
+            return true
         }
         // The first audio under new keys shows that the sender uses them.
         receiver.keys.use(header.keyEpoch, oldOnesExpireAt: now + timing.rekeyGrace)

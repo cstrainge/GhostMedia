@@ -131,6 +131,21 @@ private final class Source {
     #expect(metrics[1 - sender].challengesAnswered == 1)
 }
 
+@Test func provingThePathAgainIsNoLostPacket() throws {
+    var timing = MemberMedia.Timing()
+    timing.pathRefresh = 200_000_000
+    let link = try Link(timing: timing)
+    let source = Source()
+    try link.open(from: 1)
+    link.ends[0].send(.start(streamID: 3, firstMediaTimestamp: 0))
+    link.run(milliseconds: 20)
+    link.ends[1].send(.start(streamID: 3, firstMediaTimestamp: nil))
+    link.run(milliseconds: 1_000) { _ in source.play(link.ends[1]) }
+    let metrics = link.finish()
+    #expect(metrics[0].challengesAnswered >= 4 && metrics[0].audioPackets == 200)
+    #expect(metrics[0].missingPackets == 0)
+}
+
 @Test func newKeysTakeOverWithoutALostPacketHoweverSlowTheirProof() throws {
     var timing = MemberMedia.Timing()
     timing.rekeyAfter = 2_000_000_000

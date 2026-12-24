@@ -153,6 +153,20 @@ public struct OutputServerSnapshot: Equatable, Sendable {
         self.capturedAt = capturedAt
     }
 
+    /// The same without what changes every second.
+    public var withoutHealth: OutputServerSnapshot {
+        OutputServerSnapshot(
+            state: state, isPaused: isPaused, microphone: microphone, camera: camera, control: control,
+            clipboard: clipboard, capturedAt: capturedAt)
+    }
+
+    /// Leaves out `capturedAt`, which differs every time.
+    public static func == (a: Self, b: Self) -> Bool {
+        a.state == b.state && a.isPaused == b.isPaused && a.health == b.health
+            && a.microphone == b.microphone && a.camera == b.camera && a.control == b.control
+            && a.clipboard == b.clipboard
+    }
+
     /// The one-line status in MACOS_UX.md.
     public var statusText: String {
         switch state {

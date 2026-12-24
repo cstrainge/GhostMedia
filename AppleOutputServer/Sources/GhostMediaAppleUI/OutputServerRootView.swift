@@ -47,7 +47,7 @@ public struct OutputServerRootView: View {
                         IdentityView(model: model)
                         Divider()
                     }
-                    if let health = model.snapshot.health {
+                    if let health = model.health {
                         healthGrid(health)
                         Divider()
                     }
