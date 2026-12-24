@@ -130,4 +130,42 @@ void CaptureQueue::discard(size_t frames) {
     size_ -= frames;
 }
 
+std::shared_ptr<CaptureQueue> CaptureTaps::add() {
+    auto queue = std::make_shared<CaptureQueue>();
+    const std::lock_guard lock(mutex_);
+    std::erase_if(taps_, [](const Tap &each) { return each.queue.expired(); });
+    taps_.push_back({queue});
+    return queue;
+}
+
+void CaptureTaps::push(const float *samples, size_t frames) {
+    const std::lock_guard lock(mutex_);
+    for (const Tap &each : taps_) {
+        if (const auto queue = each.queue.lock()) {
+            queue->push(samples, frames);
+        }
+    }
+}
+
+void CaptureTaps::clear() {
+    const std::lock_guard lock(mutex_);
+    for (const Tap &each : taps_) {
+        if (const auto queue = each.queue.lock()) {
+            queue->clear();
+        }
+    }
+}
+
+uint64_t CaptureTaps::frames_dropped() {
+    const std::lock_guard lock(mutex_);
+    for (Tap &each : taps_) {
+        if (const auto queue = each.queue.lock()) {
+            const uint64_t now = queue->stats().frames_dropped;
+            dropped_ += now - each.counted;
+            each.counted = now;
+        }
+    }
+    return dropped_;
+}
+
 }

@@ -24,11 +24,12 @@ public:
     LoopbackSource &operator=(const LoopbackSource &) = delete;
 
     void render(uint64_t first_frame, PcmPacket &packet) override;
-    CaptureStats stats() const;
+    CaptureStats stats() const; // Of render, not of the taps.
 
     // The same sound for one more stream, at its own pace. Each has to be read by one thread,
     // and may outlive this.
     std::unique_ptr<AudioSource> tap();
+    uint64_t tap_frames_dropped() { return taps_.frames_dropped(); }
 
 private:
     void capture_thread();
@@ -38,8 +39,7 @@ private:
 
     Log log_;
     CaptureQueue queue_;
-    std::mutex taps_mutex_;
-    std::vector<std::weak_ptr<CaptureQueue>> taps_;
+    CaptureTaps taps_;
     std::string last_problem_;
     void *stop_event_ = nullptr;
     std::thread thread_;
