@@ -8,7 +8,8 @@ final class MediaHub: @unchecked Sendable {
     /// Also the longest gap between playout top-ups.
     static let pollMilliseconds: UInt32 = 2
 
-    private let socket: UDPSocket
+    /// Received from only on the hub's thread. Any session may send.
+    let socket: UDPSocket
     /// Used only on the hub's thread.
     let mixer: PlayoutMixer
     private let condition = NSCondition()

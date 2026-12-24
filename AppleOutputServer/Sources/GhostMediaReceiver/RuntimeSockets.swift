@@ -51,14 +51,15 @@ final class TCPSocket {
         return TCPSocket(pointer!)
     }
 
-    /// Returns nil on failure, which includes the wait timing out. The timeout also
+    /// Returns nil on failure, which includes the wait timing out. `ioTimeoutMilliseconds`
     /// applies to later I/O on the connection.
-    func accept(timeoutMilliseconds: UInt32) -> TCPSocket? {
-        var connection: OpaquePointer?
-        guard gm_runtime_tcp_accept(pointer, timeoutMilliseconds, &connection) == GM_OK else {
-            return nil
-        }
-        return connection.map(TCPSocket.init)
+    func accept(timeoutMilliseconds: UInt32, ioTimeoutMilliseconds: UInt32) -> TCPSocket? {
+        var pointer: OpaquePointer?
+        guard gm_runtime_tcp_accept(self.pointer, timeoutMilliseconds, &pointer) == GM_OK,
+            let connection = pointer.map(TCPSocket.init),
+            gm_runtime_tcp_set_timeout(connection.pointer, ioTimeoutMilliseconds) == GM_OK
+        else { return nil }
+        return connection
     }
 
     func localPort() throws -> UInt16 {

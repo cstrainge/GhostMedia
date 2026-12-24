@@ -140,7 +140,7 @@ private final class Station: @unchecked Sendable {
         Thread { [self] in
             do {
                 let streams = MemberStreams(
-                    identity: identity, socket: socket, hub: hub,
+                    identity: identity, hub: hub,
                     devices: devices,
                     mediaTiming: timing, onEvent: { [unowned self] in note("\($0)") })
                 let channel = try MemberChannel(
