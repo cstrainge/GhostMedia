@@ -56,8 +56,8 @@ public enum ReceiverEvent: Equatable, Sendable {
 }
 
 /// Accepts sessions from the paired computers and plays what they send through a sink. Each
-/// computer can have one session. Until sounds are mixed, a device serves the first session
-/// that asks, and the others are told that it is busy.
+/// computer can have one session. Their sounds are mixed. Any other device serves the first
+/// session that asks, and the others are told that it is busy.
 ///
 /// It listens on every IPv4 interface and does not yet react to interface loss or enforce
 /// the 12-hour session limit.
@@ -68,7 +68,6 @@ public final class ReceiverServer: @unchecked Sendable {
     private static let checkMilliseconds: UInt32 = 200
 
     private let configuration: ReceiverConfiguration
-    private let sink: any PlayoutSink
     private let microphone: (any MicrophoneSource)?
     private let camera: LiveCamera?
     private let input: LiveInput?
@@ -115,7 +114,6 @@ public final class ReceiverServer: @unchecked Sendable {
         onVideo: @escaping @Sendable (SecureConnection) -> Void
     ) throws {
         self.configuration = configuration
-        self.sink = sink
         self.microphone = microphone
         self.camera = camera
         self.input = input
@@ -128,7 +126,7 @@ public final class ReceiverServer: @unchecked Sendable {
         udp = try UDPSocket(
             port: configuration.udpPort, timeoutMilliseconds: MediaHub.pollMilliseconds
         )
-        hub = MediaHub(socket: udp)
+        hub = MediaHub(socket: udp, sink: sink)
         let clients = ClientList(configuration.clients)
         self.clients = clients
         acceptor = ConnectionAcceptor(
@@ -210,7 +208,7 @@ public final class ReceiverServer: @unchecked Sendable {
         var cameraNotices: MicrophoneNotices?  // The same rules apply.
 
         defer {
-            for device in LeasedDevice.allCases where device != .speakers {
+            for device in LeasedDevice.allCases {
                 stop(device, for: sessionID)
             }
             if let worker {
@@ -220,8 +218,6 @@ public final class ReceiverServer: @unchecked Sendable {
                     workers.removeAll { $0 === worker }
                 }
             }
-            // Only now is nothing written to the output for this session.
-            leases.release(.speakers, by: sessionID)
         }
 
         while true {
@@ -499,7 +495,7 @@ public final class ReceiverServer: @unchecked Sendable {
                 guard message.role == "win-client", let port = message.udpPort.flatMap(UInt16.init(exactly:))
                 else { throw ReceiverError.unexpectedRequest(message.type) }
                 let created = MediaWorker(
-                    socket: udp, sink: sink, peerHost: host, peerPort: port, sessionID: sessionID,
+                    socket: udp, mixer: hub.mixer, peerHost: host, peerPort: port, sessionID: sessionID,
                     // Runs only while the microphone is started for this session.
                     onMicrophoneExpired: { [microphone] in microphone?.stop() }
                 )
@@ -557,8 +553,6 @@ public final class ReceiverServer: @unchecked Sendable {
                         ),
                         playoutTargetMilliseconds: target
                     ))
-                    // Early, so that the output is ready when the sound starts.
-                    worker?.send(.play(leases.take(.speakers, for: sessionID)))
                 }
                 try sendResult(tls, id: id, [
                     "stream_id": Int(action.streamID), "key_epoch": Int(action.keyEpoch),
@@ -569,11 +563,6 @@ public final class ReceiverServer: @unchecked Sendable {
                 guard let first = message.firstMediaTimestamp.flatMap({ UInt64($0) }) else {
                     throw ReceiverError.unexpectedRequest(message.type)
                 }
-                guard leases.take(.speakers, for: sessionID) else {
-                    try sendError(tls, id: id, code: "RESOURCE_BUSY")
-                    continue
-                }
-                worker?.send(.play(true))
                 worker?.send(.start(firstMediaTimestamp: first))
                 try sendResult(tls, id: id, ["state": "started"])
                 onEvent(.started(firstMediaTimestamp: first))
@@ -583,8 +572,6 @@ public final class ReceiverServer: @unchecked Sendable {
                 onEvent(.stopped)
             case .streamCloseResult:
                 worker?.send(.close)
-                worker?.send(.play(false))
-                leases.release(.speakers, by: sessionID)
                 streamID = 0
                 try sendResult(tls, id: id, ["stream_id": Int(action.streamID), "state": "closed"])
             case .streamRekeyResult:
@@ -635,13 +622,12 @@ public final class ReceiverServer: @unchecked Sendable {
     private func stop(_ device: LeasedDevice, for sessionID: [UInt8]) {
         guard leases.holds(device, sessionID) else { return }
         switch device {
-        case .speakers: break  // The hub's thread has to let go of them first.
         case .microphone: microphone?.stop()
         case .camera: camera?.stop()
         case .input: input?.stop()
         case .clipboard: clipboard?.stop()
         }
-        if device != .speakers { leases.release(device, by: sessionID) }
+        leases.release(device, by: sessionID)
     }
 
     private func deriveEpoch(

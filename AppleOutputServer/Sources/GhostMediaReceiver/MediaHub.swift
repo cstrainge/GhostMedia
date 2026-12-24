@@ -1,4 +1,5 @@
 import Foundation
+import GhostMediaAudio
 import GhostMediaProtocolBridge
 
 /// Owns the UDP socket, and one thread that receives for every session and tops up the
@@ -8,12 +9,17 @@ final class MediaHub: @unchecked Sendable {
     static let pollMilliseconds: UInt32 = 2
 
     private let socket: UDPSocket
+    /// Used only on the hub's thread.
+    let mixer: PlayoutMixer
     private let condition = NSCondition()
     // Guarded by condition.
     private var workers: [MediaWorker] = []
     private var isRunning = false
 
-    init(socket: UDPSocket) { self.socket = socket }
+    init(socket: UDPSocket, sink: any PlayoutSink) {
+        self.socket = socket
+        mixer = PlayoutMixer(output: sink)
+    }
 
     func add(_ worker: MediaWorker) {
         condition.withLock {
@@ -91,6 +97,7 @@ final class MediaHub: @unchecked Sendable {
                 let isAddressee = datagram.map { $0.header.sessionID == worker.sessionID } ?? false
                 if !worker.step(isAddressee ? datagram : nil) { ended.append(worker) }
             }
+            mixer.service()
             guard !ended.isEmpty else { continue }
             condition.withLock {
                 workers.removeAll { worker in ended.contains { $0 === worker } }

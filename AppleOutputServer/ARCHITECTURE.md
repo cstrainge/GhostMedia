@@ -72,7 +72,8 @@ system-default output and reopens when that device or its sample rate changes. E
 route has an epoch and sample rate; writes for an earlier epoch are rejected, so the
 producer must reprime. `PlayoutEngine` runs on one worker: it pulls from the shared
 jitter buffer, resamples to the device rate with a drift correction of at most 300
-ppm, and tops up the ring. `AppleMicrophoneCapture` records the microphone.
+ppm, and tops up the ring. `PlayoutMixer` adds up what several engines write, each at the pace
+of its own sender, and turns the sum down if it is too loud. `AppleMicrophoneCapture` records the microphone.
 
 `GhostMediaVideo` captures the camera and encodes it as H.264.
 
@@ -85,12 +86,15 @@ can release it if the app crashes. `MacInputDesk` tells that a game has locked t
 it, and `PointerPicture` notices one hidden behind an empty picture. `GhostMediaCursor` makes one C call that Swift cannot make.
 
 `GhostMediaReceiver` is the live server that the app runs through `LiveOutputServer`.
-`ReceiverServer` serves one pinned client over TLS and answers control requests.
-`ConnectionAcceptor` lets that client open its video and input connections during a
-session.
+`ReceiverServer` serves the pinned clients over TLS, one session each, and answers control
+requests. `ConnectionAcceptor` lets them open their video and input connections during a
+session. `DeviceLeases` gives the microphone, camera, input and clipboard to one session at
+a time.
 `LiveMicrophone`, `LiveCamera` and `LiveInput` apply the owner's permission, and `LocalPairing` keeps the
-identity and the pairing. `MediaWorker` owns the UDP socket and
-`PlayoutEngine` on one real-time thread, answers path challenges, and sends feedback.
+identity and the pairing. `MediaHub` owns the UDP
+socket and `PlayoutMixer` on one real-time thread, which also runs a `MediaWorker` for each
+session. The worker owns its session's `PlayoutEngine`, answers path challenges, and sends
+feedback.
 It does not yet react to interface loss or enforce the 12-hour session limit.
 `GhostMediaReceiverTool` runs it from the command line with the public test identities.
 

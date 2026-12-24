@@ -1,5 +1,6 @@
 import Foundation
 import GhostMediaAppleSecurity
+@testable import GhostMediaAudio
 import GhostMediaProtocolBridge
 import Testing
 
@@ -11,7 +12,7 @@ private final class Desk {
     let first, second: ClientIdentity
     let server: ReceiverServer
 
-    init() throws {
+    init(sink: any PlayoutSink = SilentOutput()) throws {
         identity = try AppleOutputIdentity.ephemeral()
         first = try ClientIdentity()
         second = try ClientIdentity()
@@ -23,7 +24,7 @@ private final class Desk {
                 ],
                 tcpPort: 0, udpPort: 0
             ),
-            sink: SilentOutput()
+            sink: sink
         )
         for _ in 0..<3 {
             Thread { [server] in
@@ -141,34 +142,63 @@ private final class Speaker {
     #expect(throws: (any Error).self) { _ = try desk.connect(desk.first) }
 }
 
-@Test func speakersInUseAreBusyForTheNextComputerUntilTheyAreFree() throws {
-    let desk = try Desk()
+/// Takes sound at the speed of a real device, and keeps the loudest recent sample.
+private final class ClockedOutput: PlayoutSink, @unchecked Sendable {
+    let route: AudioOutputRoute? = AudioOutputRoute(
+        epoch: 1, sampleRate: 48_000, deviceBufferFrames: 512, deviceLatencyFrames: nil)
+    let underflowEvents: UInt64 = 0
+    private let lock = NSLock()
+    private var written = 0, began: ContinuousClock.Instant?, level: Float = 0
+
+    var bufferedFrames: Int {
+        lock.withLock {
+            guard let began else { return written }
+            return max(0, written - Int((ContinuousClock.now - began) / .microseconds(1) * 0.048))
+        }
+    }
+    func write(_ samples: UnsafeBufferPointer<Float>, epoch: UInt64) -> AudioWriteResult {
+        lock.withLock {
+            written += samples.count / 2
+            level = samples.max() ?? 0
+        }
+        return .written
+    }
+    func beginPlayout(epoch: UInt64) -> Bool {
+        lock.withLock { if began == nil { began = .now } }
+        return true
+    }
+    var latest: Float { lock.withLock { level } }
+}
+
+@Test func soundsFromTwoComputersPlayTogether() throws {
+    let output = ClockedOutput()
+    let desk = try Desk(sink: output)
     let one = try Speaker(desk, desk.first), two = try Speaker(desk, desk.second)
     try one.open()
     try two.open()  // Each session answers its own challenge on the shared socket.
     #expect(try one.start() == nil)
-    #expect(try two.start() == "RESOURCE_BUSY")
-    // The refusal changes nothing for the first, and the second can try again.
-    #expect(try one.start() == nil)
-    #expect(try two.start() == "RESOURCE_BUSY")
-    try one.close()
     #expect(try two.start() == nil)
-}
 
-@Test func speakersAreFreeOnceTheirSessionIsLost() throws {
-    let desk = try Desk()
-    var one: Speaker? = try Speaker(desk, desk.first)
-    let two = try Speaker(desk, desk.second)
-    try one?.open()
-    try two.open()
-    #expect(try one?.start() == nil)
-    one = nil  // The connection closes without a goodbye.
-    var refusal: String? = "RESOURCE_BUSY"
-    for _ in 0..<100 where refusal != nil {
-        refusal = try two.start()
-        if refusal != nil { Thread.sleep(forTimeInterval: 0.01) }
+    // Sends 5 ms packets in real time until the output has the level, for at most 3 s.
+    var time: UInt64 = 0
+    func hear(_ level: Float, from speakers: [(Speaker, Int16)]) throws -> Bool {
+        let began = ContinuousClock.now
+        for packet in 1...600 {
+            for (speaker, sample) in speakers {
+                let bytes = withUnsafeBytes(of: sample.littleEndian) { Data($0) }
+                try speaker.send(.audio, Data((0..<480).flatMap { _ in bytes }), timestamp: time)
+            }
+            time += 240
+            if abs(output.latest - level) < 0.01 { return true }
+            Thread.sleep(forTimeInterval: max(
+                0, 0.005 * Double(packet) - Double((ContinuousClock.now - began) / .microseconds(1)) / 1e6))
+        }
+        return false
     }
-    #expect(refusal == nil)
+    #expect(try hear(0.75, from: [(one, 16_384), (two, 8_192)]))
+    // One leaving does not stop the other.
+    try one.close()
+    #expect(try hear(0.25, from: [(two, 8_192)]))
 }
 
 @Test func aLeaseBelongsToOneSessionUntilItIsReleased() {

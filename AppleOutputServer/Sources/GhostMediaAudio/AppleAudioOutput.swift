@@ -93,6 +93,8 @@ public final class AppleAudioOutput: PlayoutSink, @unchecked Sendable {
         withRoute(epoch: epoch) { ring.flush() } != nil
     }
 
+    public func endPlayout(epoch: UInt64) { _ = flush(epoch: epoch) }
+
     /// Fades the output out or back in within a few tens of milliseconds, without
     /// disturbing its timing.
     public func setQuiet(_ isQuiet: Bool) { ring.setQuiet(isQuiet) }

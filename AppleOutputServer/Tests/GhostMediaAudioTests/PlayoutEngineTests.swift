@@ -60,12 +60,14 @@ func resamplerAppliesItsRateExactly() throws {
 // MARK: - Engine
 
 /// A device that takes fixed-size buffers at its own clock rate.
-private final class SimulatedDevice: PlayoutSink {
+final class SimulatedDevice: PlayoutSink {
     private(set) var route: AudioOutputRoute?
     private(set) var bufferedFrames = 0
     private(set) var underflows = 0
     var underflowEvents: UInt64 { UInt64(underflows) }
     private(set) var peak: Float = 0
+    private(set) var latest: [Float] = []
+    private(set) var isEnded = false
     private let clockPPM: Double
     private var isPlaying = false
     private var taken = 0.0
@@ -95,6 +97,7 @@ private final class SimulatedDevice: PlayoutSink {
         guard epoch == route?.epoch else { return .staleRoute }
         bufferedFrames += samples.count / 2
         for sample in samples { peak = max(peak, abs(sample)) }
+        latest = Array(samples)
         return .written
     }
 
@@ -102,6 +105,10 @@ private final class SimulatedDevice: PlayoutSink {
         guard epoch == route?.epoch else { return false }
         isPlaying = true
         return true
+    }
+
+    func endPlayout(epoch: UInt64) {
+        (isPlaying, isEnded, bufferedFrames) = (false, true, 0)
     }
 
     func advance(to seconds: Double) {
@@ -117,13 +124,15 @@ private final class SimulatedDevice: PlayoutSink {
 }
 
 /// Runs a 48 kHz sender, a network, and the engine against simulated time.
-private struct Simulation {
+struct Simulation {
     let device: SimulatedDevice
     let engine: PlayoutEngine
     var senderPPM = 0.0
     /// Largest random delay added to each packet.
     var networkJitter = 0.0
     var isSending = true
+    /// False if several share the device, and something else advances it.
+    var drivesDevice = true
     private var generator = SeededGenerator(state: 42)
     private var now = 0.0
     private var nextSend = 0.0
@@ -131,10 +140,15 @@ private struct Simulation {
     private var inFlight: [(arrival: Double, timestamp: UInt64)] = []
     private let payload = Data(repeating: 0x20, count: 960)
 
-    init(device: SimulatedDevice, targetMilliseconds: UInt32 = 30) throws {
+    init(
+        device: SimulatedDevice, sink: (any PlayoutSink)? = nil, targetMilliseconds: UInt32 = 30,
+        now: Double = 0
+    ) throws {
         self.device = device
-        engine = try PlayoutEngine(sink: device, playoutTargetMilliseconds: targetMilliseconds)
-        try engine.start(nowNanoseconds: 0)
+        (self.now, nextSend) = (now, now)
+        engine = try PlayoutEngine(
+            sink: sink ?? device, playoutTargetMilliseconds: targetMilliseconds)
+        try engine.start(nowNanoseconds: UInt64(now * 1e9))
     }
 
     /// The worker does not run, while the sender and the device carry on.
@@ -160,13 +174,13 @@ private struct Simulation {
                 )
             }
             inFlight.removeAll { $0.arrival <= now }
-            device.advance(to: now)
+            if drivesDevice { device.advance(to: now) }
             try engine.service(nowNanoseconds: nanoseconds)
         }
     }
 }
 
-private struct SeededGenerator: RandomNumberGenerator {
+struct SeededGenerator: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {
         state &+= 0x9e37_79b9_7f4a_7c15

@@ -1,7 +1,8 @@
 import Foundation
 
-/// What a session can use on this Mac, one session at a time.
-enum LeasedDevice: CaseIterable { case speakers, microphone, camera, input, clipboard }
+/// What a session can use on this Mac, one session at a time. The speakers are not here:
+/// they play every session at once.
+enum LeasedDevice: CaseIterable { case microphone, camera, input, clipboard }
 
 /// Keeps one session from taking over, or stopping, what another one is using. Safe to call
 /// from any thread.

@@ -11,6 +11,12 @@ public protocol PlayoutSink: AnyObject {
     var underflowEvents: UInt64 { get }
     func write(_ samples: UnsafeBufferPointer<Float>, epoch: UInt64) -> AudioWriteResult
     func beginPlayout(epoch: UInt64) -> Bool
+    /// Nobody writes any more. Goes silent without counting that as running out.
+    func endPlayout(epoch: UInt64)
+}
+
+extension PlayoutSink {
+    public func endPlayout(epoch: UInt64) {}
 }
 
 public enum PlayoutError: Error, Equatable, Sendable {

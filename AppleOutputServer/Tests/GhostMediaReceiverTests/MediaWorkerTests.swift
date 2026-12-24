@@ -32,14 +32,13 @@ private final class Client {
         let receiving = try UDPSocket(port: 0, timeoutMilliseconds: MediaHub.pollMilliseconds)
         workerPort = try receiving.localPort()
         let port = try socket.localPort()
+        hub = MediaHub(socket: receiving, sink: NoOutput())
         worker = MediaWorker(
-            socket: receiving, sink: NoOutput(), peerHost: "127.0.0.1",
+            socket: receiving, mixer: hub.mixer, peerHost: "127.0.0.1",
             peerPort: clientIsPeer ? port : port &+ 1, sessionID: sessionID,
             onMicrophoneExpired: onMicrophoneExpired, clock: clock
         )
-        hub = MediaHub(socket: receiving)
         hub.add(worker)
-        worker.send(.play(true))
         worker.send(.open(streamID: 7, epoch: try Self.epoch(1), playoutTargetMilliseconds: 120))
     }
 

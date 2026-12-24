@@ -82,8 +82,6 @@ struct TokenBucket {
 /// snapshots.
 final class MediaWorker: @unchecked Sendable {
     enum Command {
-        /// Whether this session may write to the output. Off at first.
-        case play(Bool)
         case open(streamID: UInt32, epoch: MediaEpoch, playoutTargetMilliseconds: UInt32)
         case rekey(MediaEpoch)
         case start(firstMediaTimestamp: UInt64)
@@ -104,7 +102,7 @@ final class MediaWorker: @unchecked Sendable {
     private static let microphoneQueueLimit = 10
 
     private let socket: UDPSocket
-    private let sink: any PlayoutSink
+    private let mixer: PlayoutMixer  // Used only on the hub's thread.
     private let peerHost: String
     private let peerPort: UInt16
     let sessionID: [UInt8]
@@ -122,8 +120,8 @@ final class MediaWorker: @unchecked Sendable {
     private var failure: String?
 
     // Confined to the hub's thread.
-    private var mayPlay = false
     private var engine: PlayoutEngine?
+    private var channel: (any PlayoutSink)?
     private var speakers: MediaStream?
     private var microphone: MediaStream?
     private var isMicrophoneStarted = false
@@ -136,13 +134,13 @@ final class MediaWorker: @unchecked Sendable {
     private var reported = (played: UInt64(0), concealed: UInt64(0), late: UInt64(0), underflows: UInt64(0))
 
     init(
-        socket: UDPSocket, sink: any PlayoutSink,
+        socket: UDPSocket, mixer: PlayoutMixer,
         peerHost: String, peerPort: UInt16, sessionID: [UInt8],
         onMicrophoneExpired: @escaping @Sendable () -> Void = {},
         clock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
         self.socket = socket
-        self.sink = sink
+        self.mixer = mixer
         self.peerHost = peerHost
         self.peerPort = peerPort
         self.sessionID = sessionID
@@ -177,10 +175,13 @@ final class MediaWorker: @unchecked Sendable {
     /// Does what is due now, with the datagram for this session if one arrived. Returns false
     /// once it is over. The hub calls it every few milliseconds.
     func step(_ received: ReceivedDatagram?) -> Bool {
-        do { return try advance(received) } catch {
+        do {
+            if try advance(received) { return true }
+        } catch {
             lock.withLock { failure = "\(error)" }
-            return false
         }
+        endPlayout()
+        return false
     }
 
     private func advance(_ received: ReceivedDatagram?) throws -> Bool {
@@ -208,8 +209,7 @@ final class MediaWorker: @unchecked Sendable {
         speakers?.expire(now: time)
         microphone?.expire(now: time)
         serviceMicrophone(captured, now: time)
-        // Even a stopped engine writes silence, so only one may service the output.
-        if mayPlay { try engine?.service(nowNanoseconds: time) }
+        try engine?.service(nowNanoseconds: time)
         if firstTimestamp != nil, time >= nextFeedback {
             nextFeedback = time + Self.feedbackInterval
             try sendFeedback()
@@ -221,18 +221,26 @@ final class MediaWorker: @unchecked Sendable {
         return true
     }
 
+    /// Lets the other sessions play on without this one.
+    private func endPlayout() {
+        engine = nil
+        if let channel { mixer.removeChannel(channel) }
+        channel = nil
+    }
+
     private func publish() throws {
-        metrics.playout = try engine?.metrics()
-        metrics.outputUnderflows = sink.underflowEvents
+        if let engine { metrics.playout = try engine.metrics() }  // Else keep the last.
+        metrics.outputUnderflows = mixer.underflowEvents
         lock.withLock { published = metrics }
     }
 
     private func apply(_ command: Command, now: UInt64) throws {
         switch command {
-        case .play(let isAllowed):
-            mayPlay = isAllowed
         case .open(let id, let epoch, let target):
-            engine = try PlayoutEngine(sink: sink, playoutTargetMilliseconds: target)
+            endPlayout()
+            let channel = mixer.addChannel()
+            self.channel = channel
+            engine = try PlayoutEngine(sink: channel, playoutTargetMilliseconds: target)
             speakers = MediaStream(id: id, audioDirection: .windowsToApple, epochs: [epoch])
             firstTimestamp = nil
         case .rekey(let epoch):
@@ -242,7 +250,7 @@ final class MediaWorker: @unchecked Sendable {
             guard firstTimestamp != timestamp else { return }
             firstTimestamp = timestamp
             nextFeedback = now + Self.feedbackInterval
-            reported = (0, 0, 0, sink.underflowEvents)
+            reported = (0, 0, 0, mixer.underflowEvents)
             if let jitter = try engine?.metrics().jitter {
                 reported.played = jitter.playedPackets
                 reported.concealed = jitter.concealedPackets
@@ -254,7 +262,7 @@ final class MediaWorker: @unchecked Sendable {
             try engine?.stop()
         case .close:
             firstTimestamp = nil
-            try engine?.stop()
+            endPlayout()
             speakers = nil  // Drops the keys.
         case .openMicrophone(let id, let epoch):
             microphone = MediaStream(id: id, audioDirection: .appleToWindows, epochs: [epoch])
@@ -377,14 +385,14 @@ final class MediaWorker: @unchecked Sendable {
         else { return }
         let state = try engine.metrics()
         let jitter = state.jitter
-        let underflows = sink.underflowEvents
+        let underflows = mixer.underflowEvents
         let concealed = jitter.concealedPackets - reported.concealed
         let expected = concealed + jitter.playedPackets - reported.played
         let late = jitter.latePackets - reported.late
         func permille(_ part: UInt64) -> UInt16 {
             expected == 0 ? 0 : UInt16(min(1_000, part * 1_000 / expected))
         }
-        var flags: UInt32 = sink.route != nil ? 1 : 0
+        var flags: UInt32 = mixer.route != nil ? 1 : 0
         if underflows != reported.underflows { flags |= 2 }
 
         var payload = Data()
