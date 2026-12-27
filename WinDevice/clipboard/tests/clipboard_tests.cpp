@@ -277,6 +277,13 @@ void test_images() {
     check(pair.other_pastes(GM_CLIPBOARD_PNG) == png, "a picture goes out as PNG");
     check(pair.announced({{named(L"PNG"), png}}, kImage) && pair.other_pastes(GM_CLIPBOARD_PNG) == png, "a PNG goes out unchanged");
 
+    for (const UINT file : {static_cast<UINT>(CF_HDROP), named(L"FileGroupDescriptorW")}) {
+        check(pair.announced({{CF_UNICODETEXT, wide(L"C:\\picture.png")}, {file, Bytes(64u)}}, kImage, picture(301, 200)),
+              "a picture that comes with a file is announced without the name");
+        check(pair.other_pastes(GM_CLIPBOARD_PNG) == png, "and goes out");
+        check(pair.other_pastes(GM_CLIPBOARD_TEXT).empty(), "but the name does not");
+    }
+
     const uint32_t before = pair.other.reads;
     pair.other_copies({{GM_CLIPBOARD_PNG, png}});
     check(eventually([] { return here(CF_DIB) && here(named(L"PNG")); }), "their picture arrives");

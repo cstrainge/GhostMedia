@@ -347,7 +347,8 @@ Version 1 carries plain text and PNG images. Files and rich text are left for la
   monitoring, as password managers do, is announced as an empty `offer`. The other computer
   then no longer offers the previous copy, and learns nothing about the new one.
 - Copied files are announced as an empty `offer` too, even if the clipboard also has their
-  names as text or their icon.
+  names as text or their icon. On Windows, a copy that has both a file and a picture is
+  announced as the picture alone: browsers copy pictures that way, and Explorer adds no icon.
 - A computer never announces what it put on its own clipboard for the other one, so copies
   cannot loop.
 - Received content is marked as local to the computer where the platform allows it, so that

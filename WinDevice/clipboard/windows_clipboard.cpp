@@ -250,8 +250,7 @@ struct WindowsClipboard::Impl {
     // Everything uncertain counts as private.
     uint32_t shareable() const {
         const OpenedClipboard opened(self);
-        if (!opened || IsClipboardFormatAvailable(formats.excluded) || IsClipboardFormatAvailable(formats.ignored) ||
-            IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(formats.virtual_files)) {
+        if (!opened || IsClipboardFormatAvailable(formats.excluded) || IsClipboardFormatAvailable(formats.ignored)) {
             return 0u;
         }
         for (const UINT flag : {formats.in_history, formats.in_cloud}) {
@@ -264,7 +263,9 @@ struct WindowsClipboard::Impl {
                 }
             }
         }
-        return (IsClipboardFormatAvailable(CF_UNICODETEXT) ? kText : 0u) |
+        // Browsers add a file to a copied picture. The picture is shared, but the file is not, nor its name.
+        const bool files = IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(formats.virtual_files);
+        return (!files && IsClipboardFormatAvailable(CF_UNICODETEXT) ? kText : 0u) |
                (IsClipboardFormatAvailable(formats.png) || IsClipboardFormatAvailable(CF_BITMAP) ? kImage : 0u);
     }
 
