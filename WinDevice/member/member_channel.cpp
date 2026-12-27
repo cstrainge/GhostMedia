@@ -17,6 +17,11 @@ void require(gm_status status, const char *operation) {
     }
 }
 
+// Only what this computer saw. Why the other one is gone cannot be known here.
+std::string connection_failure(gm_status status) {
+    return status == GM_INTERNAL ? gm_runtime_last_error() : gm_status_string(status);
+}
+
 bool needs_step(uint32_t kind) {
     return kind == GM_MEMBER_STREAM_OPEN || kind == GM_MEMBER_STREAM_START || kind == GM_MEMBER_DEVICE_LIST;
 }
@@ -121,7 +126,7 @@ void MemberChannel::check_deadlines() {
         fail("the other computer did not finish the hello in time");
     }
     if (now - last_heard_ > config_.silence) {
-        fail("the other computer has gone quiet");
+        fail("heard nothing from the other computer for " + std::to_string(config_.silence.count()) + " ms");
     }
     // A computer that joins is behind until it has its first configuration.
     if (closing_ || !ready_ || !session_.peer.has_group || (session_.own.has_group && !newer(session_.peer.group, session_.own.group))) {
@@ -200,7 +205,10 @@ void MemberChannel::send(const gm_member_message &message) {
     std::vector<uint8_t> frame(GM_CONTROL_FRAME_HEADER_BYTES + size);
     size_t written = 0u;
     require(gm_control_encode_frame({json.data(), size}, {frame.data(), frame.size()}, &written), "framing a control message");
-    require(gm_runtime_tls_send_all(tls_, {frame.data(), written}), "control send");
+    const gm_status sent = gm_runtime_tls_send_all(tls_, {frame.data(), written});
+    if (sent != GM_OK) {
+        fail("the connection ended: " + connection_failure(sent));
+    }
 }
 
 bool MemberChannel::receive(std::chrono::milliseconds wait) {
@@ -224,7 +232,8 @@ bool MemberChannel::receive(std::chrono::milliseconds wait) {
             ended_ = true; // The other end may close the connection instead of answering.
             return false;
         }
-        fail(std::string("the connection ended: ") + gm_status_string(status));
+        // The TLS layer reports a proper goodbye as GM_STATE_CONFLICT.
+        fail(status == GM_STATE_CONFLICT ? "the other computer closed the connection" : "the connection ended: " + connection_failure(status));
     }
     if (count == 0u) {
         return false;

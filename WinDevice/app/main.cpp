@@ -5,6 +5,7 @@
 #include "pairing_store.h"
 #include "release_guard.h"
 #include "route_window.h"
+#include "status_window.h"
 #include "streamer.h"
 
 #ifndef NOMINMAX
@@ -30,14 +31,13 @@ const wchar_t *const kDesksKey = trial() ? L"Software\\GhostMedia trial\\Desks" 
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr UINT kTrayMessage = WM_APP + 1u;
 constexpr UINT_PTR kRefreshTimer = 1u;
-constexpr UINT kAutostart = 1u;
-constexpr UINT kOpenLog = 2u;
+constexpr UINT kStatus = 1u;
+constexpr UINT kPauseSound = 2u;
 constexpr UINT kQuit = 3u;  // Install-App.ps1 sends this too.
 constexpr UINT kPair = 4u;
 constexpr UINT kConnections = 5u;
 constexpr UINT kArrange = 6u;
-constexpr UINT kStopClipboard = 7u;
-constexpr UINT kStopControl = 8u;
+constexpr wchar_t kSoundStopped[] = L"StopSound";
 constexpr wchar_t kControlStopped[] = L"StopControl";
 constexpr wchar_t kClipboardStopped[] = L"StopClipboard";
 constexpr uint16_t kDefaultPort = 51837u;
@@ -134,29 +134,42 @@ void open_connections(HWND window) {
     (void)open_route_window(GetModuleHandleW(nullptr), std::move(actions));
 }
 
-std::wstring status_text() {
-    const Streamer::Status status = streamer->status();
-    const std::wstring server = status.server.empty() ? L"the server" : widen(status.server);
-    switch (status.state) {
-    case Streamer::State::streaming:
-        if (status.controlled) {
-            return server + L" is controlling this PC";
-        }
-        if (status.mouse_away) {
-            return L"Your mouse and keyboard are on " + server;
-        }
-        return L"Streaming to " + server + (status.microphone_in_use && status.camera_in_use ? L"\nMicrophone and camera in use"
-                                                    : status.microphone_in_use  ? L"\nMicrophone in use"
-                                                    : status.camera_in_use      ? L"\nCamera in use"
-                                                                                : L"");
-    case Streamer::State::not_paired:
-        return L"Not paired with a server";
-    case Streamer::State::failed:
-        return L"Stopped by an error; see the log";
-    default:
-        return L"Connecting to " + server;
+LocalStops local_stops() { return {stopped(kSoundStopped), stopped(kControlStopped), stopped(kClipboardStopped)}; }
+
+void stop_here(StatusRow what, bool stop) {
+    if (!set_stopped(what == kSoundRow ? kSoundStopped : what == kControlRow ? kControlStopped : kClipboardStopped, stop)) {
+        return;
+    }
+    if (what == kSoundRow) {
+        streamer->stop_sound(stop);
+        log_file->write(stop ? "the sound is paused from now on" : "the sound goes on");
+    } else if (what == kControlRow) {
+        streamer->stop_control(stop);
+        log_file->write(stop ? "nobody may control this PC from now on" : "this PC may be controlled again");
+    } else {
+        streamer->stop_clipboard(stop);
+        log_file->write(stop ? "the clipboard stays on this PC from now on" : "the clipboard may be shared again");
     }
 }
+
+void open_status(HWND window) {
+    StatusWindowActions actions;
+    actions.status = [] { return streamer->status(); };
+    actions.stops = local_stops;
+    actions.view = [] { return streamer->group(); };
+    actions.stop = stop_here;
+    if (!trial()) {
+        actions.autostart = starts_at_sign_in;
+        actions.set_autostart = set_start_at_sign_in;
+    }
+    actions.connections = [window] { open_connections(window); };
+    actions.arrange = [] { open_desk_window(GetModuleHandleW(nullptr), *desk); };
+    actions.pair = [window] { open_pairing(window); };
+    actions.log = [window] { ShellExecuteW(window, L"open", log_file->path().c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+    (void)open_status_window(GetModuleHandleW(nullptr), std::move(actions));
+}
+
+std::wstring status_text() { return status_headline(streamer->status(), local_stops()); }
 
 void refresh_tray() {
     const std::wstring tip = std::wstring(kName) + L"\n" + status_text();
@@ -167,22 +180,15 @@ void refresh_tray() {
 }
 
 void show_menu(HWND window) {
-    std::wstring status = status_text();
-    std::replace(status.begin(), status.end(), L'\n', L' ');
     const HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0u, status.c_str());
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0u, status_text().c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
-    if (!trial()) {
-        AppendMenuW(menu, MF_STRING | (starts_at_sign_in() ? MF_CHECKED : 0u), kAutostart, L"Start when I sign in");
-    }
-    AppendMenuW(menu, MF_STRING | (stopped(kControlStopped) ? MF_CHECKED : 0u), kStopControl, L"Nobody controls this PC");
-    AppendMenuW(menu, MF_STRING | (stopped(kClipboardStopped) ? MF_CHECKED : 0u), kStopClipboard, L"Keep this PC's clipboard private");
+    AppendMenuW(menu, MF_STRING, kPauseSound, stopped(kSoundStopped) ? L"Start sound" : L"Pause sound");
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
+    AppendMenuW(menu, MF_STRING, kStatus, L"Show status...");
     AppendMenuW(menu, MF_STRING, kConnections, L"Connections...");
-    SetMenuDefaultItem(menu, kConnections, FALSE);
     AppendMenuW(menu, MF_STRING, kArrange, L"Arrange monitors...");
     AppendMenuW(menu, MF_STRING, kPair, L"Pair with a computer...");
-    AppendMenuW(menu, MF_STRING, kOpenLog, L"Open log");
     AppendMenuW(menu, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(menu, MF_STRING, kQuit, L"Quit");
     POINT at{};
@@ -199,9 +205,7 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
     }
     switch (message) {
     case kTrayMessage:
-        if (LOWORD(lparam) == WM_LBUTTONUP) {
-            open_connections(window);
-        } else if (LOWORD(lparam) == WM_RBUTTONUP) {
+        if (LOWORD(lparam) == WM_LBUTTONUP || LOWORD(lparam) == WM_RBUTTONUP) {
             show_menu(window);
         }
         return 0;
@@ -209,24 +213,14 @@ LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wide, LPARAM lpara
         refresh_tray();
         return 0;
     case WM_COMMAND:
-        if (LOWORD(wide) == kAutostart) {
-            set_start_at_sign_in(!starts_at_sign_in());
+        if (LOWORD(wide) == kStatus) {
+            open_status(window);
+        } else if (LOWORD(wide) == kPauseSound) {
+            stop_here(kSoundRow, !stopped(kSoundStopped));
         } else if (LOWORD(wide) == kConnections) {
             open_connections(window);
-        } else if (LOWORD(wide) == kStopControl) {
-            if (const bool stop = !stopped(kControlStopped); set_stopped(kControlStopped, stop)) {
-                streamer->stop_control(stop);
-                log_file->write(stop ? "nobody may control this PC from now on" : "this PC may be controlled again");
-            }
-        } else if (LOWORD(wide) == kStopClipboard) {
-            if (const bool stop = !stopped(kClipboardStopped); set_stopped(kClipboardStopped, stop)) {
-                streamer->stop_clipboard(stop);
-                log_file->write(stop ? "the clipboard stays on this PC from now on" : "the clipboard may be shared again");
-            }
         } else if (LOWORD(wide) == kArrange) {
             open_desk_window(GetModuleHandleW(nullptr), *desk);
-        } else if (LOWORD(wide) == kOpenLog) {
-            ShellExecuteW(window, L"open", log_file->path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         } else if (LOWORD(wide) == kPair) {
             open_pairing(window);
         } else if (LOWORD(wide) == kQuit) {
@@ -294,7 +288,7 @@ int run(HINSTANCE instance) {
         });
     streamer = std::make_unique<Streamer>(known ? std::filesystem::path(host).string() : std::string(),
                                           known ? static_cast<uint16_t>(std::stoul(port)) : kDefaultPort, save_address,
-                                          old_choices(), Streamer::Stops{stopped(kControlStopped), stopped(kClipboardStopped)}, *desk, *log_file);
+                                          old_choices(), Streamer::Stops{stopped(kSoundStopped), stopped(kControlStopped), stopped(kClipboardStopped)}, *desk, *log_file);
 
     WNDCLASSW type{};
     type.lpfnWndProc = on_message;
@@ -320,12 +314,13 @@ int run(HINSTANCE instance) {
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0u, 0u) > 0) {
-        if (pair_window_takes(message) || route_window_takes(message)) {
+        if (status_window_takes(message) || pair_window_takes(message) || route_window_takes(message)) {
             continue;
         }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    close_status_window();
     close_route_window();
     close_desk_window();
     close_pair_window();

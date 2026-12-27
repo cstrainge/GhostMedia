@@ -45,6 +45,10 @@ AudioStreamsConfig streams_config(const MemberLink &link, std::function<void(con
 
 }
 
+namespace {
+bool stopped(const LocalDevices &devices) { return devices.speakers_stopped != nullptr && *devices.speakers_stopped; }
+}
+
 class DeviceSession::Speakers final : public PacketSource {
 public:
     explicit Speakers(std::unique_ptr<AudioSource> source) : source_(std::move(source)) {}
@@ -175,7 +179,7 @@ void DeviceSession::read_devices(uint64_t after) {
 }
 
 void DeviceSession::poll() {
-    if (channel_.group() != followed_) {
+    if (channel_.group() != followed_ || stopped(devices_) != speakers_stopped_) {
         follow_routes();
     }
     follow_devices();
@@ -189,6 +193,7 @@ void DeviceSession::poll() {
 
 void DeviceSession::follow_routes() {
     followed_ = channel_.group();
+    speakers_stopped_ = stopped(devices_);
     std::map<uint64_t, bool> wanted; // The devices there that play this computer's sound.
     uint64_t microphone = 0u;
     camera_from_ = 0u;
@@ -203,6 +208,9 @@ void DeviceSession::follow_routes() {
             const gm_group_route &route = config.routes[index];
             // The rules check each route again. This only finds what to ask for.
             if (route.kind == GM_GROUP_SOUND && route.to == peer && route.from_device == devices_.speakers && devices_.speakers != 0u) {
+                if (speakers_stopped_) {
+                    continue;
+                }
                 wanted[route.to_device] = true;
             } else if (route.kind == GM_GROUP_MICROPHONE && route.from == peer && route.to_device == devices_.microphone && devices_.microphone != 0u) {
                 microphone = route.from_device;
@@ -296,11 +304,12 @@ void DeviceSession::follow_camera() {
 void DeviceSession::follow_shared() {
     if (channel_.in_step()) {
         const MemberDevices now = devices_of(devices_);
-        const bool changed = now.input_state != told_input_state_ || now.clipboard_state != told_clipboard_state_;
+        const bool changed = now.input_state != told_input_state_ || now.clipboard_state != told_clipboard_state_ || stopped(devices_) != told_speakers_stopped_;
         if (std::exchange(told_input_state_, now.input_state) != 0u && changed) {
             channel_.tell(member_message(GM_MEMBER_EVENT, GM_MEMBER_EVENT_DEVICE_CHANGED));
         }
         told_clipboard_state_ = now.clipboard_state;
+        told_speakers_stopped_ = stopped(devices_);
     }
     share(GM_GROUP_CLIPBOARD, clipboard_, clipboard_shared_);
     share(GM_GROUP_INPUT, input_routes_->to_peer || input_routes_->from_peer, input_shared_);
@@ -360,20 +369,20 @@ void DeviceSession::request(const gm_member_message &message) {
 MemberDevices devices_of(const LocalDevices &devices) {
     MemberDevices made;
     made.name = devices.name;
-    const auto add = [&](uint64_t id, uint32_t kind, uint32_t part, const std::string &label) {
+    const auto add = [&](uint64_t id, uint32_t kind, uint32_t part, const std::string &label, bool is_stopped = false) {
         if (id != 0u) {
             gm_member_device device{};
             device.id = id;
             device.kind = kind;
             device.part = part;
-            device.state = GM_MEMBER_DEVICE_READY;
+            device.state = is_stopped ? GM_MEMBER_DEVICE_STOPPED : GM_MEMBER_DEVICE_READY;
             set_text(device.label, label);
             made.devices.push_back(device);
         }
     };
     made.input_state = devices.input == nullptr ? GM_MEMBER_DEVICE_MISSING : devices.input->allows_control() ? GM_MEMBER_DEVICE_READY : GM_MEMBER_DEVICE_STOPPED;
     made.clipboard_state = devices.clipboard == nullptr ? GM_MEMBER_DEVICE_MISSING : devices.clipboard->enabled() ? GM_MEMBER_DEVICE_READY : GM_MEMBER_DEVICE_STOPPED;
-    add(devices.speakers, GM_GROUP_SOUND, GM_MEMBER_PROVIDES, devices.speakers_label);
+    add(devices.speakers, GM_GROUP_SOUND, GM_MEMBER_PROVIDES, devices.speakers_label, stopped(devices));
     add(devices.microphone, GM_GROUP_MICROPHONE, GM_MEMBER_USES, devices.microphone_label);
     add(devices.camera, GM_GROUP_CAMERA, GM_MEMBER_USES, devices.camera_label);
     std::sort(made.devices.begin(), made.devices.end(), [](const gm_member_device &a, const gm_member_device &b) { return a.id < b.id; });
