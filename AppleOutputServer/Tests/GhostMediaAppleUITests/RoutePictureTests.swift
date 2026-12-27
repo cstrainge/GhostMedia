@@ -77,3 +77,27 @@ private func clipboard(_ member: UInt32) -> GroupRoute {
         #expect(picture.line(at: CGPoint(x: 20, y: 20), in: layout) == nil)
     }
 }
+
+@Test func aLineIsMadeOrMovedByEitherEnd() throws {
+    let sound = GroupRoute(kind: .sound, from: 1, to: 0, fromDevice: 11, toDevice: 2)
+    let picture = try picture(computers: 3, routes: [sound])
+    let layout = picture.layout(width: 760)
+    func port(_ member: UInt32, _ part: MemberDevice.Part, _ device: UInt64) -> RouteRules.Port {
+        .init(member: member, kind: .sound, part: part, device: device)
+    }
+    let start = picture.end(of: port(1, .provides, 11), in: layout), end = picture.end(of: port(0, .uses, 2), in: layout)
+    // Not chosen, so a new line begins.
+    let new = try #require(picture.held(at: start, selected: nil, in: layout))
+    #expect(new == .init(fixed: port(1, .provides, 11), line: nil))
+    let third = GroupRoute(kind: .sound, from: 1, to: 2, fromDevice: 11, toDevice: 22)
+    let made = picture.dropping(new, on: port(2, .uses, 22))
+    #expect(made.joining == .fits(adding: [third], replacing: nil) && made.removing.isEmpty)
+    #expect(picture.dropping(new, on: port(0, .uses, 2)).joining == .exists)
+    #expect(picture.dropping(new, on: port(0, .provides, 1)).joining == .sameSide)
+    // Chosen: the end that is touched moves, and the other stays.
+    let moved = try #require(picture.held(at: end, selected: 0, in: layout))
+    #expect(moved == .init(fixed: port(1, .provides, 11), line: 0))
+    let result = picture.dropping(moved, on: port(2, .uses, 22))
+    #expect(result.joining == .fits(adding: [third], replacing: nil) && result.removing == [sound])
+    #expect(picture.held(at: CGPoint(x: 2, y: 2), selected: 0, in: layout) == nil)
+}

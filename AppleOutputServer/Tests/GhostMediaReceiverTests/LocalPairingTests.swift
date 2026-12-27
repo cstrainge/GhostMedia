@@ -20,15 +20,15 @@ func nothingIsAcceptedUntilAClientIsApproved() async throws {
     let own = try await pairing.status().localPeerID
     #expect(try pairing.memberConfiguration() == nil)
     await #expect(throws: PairingInputError.ownPeerID) {
-        try await pairing.approve(peerID: own, label: "")
+        try await pairing.approve(peerID: own, as: .joins)
     }
     await #expect(throws: PairingInputError.invalidPeerID) {
-        try await pairing.approve(peerID: "abc", label: "")
+        try await pairing.approve(peerID: "abc", as: .joins)
     }
     #expect(try pairing.memberConfiguration() == nil)
 
     let client = try AppleOutputIdentity.ephemeral()
-    try await pairing.approve(peerID: groupedPeerID(client.peerID), label: " ")
+    try await pairing.approve(peerID: groupedPeerID(client.peerID), as: .joins)
     // A new instance stands for the next launch.
     let relaunched = LocalPairing(store: store)
     let configuration = try #require(try relaunched.memberConfiguration())
@@ -46,7 +46,7 @@ func aNewPairingStopsNothingAndAStopSurvivesARestart() async throws {
     let clipboard = LiveClipboard(pasteboard: SharedBoard())
     let pairing = LocalPairing(store: store, clipboard: clipboard)
     #expect(try pairing.memberConfiguration() == nil && !clipboard.isPermitted)
-    try await pairing.approve(peerID: client.peerID, label: "PC")
+    try await pairing.approve(peerID: client.peerID, as: .joins)
     #expect(try pairing.memberConfiguration() != nil && clipboard.isPermitted)
     try await pairing.setStopped(.clipboard, true)
     #expect(!clipboard.isPermitted)
@@ -59,7 +59,7 @@ func aNewPairingStopsNothingAndAStopSurvivesARestart() async throws {
     #expect(try next.isPermitted && relaunched.stopped().isEmpty)
     // Pairing again starts from nothing, and without a pairing nothing is usable.
     try await relaunched.setStopped(.control, true)
-    try await relaunched.approve(peerID: client.peerID, label: "PC")
+    try await relaunched.approve(peerID: client.peerID, as: .joins)
     #expect(try relaunched.stopped().isEmpty)
     try await relaunched.forget()
     #expect(try !next.isPermitted && relaunched.memberConfiguration() == nil)
@@ -88,7 +88,7 @@ private final class Access: @unchecked Sendable { var isGranted = false }
     let input = LiveInput(
         injector: mac, environment: mac, requestAccess: { access.isGranted }, hasAccess: { access.isGranted })
     let pairing = LocalPairing(store: MemoryStore(), input: input)
-    try await pairing.approve(peerID: AppleOutputIdentity.ephemeral().peerID, label: "PC")
+    try await pairing.approve(peerID: AppleOutputIdentity.ephemeral().peerID, as: .joins)
     try await pairing.setStopped(.control, true)
     #expect(input.deviceState == .stopped && input.status.statusText == "Stopped")
     await #expect(throws: PairingInputError.controlBlocked) { try await pairing.setStopped(.control, false) }
@@ -96,4 +96,38 @@ private final class Access: @unchecked Sendable { var isGranted = false }
     #expect(input.deviceState == .notPermitted && input.status.statusText == "Needs permission from macOS")
     access.isGranted = true
     #expect(input.deviceState == .ready && input.status.statusText == "Ready")
+}
+
+@Test func aMacMadeTheHubKeepsItsGroupAndItsApprovals() async throws {
+    let store = MemoryStore(), other = try AppleOutputIdentity.ephemeral(), third = try AppleOutputIdentity.ephemeral()
+    let pairing = LocalPairing(store: store)
+    try await pairing.approve(peerID: other.peerID, as: .isHub)
+    var status = try await pairing.status()
+    #expect(status.isHub && status.isPaired && status.pairedPeerID == nil)
+    #expect(status.computers.map(\.peerID) == [other.peerID] && status.computers.allSatisfy(\.isWaiting))
+
+    // After a restart it still listens, and adds to the same group.
+    let relaunched = LocalPairing(store: store)
+    let server = try #require(try relaunched.memberConfiguration()).server
+    #expect(server.approved().keys.sorted { $0.hashValue < $1.hashValue } == [other.spkiDigest])
+    let group = try #require(server.groups.current?.configuration.groupID)
+    try await relaunched.approve(peerID: third.peerID, as: .isHub)
+    #expect(server.approved().count == 2 && server.groups.current?.configuration.groupID == group)
+
+    // One that has joined is there by its name, and is not approved any more.
+    try server.groups.edit(by: server.identity) { $0.add(other.publicKey, label: "PC") }
+    server.onAdmitted(other.spkiDigest)
+    status = try await relaunched.status()
+    #expect(status.computers.map(\.name) == ["PC", "New computer"] && status.computers.map(\.isWaiting) == [false, true])
+    #expect(status.summary == "This computer is the hub for PC")
+    try await relaunched.remove(peerID: other.peerID)
+    try await relaunched.remove(peerID: third.peerID)
+    #expect(try await relaunched.status().computers.isEmpty && server.approved().isEmpty)
+
+    // Joining another group ends this one.
+    try await relaunched.approve(peerID: other.peerID, as: .joins)
+    status = try await relaunched.status()
+    #expect(!status.isHub && status.pairedPeerID == other.peerID && server.groups.current == nil)
+    try await relaunched.forget()
+    #expect(try relaunched.memberConfiguration() == nil)
 }

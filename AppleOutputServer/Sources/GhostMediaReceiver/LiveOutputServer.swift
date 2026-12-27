@@ -2,6 +2,7 @@
 import AVFoundation
 import Foundation
 import GhostMediaAppleCore
+import GhostMediaAppleSecurity
 import GhostMediaAudio
 import GhostMediaProtocolBridge
 import os
@@ -189,6 +190,11 @@ public final class LiveOutputServer: OutputServerService, RoutingService, @unche
     }
 
     public func routing() -> RoutingStatus? { lock.withLock { server }?.routing() }
+
+    public func change(_ seen: RoutingStatus, adding: [GroupRoute], removing: [GroupRoute]) throws {
+        guard let server = lock.withLock({ server }) else { throw GroupEditError.outdated }
+        try server.change(seen, adding: adding, removing: removing)
+    }
 
     public func setPaused(_ isPaused: Bool) {
         sink.isPaused = isPaused

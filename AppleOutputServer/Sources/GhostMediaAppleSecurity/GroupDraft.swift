@@ -35,15 +35,33 @@ public struct GroupDraft: Equatable, Sendable {
         let members = group.members
         func key(_ position: UInt32) -> Data { members[Int(position)].publicKey }
         self.members = members
-        routes = group.routes.map {
-            Route(
-                kind: $0.kind, from: key($0.from), to: $0.to == GroupRoute.nobody ? nil : key($0.to),
-                fromDevice: $0.fromDevice, toDevice: $0.toDevice)
-        }
+        routes = group.routes.map { Self.named($0, in: group) }
         places = group.places.map {
             Place(
                 member: key($0.member), other: key($0.other), edge: $0.edge, monitor: $0.monitor,
                 otherMonitor: $0.otherMonitor, offset: $0.offset)
+        }
+    }
+
+    /// Its positions must be those of `group`.
+    public static func named(_ route: GroupRoute, in group: GroupConfiguration) -> Route {
+        func key(_ position: UInt32) -> Data { group.members[Int(position)].publicKey }
+        return Route(
+            kind: route.kind, from: key(route.from), to: route.to == GroupRoute.nobody ? nil : key(route.to),
+            fromDevice: route.fromDevice, toDevice: route.toDevice)
+    }
+
+    /// The first routes of a computer that has just joined: the sound, in every direction that has
+    /// a real device. The same on both platforms. A route that is there stays as it is.
+    public mutating func addStartingRoutes(
+        hub: Data, _ hubDevices: [MemberDevice], other: Data, _ otherDevices: [MemberDevice]
+    ) {
+        for (from, provided, to, used) in [(hub, hubDevices, other, otherDevices), (other, otherDevices, hub, hubDevices)] {
+            guard let source = provided.first(where: { $0.kind == .sound && $0.part == .provides && !$0.isStandIn }),
+                let target = used.first(where: { $0.kind == .sound && $0.part == .uses && !$0.isStandIn }),
+                !routes.contains(where: { $0.kind == .sound && $0.from == from && $0.to == to })
+            else { continue }
+            add(Route(kind: .sound, from: from, to: to, fromDevice: source.id, toDevice: target.id))
         }
     }
 
@@ -108,9 +126,28 @@ public enum GroupEditError: Error, Equatable, Sendable {
     case hubIsMoving
     case alreadyInAGroup
     case notAMember
+    /// Someone changed the group after the user looked at it.
+    case outdated
+}
+
+extension MemberDevice {
+    /// It holds the place of a driver, so nothing is connected to it unasked.
+    var isStandIn: Bool { label.hasSuffix("(stand-in)") }
 }
 
 extension GroupHolder {
+    /// On the hub: an edit of the routes that the user saw.
+    public func change(
+        _ seen: GroupConfiguration, adding: [GroupRoute], removing: [GroupRoute], by identity: AppleOutputIdentity
+    ) throws {
+        try edit(by: identity) { draft in
+            // Its positions could mean other computers now.
+            guard draft == GroupDraft(seen) else { throw GroupEditError.outdated }
+            for route in removing { draft.remove(GroupDraft.named(route, in: seen)) }
+            for route in adding { draft.add(GroupDraft.named(route, in: seen)) }
+        }
+    }
+
     /// Makes a group with this computer as its hub and only member.
     public func create(by identity: AppleOutputIdentity, label: String) throws {
         try replace { current in

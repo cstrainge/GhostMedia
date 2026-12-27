@@ -25,13 +25,14 @@ struct GhostMediaMacApp: App {
         }
         .windowResizability(.contentSize)
 
-        Window("Connections", id: "routes") { RoutingView(service: delegate.model.routing) }
+        Window("Connections", id: "routes") { RoutingView(service: delegate.model.routing, open: actions) }
             .defaultSize(width: 760, height: 560)
 
         Window("Arrange Monitors", id: "arrange") {
             ArrangementView(
                 service: delegate.input,
-                clientName: delegate.model.pairing?.pairedLabel ?? "The other computer")
+                clientName: delegate.model.pairing?.pairedLabel
+                    ?? delegate.model.pairing?.computers.first { !$0.isWaiting }?.name ?? "The other computer")
         }
         .windowResizability(.contentSize)
 

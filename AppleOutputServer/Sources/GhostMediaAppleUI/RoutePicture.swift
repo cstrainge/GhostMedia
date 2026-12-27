@@ -200,6 +200,39 @@ struct RoutePicture: Equatable {
     }
 
     /// The nearest line within reach of the mouse.
+    func port(at point: CGPoint, in layout: Layout) -> RouteRules.Port? {
+        // The dot stands out at the side.
+        ports.first { layout.areas[$0.port]?.insetBy(dx: -8, dy: -2).contains(point) == true }?.port
+    }
+
+    /// What the user holds while dragging: the end that stays, and the line that would move.
+    struct Held: Equatable {
+        var fixed: RouteRules.Port
+        var line: Int?
+    }
+
+    /// The chosen line comes along by the end that is touched. Otherwise a new one begins there.
+    func held(at point: CGPoint, selected: Int?, in layout: Layout) -> Held? {
+        if let selected, lines.indices.contains(selected) {
+            let line = lines[selected]
+            for (end, other) in [(line.from, line.to), (line.to, line.from)] {
+                let spot = self.end(of: end, in: layout)
+                if hypot(spot.x - point.x, spot.y - point.y) < 14 { return Held(fixed: other, line: selected) }
+            }
+        }
+        return port(at: point, in: layout).map { Held(fixed: $0, line: nil) }
+    }
+
+    /// What dropping it on a port would do.
+    func dropping(_ held: Held, on port: RouteRules.Port) -> (joining: RouteRules.Joining, removing: [GroupRoute]) {
+        let moved = held.line.map { lines[$0].routes } ?? []
+        var rules = status.rules
+        rules.group = rules.group.without(moved)
+        let joining = rules.joining(held.fixed, port)
+        guard case .fits(_, let replaced) = joining else { return (joining, []) }
+        return (joining, moved + [replaced].compactMap(\.self))
+    }
+
     func line(at point: CGPoint, in layout: Layout) -> Int? {
         var best: (index: Int, distance: CGFloat)?
         for index in lines.indices {

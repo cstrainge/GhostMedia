@@ -12,8 +12,8 @@ final class MemberServer: @unchecked Sendable {
         /// Computers outside the group that the user approved, by SPKI digest, and what they
         /// called them: the hub to join, or on a hub those that may join.
         var approved: @Sendable () -> [Data: String]
-        /// On a hub, once such a computer is a member. It must no longer be in `approved`, or it
-        /// would come back after the user removes it.
+        /// On a hub, once such a computer is a member with its first routes. It must no longer be
+        /// in `approved`, or it would come back after the user removes it.
         var onAdmitted: @Sendable (Data) -> Void = { _ in }
         /// Zero picks a free port.
         var tcpPort: UInt16 = 51_837
@@ -67,6 +67,8 @@ final class MemberServer: @unchecked Sendable {
     private let groups: GroupHolder
     private let ownKey: Data
     private let described: @Sendable () -> MemberDeviceList
+    private let identity: AppleOutputIdentity
+    private let needsChanged: @Sendable () -> Void
 
     /// What the sessions' threads tell.
     private final class Peers: @unchecked Sendable {
@@ -109,6 +111,11 @@ final class MemberServer: @unchecked Sendable {
             ).described
         }
         try groups.takeOver(by: identity)  // If the app ended before it could.
+        if groups.current?.configuration.hub?.publicKey == identity.publicKey {
+            _ = try? groups.edit(by: identity) { $0.rename(identity.publicKey, to: devices.name()) }
+        }
+        self.identity = identity
+        needsChanged = { onEvent(.needs(Self.needs(of: identity.publicKey, in: groups.current?.configuration))) }
         network = try MemberNetwork(
             port: configuration.tcpPort,
             configuration: .init(
@@ -138,7 +145,8 @@ final class MemberServer: @unchecked Sendable {
                         // The hub writes down what a computer calls itself.
                         if case .devices(let list) = event,
                             groups.current?.configuration.hub?.publicKey == identity.publicKey {
-                            _ = try? groups.edit(by: identity) { $0.rename(key, to: list.name) }
+                            Self.settle(key, list, own: devices.list(), configuration)
+                            onEvent(.needs(Self.needs(of: identity.publicKey, in: groups.current?.configuration)))
                         }
                         if isNew { onEvent(.changed) }
                     }
@@ -156,7 +164,6 @@ final class MemberServer: @unchecked Sendable {
                     try groups.edit(by: identity) { draft in
                         if let label { draft.add(key, label: label) }
                     }
-                    if label != nil { configuration.onAdmitted(digest) }
                     return groups.current?.configuration.position(ofPublicKey: key) != nil
                 },
                 onVideo: { devices.camera?.attach($0) },
@@ -176,6 +183,31 @@ final class MemberServer: @unchecked Sendable {
                     onEvent(.left(label: peer.label, why: why))
                 }),
             groups: groups)
+    }
+
+    /// On the hub, for a computer that has told what it has: writes down its name, and makes the
+    /// first routes if it is new. Its approval lasts until then, so that a restart in between
+    /// loses nothing.
+    private static func settle(
+        _ key: Data, _ list: MemberDeviceList, own: [MemberDevice], _ configuration: Configuration
+    ) {
+        let identity = configuration.identity
+        guard let digest = try? ProtocolCore.spkiDigest(forPublicKey: key) else { return }
+        let isNew = configuration.approved()[digest] != nil
+        do {
+            try configuration.groups.edit(by: identity) { draft in
+                draft.rename(key, to: list.name)
+                if isNew, draft.member(key) != nil {
+                    draft.addStartingRoutes(hub: identity.publicKey, own, other: key, list.devices)
+                }
+            }
+            if isNew { configuration.onAdmitted(digest) }
+        } catch {}  // While the hub moves. The next list tries again.
+    }
+
+    func change(_ seen: RoutingStatus, adding: [GroupRoute], removing: [GroupRoute]) throws {
+        try groups.change(seen.rules.group, adding: adding, removing: removing, by: identity)
+        needsChanged()
     }
 
     func port() throws -> UInt16 { try network.port() }

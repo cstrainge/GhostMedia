@@ -76,8 +76,26 @@ public final class OutputServerModel {
         return result
     }
 
-    func approveComputer(peerID: String) async {
-        await whileStopped { try await $0.approve(peerID: peerID, label: "") }
+    func approveComputer(peerID: String, as role: PairingRole) async {
+        // Another computer for this hub does not disturb the others.
+        if role == .isHub, pairing?.isHub == true {
+            await reportingErrors { try await $0.approve(peerID: peerID, as: role) }
+            return await loadPairing()
+        }
+        await whileStopped { try await $0.approve(peerID: peerID, as: role) }
+    }
+
+    func removeComputer(peerID: String) async {
+        await reportingErrors { try await $0.remove(peerID: peerID) }
+        await loadPairing()
+    }
+
+    /// Someone may join or leave while the window is open.
+    func followPairing() async {
+        while !Task.isCancelled {
+            await loadPairing()
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     func forgetComputer() async {
@@ -100,7 +118,10 @@ public final class OutputServerModel {
 
     private func loadPairing() async {
         guard let pairingService else { return }
-        do { pairing = try await pairingService.status() } catch {
+        do {
+            let next = try await pairingService.status()
+            if pairing != next { pairing = next }
+        } catch {
             pairingError = "Could not read the Keychain: \(error)"
         }
     }

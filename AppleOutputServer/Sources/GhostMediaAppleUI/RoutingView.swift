@@ -4,21 +4,35 @@ import SwiftUI
 /// Which computer uses what of which other one. Only the hub changes it.
 public struct RoutingView: View {
     private let service: (any RoutingService)?
+    private let open: WindowActions
+    @State private var remark: String?
     @State private var picture: RoutePicture?
     @State private var selected: Int?
     @State private var hovered: Int?
 
-    public init(service: (any RoutingService)?) { self.service = service }
+    public init(service: (any RoutingService)?, open: WindowActions) { (self.service, self.open) = (service, open) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let picture {
-                ScrollView { RoutePictureView(picture: picture, selected: $selected, hovered: $hovered) }
+                ScrollView {
+                    RoutePictureView(
+                        picture: picture, selected: $selected, hovered: $hovered, remark: $remark,
+                        change: { change(picture, adding: $0, removing: $1) }, disconnect: disconnect)
+                }
                 Text(hint(picture)).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
             } else {
                 ContentUnavailableView(
                     "No group yet", systemImage: "point.3.connected.trianglepath.dotted",
                     description: Text("The connections appear here once this Mac is paired."))
+            }
+            HStack {
+                Button("Pair with a Computer…") { open.pair() }
+                Button("Arrange Monitors…") { open.arrange() }
+                Spacer()
+                if picture?.status.isHub == true {
+                    Button("Disconnect") { disconnect() }.disabled(selected == nil)
+                }
             }
         }
         .padding(12)
@@ -38,8 +52,26 @@ public struct RoutingView: View {
         picture = next
     }
 
+    private func disconnect() {
+        guard let picture, picture.status.isHub, let selected, picture.lines.indices.contains(selected) else { return }
+        change(picture, adding: [], removing: picture.lines[selected].routes)
+    }
+
+    private func change(_ picture: RoutePicture, adding: [GroupRoute], removing: [GroupRoute]) {
+        do {
+            try service?.change(picture.status, adding: adding, removing: removing)
+            remark = nil
+        } catch { remark = "That did not work, because the group has just changed. Please try again." }
+        show(service?.routing())
+    }
+
     private func hint(_ picture: RoutePicture) -> String {
+        if let remark { return remark }
         if let line = hovered ?? selected, picture.lines.indices.contains(line) { return picture.lines[line].text }
+        if picture.status.isHub {
+            return "Drag from one device to another to connect them. Click a line to choose it, then drag "
+                + "either end elsewhere, or press Delete."
+        }
         let hub = picture.status.rules.group.hub?.label ?? "the hub"
         return "Point at a line to see what it connects. Connections are changed on \(hub)."
     }
@@ -49,6 +81,10 @@ struct RoutePictureView: View {
     let picture: RoutePicture
     @Binding var selected: Int?
     @Binding var hovered: Int?
+    @Binding var remark: String?
+    let change: ([GroupRoute], [GroupRoute]) -> Void
+    let disconnect: () -> Void
+    @State private var drag: (held: RoutePicture.Held, point: CGPoint)?
     @State private var width: CGFloat = 720
     @FocusState private var isFocused: Bool
 
@@ -63,12 +99,16 @@ struct RoutePictureView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .contentShape(Rectangle())
         .onContinuousHover {
+            if drag == nil { remark = nil }
             if case .active(let point) = $0 { hovered = picture.line(at: point, in: layout) } else { hovered = nil }
         }
         .onTapGesture { point in
             selected = picture.line(at: point, in: layout)
             isFocused = true
         }
+        .gesture(DragGesture(minimumDistance: 4).onChanged { move($0, layout) }.onEnded { drop($0, layout) },
+            including: picture.status.isHub ? .all : .subviews)
+        .onDeleteCommand { disconnect() }
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
@@ -78,6 +118,38 @@ struct RoutePictureView: View {
         .accessibilityChildren {
             ForEach(picture.lines.indices, id: \.self) { Text(picture.lines[$0].text) }
             ForEach(picture.ports) { Text("\(picture.name($0.port.member)): \(Self.label($0))") }
+        }
+    }
+
+    private func move(_ value: DragGesture.Value, _ layout: RoutePicture.Layout) {
+        guard let held = drag?.held ?? picture.held(at: value.startLocation, selected: selected, in: layout) else {
+            return
+        }
+        drag = (held, value.location)
+        isFocused = true
+        guard let port = picture.port(at: value.location, in: layout), port != held.fixed else { return remark = nil }
+        remark = Self.words(picture.dropping(held, on: port).joining)
+    }
+
+    private func drop(_ value: DragGesture.Value, _ layout: RoutePicture.Layout) {
+        defer { (drag, remark) = (nil, nil) }
+        // The group may have changed under the hand, and a line's number with it.
+        guard let held = drag?.held, held.line.map(picture.lines.indices.contains) ?? true,
+            let port = picture.port(at: value.location, in: layout), port != held.fixed else { return }
+        let (joining, removing) = picture.dropping(held, on: port)
+        if case .fits(let adding, _) = joining { change(adding, removing) }
+    }
+
+    static func words(_ joining: RouteRules.Joining) -> String {
+        switch joining {
+        case .fits(_, nil): "Let go to connect them."
+        case .fits: "Let go to connect them. This replaces the present connection."
+        case .exists: "These are connected already."
+        case .otherKind: "These are different kinds of device."
+        case .sameSide: "Connect something that sends with something that receives."
+        case .sameComputer: "Connect it with another computer."
+        case .full: "The group has no room for another connection."
+        case .notThere: "This device is not there now."
         }
     }
 
@@ -131,6 +203,12 @@ struct RoutePictureView: View {
     }
 
     private func draw(_ layout: RoutePicture.Layout, in context: inout GraphicsContext) {
+        if let drag {
+            var path = Path()
+            path.move(to: picture.end(of: drag.held.fixed, in: layout))
+            path.addLine(to: drag.point)
+            context.stroke(path, with: .color(Self.color(drag.held.fixed.kind)), lineWidth: 3)
+        }
         for (index, line) in picture.lines.enumerated() {
             let isStrong = index == (hovered ?? selected)
             let isReady = line.condition == .ready

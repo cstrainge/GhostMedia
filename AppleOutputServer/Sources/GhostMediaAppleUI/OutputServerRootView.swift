@@ -46,7 +46,7 @@ public struct OutputServerRootView: View {
                 Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
             Divider()
-            if model.pairing?.pairedPeerID != nil {
+            if model.pairing?.isPaired == true {
                 devices
                 Divider()
             }
@@ -55,7 +55,7 @@ public struct OutputServerRootView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let health = model.health { figures(health) }
-            Text(model.pairing?.pairedLabel.map { "Paired with \($0)" } ?? "Not paired with a computer yet")
+            Text(model.pairing?.summary ?? "")
             if model.warning == nil { LoginItemView() }  // Not for a trial.
             Divider()
             HStack {

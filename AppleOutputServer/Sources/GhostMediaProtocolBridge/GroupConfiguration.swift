@@ -95,6 +95,12 @@ public struct GroupConfiguration: Equatable, Sendable {
     public var revision: UInt32
     public private(set) var members: [GroupMember]
     public private(set) var routes: [GroupRoute]
+    /// To see what could be connected if some of them were gone.
+    public func without(_ gone: [GroupRoute]) -> Self {
+        var next = self
+        next.routes.removeAll(where: gone.contains)
+        return next
+    }
     public private(set) var places: [GroupPlace]
 
     /// Sorts the lists as the encoding needs, and corrects the positions in them to match.

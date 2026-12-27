@@ -45,24 +45,51 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     public func memberConfiguration(
         tcpPort: UInt16 = 51_837, udpPort: UInt16 = 51_838
     ) throws -> MemberConfiguration? {
-        guard let client = try clients.current() else {
-            permit([])
-            return nil
-        }
-        permit(Set(StoppableDevice.allCases).subtracting(try stopped()))
-        restoreDesk(of: client)
-        let identity = try identity(), groups = try groups()
+        let identity = try identity(), groups = try groups(), client = try clients.current()
         // A group that no longer has this Mac is of no use: it has to join again.
         if let group = groups.current?.configuration, group.position(ofPublicKey: identity.publicKey) == nil {
             try groups.forget()
         }
+        guard client != nil || groups.current != nil else {
+            permit([])
+            return nil
+        }
+        permit(Set(StoppableDevice.allCases).subtracting(try stopped()))
+        try restoreDesk(of: client?.spkiDigest ?? otherComputers().first ?? waiting().keys.min { $0.lexicographicallyPrecedes($1) })
         return MemberConfiguration(server: .init(
-            identity: identity, groups: groups, approved: { [client.spkiDigest: client.label] },
+            identity: identity, groups: groups,
+            approved: { [self] in
+                // Unreadable data approves nobody.
+                if isHub { return (try? waiting()) ?? [:] }
+                return client.map { [$0.spkiDigest: $0.label] } ?? [:]
+            },
+            onAdmitted: { [self] digest in try? changeWaiting { $0[digest] = nil } },
             tcpPort: tcpPort, udpPort: udpPort))
     }
 
     public func status() async throws -> PairingStatus {
-        let client = try clients.current()
+        let client = try clients.current(), group = try groups().current?.configuration
+        if isHub, let group {
+            let own = try identity().publicKey
+            let members = try group.members.filter { $0.publicKey != own }.map {
+                PairedComputer(
+                    name: $0.label,
+                    peerID: try ProtocolCore.peerID(forSPKIDigest: ProtocolCore.spkiDigest(forPublicKey: $0.publicKey)),
+                    isWaiting: false)
+            }
+            let waiting = try waiting().map {
+                PairedComputer(name: "New computer", peerID: try ProtocolCore.peerID(forSPKIDigest: $0.key), isWaiting: true)
+            }.filter { new in !members.contains { $0.peerID == new.peerID } }
+            return try PairingStatus(
+                localPeerID: identity().peerID, isHub: true,
+                computers: members + waiting.sorted { $0.peerID < $1.peerID })
+        }
+        // This Mac was the hub, and passed that on.
+        if client == nil, let hub = group?.hub {
+            return try PairingStatus(
+                localPeerID: identity().peerID, pairedLabel: hub.label,
+                pairedPeerID: ProtocolCore.peerID(forSPKIDigest: ProtocolCore.spkiDigest(forPublicKey: hub.publicKey)))
+        }
         // The group knows what the computer calls itself.
         let name = try client.flatMap { try groups().current?.configuration.member(withSPKIDigest: $0.spkiDigest)?.label }
         return try PairingStatus(
@@ -75,30 +102,89 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         try ProtocolCore.peerID(forSPKIDigest: digest(from: text))
     }
 
-    public func approve(peerID: String, label: String) async throws {
+    public func approve(peerID: String, as role: PairingRole) async throws {
+        let digest = try digest(from: peerID)
+        if role == .isHub, isHub { return try changeWaiting { $0[digest] = Self.unnamed } }
         permit([])
-        try groups().forget()  // It joins the group of the computer that is approved now.
-        let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        try clients.approve(
-            spkiDigest: digest(from: peerID), label: name.isEmpty ? "the other computer" : name
-        )
+        try leave()
+        switch role {
+        case .joins: try clients.approve(spkiDigest: digest, label: Self.unnamed)
+        case .isHub:
+            try groups().create(by: identity(), label: ComputerName.current())
+            try changeWaiting { $0[digest] = Self.unnamed }
+        }
         try save(stopped: [])  // The routes decide, until the user stops something here.
+    }
+
+    public func remove(peerID: String) async throws {
+        let digest = try digest(from: peerID)
+        try changeWaiting { $0[digest] = nil }
+        try groups().edit(by: identity()) { draft in
+            for member in draft.members where try ProtocolCore.spkiDigest(forPublicKey: member.publicKey) == digest {
+                draft.remove(member.publicKey)
+            }
+        }
+        defaults.removeObject(forKey: Self.deskKey(digest))
     }
 
     public func forget() async throws {
         permit([])
-        if let client = try clients.current() { defaults.removeObject(forKey: Self.deskKey(client)) }
+        for digest in try otherComputers() + [clients.current()?.spkiDigest].compactMap(\.self) {
+            defaults.removeObject(forKey: Self.deskKey(digest))
+        }
+        try leave()
+    }
+
+    private func leave() throws {
+        try changeWaiting { $0 = [:] }
         try clients.forget()
         try groups().forget()
     }
 
-    /// Kept for each client by its identity, so a changed name or address changes nothing.
-    private static func deskKey(_ client: PairedClient) -> String {
-        "desk." + client.spkiDigest.map { String(format: "%02x", $0) }.joined()
+    // MARK: On the hub
+
+    /// Until a computer tells its own name.
+    private static let unnamed = "the other computer"
+    private static let waitingKey = "hub-approvals"
+
+    private var isHub: Bool {
+        guard let hub = try? groups().current?.configuration.hub, let own = try? identity() else { return false }
+        return hub.publicKey == own.publicKey
     }
 
-    private func restoreDesk(of client: PairedClient) {
-        let key = Self.deskKey(client)
+    private func otherComputers() throws -> [Data] {
+        let own = try identity().publicKey
+        return try groups().current?.configuration.members.filter { $0.publicKey != own }
+            .map { try ProtocolCore.spkiDigest(forPublicKey: $0.publicKey) } ?? []
+    }
+
+    /// Computers that may join, by SPKI digest.
+    private func waiting() throws -> [Data: String] { try lock.withLock { try waitingWhileLocked() } }
+
+    private func changeWaiting(_ change: (inout [Data: String]) -> Void) throws {
+        try lock.withLock {
+            let before = try waitingWhileLocked()
+            var next = before
+            change(&next)
+            if next != before { try store.set(JSONEncoder().encode(next), for: Self.waitingKey) }
+        }
+    }
+
+    private func waitingWhileLocked() throws -> [Data: String] {
+        guard let data = try store.data(for: Self.waitingKey) else { return [:] }
+        return try JSONDecoder().decode([Data: String].self, from: data)
+    }
+
+    // MARK: Where the monitors stand
+
+    /// Kept for each client by its identity, so a changed name or address changes nothing.
+    private static func deskKey(_ digest: Data) -> String {
+        "desk." + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func restoreDesk(of digest: Data?) throws {
+        guard let digest else { return }
+        let key = Self.deskKey(digest)
         let saved = defaults.data(forKey: key).flatMap {
             try? JSONDecoder().decode(SavedDesk.self, from: $0)
         }

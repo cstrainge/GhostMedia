@@ -20,6 +20,8 @@ private final class Home: @unchecked Sendable {
     private let lock = NSLock()
     private var approved: [Data: String] = [:]
     let melody = MelodySource()
+    /// A stand-in is never connected unasked.
+    var speakersLabel = "Virtual speakers (stand-in)"
     private var ownName: String?
     private var state = MemberDevice.State.ready
     func rename(_ name: String) { lock.withLock { ownName = name } }
@@ -52,7 +54,7 @@ private final class Home: @unchecked Sendable {
             sink: SilentSpeakers(), devices: .init(
                 list: { [unowned self] in
                     [
-                        MemberDevice(id: 11, kind: .sound, part: .provides, state: .ready, label: "Virtual speakers"),
+                        MemberDevice(id: 11, kind: .sound, part: .provides, state: .ready, label: speakersLabel),
                         MemberDevice(id: 12, kind: .sound, part: .uses, state: lock.withLock { state }, label: "Speakers"),
                     ]
                 }, name: { [unowned self] in lock.withLock { ownName ?? "Home" } }, sound: melody),
@@ -110,7 +112,7 @@ private func eventually(_ seconds: Double = 12, _ condition: () -> Bool) -> Bool
     #expect(third.configuration == nil && mac.labels == ["Mac", "PC"], "nobody approved it on the hub")
     mac.approve(third, "Third")
     #expect(eventually { homes.allSatisfy { $0.labels == ["Mac", "PC", "Third"] } })
-    #expect(mac.waiting == 0, "an approval is used once")
+    #expect(eventually { mac.waiting == 0 }, "an approval is used once")
 
     // The third computer is away while the hub moves.
     third.stop()
@@ -187,4 +189,33 @@ private func eventually(_ seconds: Double = 12, _ condition: () -> Bool) -> Bool
     #expect(eventually { mac.server!.peer(pc.key)?.devices?.devices.last?.state == .stopped })
     #expect(eventually { pc.labels == ["Mac", "Office PC"] && mac.server!.peer(pc.key)?.label == "Office PC" })
     [mac, pc].forEach { $0.stop() }
+}
+
+@Test func aNewComputerGetsTheSoundAndEditsNeedAFreshLook() throws {
+    let street = Street()
+    let (mac, pc) = (try Home(street), try Home(street))
+    pc.speakersLabel = "Sound of this computer"
+    try mac.groups.create(by: mac.identity, label: "Mac")
+    mac.approve(pc, "PC")
+    pc.approve(mac, "Mac")
+    try mac.start()
+    try pc.start()
+    let sound = GroupDraft.Route(kind: .sound, from: pc.key, to: mac.key, fromDevice: 11, toDevice: 12)
+    func routes() -> [GroupDraft.Route] { mac.configuration.map { GroupDraft($0).routes } ?? [] }
+    #expect(eventually { routes() == [sound] && mac.waiting == 0 })
+
+    let server = try #require(mac.server), seen = try #require(server.routing())
+    #expect(seen.isHub)
+    let route = try #require(seen.rules.group.routes.first)
+    try server.change(seen, adding: [GroupRoute(kind: .input, from: 0, to: 1)], removing: [route])
+    #expect(routes().map(\.kind) == [.input])
+    #expect(throws: GroupEditError.outdated) { try server.change(seen, adding: [route], removing: []) }
+    #expect(eventually { pc.configuration == mac.configuration })
+    // What the user took away stays away when the computer comes back.
+    pc.stop()
+    try pc.start()
+    Thread.sleep(forTimeInterval: 1.5)
+    #expect(routes().map(\.kind) == [.input])
+    let member = try #require(pc.server), there = try #require(member.routing())
+    #expect(throws: GroupEditError.notTheHub) { try member.change(there, adding: [], removing: []) }
 }

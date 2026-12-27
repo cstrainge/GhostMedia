@@ -114,4 +114,6 @@ public struct RoutingStatus: Equatable, Sendable {
 public protocol RoutingService: AnyObject, Sendable {
     /// Nil until this computer belongs to a group.
     func routing() -> RoutingStatus?
+    /// On the hub: changes what the user saw. Throws if that is no longer how it is.
+    func change(_ seen: RoutingStatus, adding: [GroupRoute], removing: [GroupRoute]) throws
 }
