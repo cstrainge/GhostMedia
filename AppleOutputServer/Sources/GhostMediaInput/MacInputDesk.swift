@@ -4,6 +4,18 @@ import GhostMediaCursor
 import GhostMediaProtocolBridge
 import os
 
+/// Whether this user has the screen, and whether it is locked. If macOS does not say, assume the worst.
+struct ScreenSession: Equatable {
+    var isSwitchedOut = true
+    var isLocked = true
+
+    init(_ session: [String: Any]?) {
+        guard let session else { return }
+        isSwitchedOut = !(session[kCGSessionOnConsoleKey as String] as? Bool ?? false)
+        isLocked = session["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+}
+
 /// Decides about keys that macOS has counted but the tap has not shown yet. The tap can be a
 /// little later than the count.
 struct UnseenKeys {
@@ -47,11 +59,12 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
 
     private let lock = NSLock()
     private let watcher = LocalMouseWatcher()
+    private static let log = Logger(subsystem: "com.ghostmedia.output-server", category: "input")
     private let pointerQueue = DispatchQueue(
         label: "com.ghostmedia.pointer-check", qos: .userInteractive)
 
     // Guarded by lock.
-    private var cachedLock = Cached(for: 0.1, readIsLocked)
+    private var cachedSession = Cached(for: 0.1, readSession)
     private var cachedLayout = Cached(for: 0.25, readLayout)
     private var isHidden = false
     private var hiddenReadAt = 0.0
@@ -68,7 +81,10 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
         lock.withLock { readHidden() }
     }
 
-    public var isLocked: Bool { lock.withLock { cachedLock.get(at: Self.now) } }
+    public var isSwitchedOut: Bool { session.isSwitchedOut }
+    /// This Mac's own mouse and keyboard stay here then, because its user has to unlock it.
+    public var keepsOwnInput: Bool { session.isSwitchedOut || session.isLocked }
+    private var session: ScreenSession { lock.withLock { cachedSession.get(at: Self.now) } }
     public var layout: ScreenLayout? { lock.withLock { cachedLayout.get(at: Self.now) } }
     public var isPointerHeld: Bool {
         lock.withLock {
@@ -97,6 +113,10 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
 
     public func controlChanged(isControlled: Bool) {
         watcher.setWatching(isControlled)
+        Self.log.notice("""
+            \(isControlled ? "arrived" : "left", privacy: .public), screen locked: \
+            \(self.session.isLocked ? "yes" : "no", privacy: .public)
+            """)
         guard isControlled else { return lock.withLock { waker.end() } }
         lock.withLock {
             keyCount = Self.keyPresses
@@ -201,10 +221,8 @@ public final class MacInputDesk: InputTargetEnvironment, @unchecked Sendable {
             &+ CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged)
     }
 
-    private static func readIsLocked() -> Bool {
-        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
-        let isOnScreen = session[kCGSessionOnConsoleKey as String] as? Bool ?? false
-        return !isOnScreen || session["CGSSessionScreenIsLocked"] as? Bool ?? false
+    private static func readSession() -> ScreenSession {
+        ScreenSession(CGSessionCopyCurrentDictionary() as? [String: Any])
     }
 
     private static func readLayout() -> ScreenLayout? {

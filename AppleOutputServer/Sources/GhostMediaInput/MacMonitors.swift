@@ -17,7 +17,10 @@ public struct MacMonitor: Equatable, Sendable {
     public static func current() -> [MacMonitor] {
         var displays = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(16, &displays, &count) == .success else { return [] }
+        // A sleeping display may not count as active, but the client has to arrive to wake it.
+        if CGGetActiveDisplayList(16, &displays, &count) != .success || count == 0 {
+            guard CGGetOnlineDisplayList(16, &displays, &count) == .success else { return [] }
+        }
         let main = CGMainDisplayID()
         let shown = displays.prefix(Int(count))
             .filter { $0 == main || CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay }

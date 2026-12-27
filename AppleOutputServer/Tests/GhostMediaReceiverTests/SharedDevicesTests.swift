@@ -50,7 +50,7 @@ final class SharedMac: InputInjector, InputTargetEnvironment, @unchecked Sendabl
     func key(_ key: MacKey, isDown: Bool, isRepeat: Bool) {
         lock.withLock { if isDown { held.append(key) } else { held.removeAll { $0 == key } } }
     }
-    let isLocked = false
+    let isSwitchedOut = false
     let layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
     let monitors = [
         DeskMonitor(

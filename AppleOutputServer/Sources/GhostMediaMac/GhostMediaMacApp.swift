@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     MacInputEvents.live(),
                     helper: Bundle.main.url(forAuxiliaryExecutable: "GhostMediaInputGuard")),
                 environment: desk,
-                source: MacInputSource(pointer: .live(isLocked: { desk.isLocked })),
+                source: MacInputSource(pointer: .live(keepsInput: { desk.keepsOwnInput })),
                 requestAccess: MacInputDesk.requestAccess, hasAccess: MacInputDesk.hasAccess)
             let pasteboard = MacPasteboard()
             let clipboard = LiveClipboard(pasteboard: pasteboard) { pasteboard.askToRead() }

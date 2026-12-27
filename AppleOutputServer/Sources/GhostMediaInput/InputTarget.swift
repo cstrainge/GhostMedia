@@ -16,7 +16,9 @@ public protocol InputInjector: AnyObject {
 /// What the target has to know about this computer. It is asked again for every event, so
 /// each answer must be quick.
 public protocol InputTargetEnvironment: AnyObject {
-    var isLocked: Bool { get }
+    /// Another user has the screen, so input would not reach this one. A locked screen does not
+    /// count: its user may type the password from the peer.
+    var isSwitchedOut: Bool { get }
     /// Nil while input cannot be injected, for example without Accessibility.
     var layout: ScreenLayout? { get }
     /// The same monitors, as the peer is told about them. Empty while there is none.
@@ -233,7 +235,7 @@ public final class InputTarget {
     }
 
     /// Call at least every 50 ms during control. It keeps the connection alive and ends
-    /// control when the peer goes quiet, permission is withdrawn or the computer locks.
+    /// control when the peer goes quiet, permission is withdrawn or the computer switches user.
     public func tick(at now: Double) -> [InputMessage] {
         guard let current = control else { return [] }
         if now - current.lastReceived >= tuning.timeout {
@@ -241,7 +243,7 @@ public final class InputTarget {
             return []
         }
         if !isControlAllowed() { return end(.permission) }
-        if environment.isLocked { return end(.locked) }
+        if environment.isSwitchedOut { return end(.locked) }
         let local = environment.takeLocalInput()
         if local.isPressed { return localKeyOrButtonPressed() }
         if local.movement > 0 {
@@ -309,7 +311,7 @@ public final class InputTarget {
             [InputMessage(control: number, event: .refuse(reason))]
         }
         guard isControlAllowed() else { return refuse(.permission) }
-        guard !environment.isLocked else { return refuse(.locked) }
+        guard !environment.isSwitchedOut else { return refuse(.locked) }
         guard let layout = environment.layout else { return refuse(.unavailable) }
         roundTrips = InputRoundTrips()
         environment.controlChanged(isControlled: true)

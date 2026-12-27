@@ -14,7 +14,7 @@ public struct SourcePointer {
     /// The session is locked, or a password field became protected during control.
     var mustStop: () -> InputSource.End?
 
-    public static func live(isLocked: @escaping () -> Bool) -> SourcePointer {
+    public static func live(keepsInput: @escaping () -> Bool) -> SourcePointer {
         gm_pointer_allow_hiding_in_background()
         return SourcePointer(
             place: { CGEvent(source: nil)?.location },
@@ -28,7 +28,7 @@ public struct SourcePointer {
                 return gm_cursor_is_visible() ? nil : "an app hides the pointer"
             },
             mustStop: {
-                if isLocked() { return .locked }
+                if keepsInput() { return .locked }
                 return IsSecureEventInputEnabled() ? .stopped : nil
             })
     }

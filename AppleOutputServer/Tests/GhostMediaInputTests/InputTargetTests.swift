@@ -37,7 +37,7 @@ private final class Recorder: InputInjector {
 
 private final class Desk: InputTargetEnvironment {
     var isControlAllowed = true
-    var isLocked = false
+    var isSwitchedOut = false
     var layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
     var homeEdge = InputEdge.left
     var givenExits: [DeskEdgePart]?
@@ -127,10 +127,10 @@ private final class Rig {
     rig.desk.isControlAllowed = false
     #expect(try rig.enter() == [.refuse(.permission)])
     rig.desk.isControlAllowed = true
-    rig.desk.isLocked = true
+    rig.desk.isSwitchedOut = true
     rig.number = 3
     #expect(try rig.enter() == [.refuse(.locked)])
-    rig.desk.isLocked = false
+    rig.desk.isSwitchedOut = false
     rig.desk.layout = nil
     rig.number = 5
     #expect(try rig.enter() == [.refuse(.unavailable)])
@@ -361,7 +361,7 @@ private final class Rig {
 
 /// Section 7: each way control can end, with two buttons held.
 @Test(arguments: [
-    "leave", "silence", "permission", "lock", "screens", "key", "mouse", "connection", "enter",
+    "leave", "silence", "permission", "switch", "screens", "key", "mouse", "connection", "enter",
 ])
 func releasesEverythingWhenControlEnds(cause: String) throws {
     let rig = Rig()
@@ -384,8 +384,8 @@ func releasesEverythingWhenControlEnds(cause: String) throws {
             Issue.record("moved without permission")
             return
         }
-    case "lock":
-        rig.desk.isLocked = true
+    case "switch":
+        rig.desk.isSwitchedOut = true
         sent = rig.target.tick(at: rig.now).map(\.event)
         expected = [.leave(.locked)]
     case "screens":
@@ -543,7 +543,7 @@ private let a = MacKey.ordinary(0), command = MacKey.modifier(.leftCommand)
         { _ = try $0.send(.leave(.ending)) },
         { $0.now += 1.1; _ = $0.target.tick(at: $0.now) },
         { $0.desk.isControlAllowed = false; _ = $0.target.tick(at: $0.now) },
-        { $0.desk.isLocked = true; _ = $0.target.tick(at: $0.now) },
+        { $0.desk.isSwitchedOut = true; _ = $0.target.tick(at: $0.now) },
         { $0.desk.layout = nil; _ = $0.target.tick(at: $0.now) },
         { $0.desk.local.isPressed = true; _ = $0.target.tick(at: $0.now) },
         { $0.desk.local.movement = 100; _ = $0.target.tick(at: $0.now) },

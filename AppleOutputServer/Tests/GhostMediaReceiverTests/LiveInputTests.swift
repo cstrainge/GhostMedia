@@ -30,7 +30,7 @@ private final class Recorder: InputInjector, InputTargetEnvironment, @unchecked 
     func scroll(vertical: Int32, horizontal: Int32, at position: CGPoint) { add(.scroll(vertical)) }
     func key(_ key: MacKey, isDown: Bool, isRepeat: Bool) { add(.key(key, isDown)) }
 
-    let isLocked = false
+    let isSwitchedOut = false
     let layout = ScreenLayout(screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)])
     let monitors = [
         DeskMonitor(
