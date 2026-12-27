@@ -29,5 +29,5 @@ func statusTextFollowsTheUXContract() {
     #expect(text(.listening(connectionLost: true)) == "Connection lost")
     #expect(text(.connected(clientLabel: "Windows PC")) == "Connected to Windows PC")
     #expect(text(.streaming(clientLabel: "Windows PC")) == "Streaming from Windows PC")
-    #expect(text(.streaming(clientLabel: "Windows PC"), paused: true) == "Audio paused")
+    #expect(text(.streaming(clientLabel: "Windows PC"), paused: true) == "Sound paused")
 }

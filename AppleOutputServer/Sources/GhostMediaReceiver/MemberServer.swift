@@ -22,10 +22,13 @@ final class MemberServer: @unchecked Sendable {
 
     struct Devices: Sendable {
         var list: @Sendable () -> [MemberDevice]
+        var name: @Sendable () -> String = ComputerName.current
         var microphone: (any MicrophoneSource)?
         var camera: LiveCamera?
         var clipboard: LiveClipboard?
         var input: LiveInput?
+        /// Feeds the device that provides sound.
+        var sound: (any SoundSource)?
     }
 
     /// A computer that has a session with this one.
@@ -34,6 +37,8 @@ final class MemberServer: @unchecked Sendable {
         /// The streams whose sound plays here.
         var playing: Set<UInt32> = []
         var metrics = ReceiverMetrics()
+        /// Nil until it has been read.
+        var devices: MemberDeviceList?
     }
 
     enum Event: Equatable, Sendable {
@@ -59,22 +64,29 @@ final class MemberServer: @unchecked Sendable {
 
     private let network: MemberNetwork
     private let peersByKey: Peers
+    private let groups: GroupHolder
+    private let ownKey: Data
+    private let described: @Sendable () -> MemberDeviceList
 
     /// What the sessions' threads tell.
     private final class Peers: @unchecked Sendable {
         private let lock = NSLock()
         private var all: [Data: Peer] = [:]
+        private var lists: [Data: MemberDeviceList] = [:]  // Also of those that have left.
+        func list(_ key: Data) -> MemberDeviceList? { lock.withLock { lists[key] } }
         var values: [Peer] { lock.withLock { all.sorted { $0.key.lexicographicallyPrecedes($1.key) }.map(\.value) } }
+        func value(_ key: Data) -> Peer? { lock.withLock { all[key] } }
         func add(_ key: Data, _ label: String) { lock.withLock { all[key] = Peer(label: label) } }
         func remove(_ key: Data) -> Peer? { lock.withLock { all.removeValue(forKey: key) } }
         /// Says whether anything but the metrics is new.
         func change(_ key: Data, _ body: (inout Peer) -> Void) -> Bool {
             lock.withLock {
                 guard var peer = all[key] else { return false }
-                let before = peer.playing
+                let before = (peer.playing, peer.devices, peer.label)
                 body(&peer)
                 all[key] = peer
-                return peer.playing != before
+                if let devices = peer.devices { lists[key] = devices }
+                return (peer.playing, peer.devices, peer.label) != before
             }
         }
     }
@@ -89,6 +101,13 @@ final class MemberServer: @unchecked Sendable {
         let peers = Peers()
         peersByKey = peers
         let (identity, groups) = (configuration.identity, configuration.groups)
+        (self.groups, ownKey) = (groups, identity.publicKey)
+        described = {
+            MemberDevices(
+                list: devices.list, name: devices.name, microphone: devices.microphone, camera: devices.camera,
+                clipboard: devices.clipboard, input: devices.input
+            ).described
+        }
         try groups.takeOver(by: identity)  // If the app ended before it could.
         network = try MemberNetwork(
             port: configuration.tcpPort,
@@ -99,13 +118,15 @@ final class MemberServer: @unchecked Sendable {
                     return MemberStreams(
                         identity: identity, hub: hub,
                         devices: MemberDevices(
-                            list: devices.list, microphone: devices.microphone, camera: devices.camera,
-                            clipboard: devices.clipboard, input: devices.input, dial: link.dial, keepsShared: true)
+                            list: devices.list, name: devices.name, microphone: devices.microphone, camera: devices.camera,
+                            clipboard: devices.clipboard, input: devices.input, sound: devices.sound, dial: link.dial,
+                            keepsShared: true)
                     ) { event in
                         let isNew = peers.change(key) {
                             switch event {
                             case .playing(let id): $0.playing.insert(id)
                             case .silent(let id): $0.playing.remove(id)
+                            case .devices(let list): ($0.devices, $0.label) = (list, list.name)
                             default: break
                             }
                         }
@@ -113,6 +134,11 @@ final class MemberServer: @unchecked Sendable {
                         if event == .groupChanged {
                             _ = try? groups.takeOver(by: identity)
                             onEvent(.needs(Self.needs(of: identity.publicKey, in: groups.current?.configuration)))
+                        }
+                        // The hub writes down what a computer calls itself.
+                        if case .devices(let list) = event,
+                            groups.current?.configuration.hub?.publicKey == identity.publicKey {
+                            _ = try? groups.edit(by: identity) { $0.rename(key, to: list.name) }
                         }
                         if isNew { onEvent(.changed) }
                     }
@@ -154,6 +180,19 @@ final class MemberServer: @unchecked Sendable {
 
     func port() throws -> UInt16 { try network.port() }
     var peers: [Peer] { peersByKey.values }
+    func peer(_ key: Data) -> Peer? { peersByKey.value(key) }
+    /// For the routing screen.
+    func routing() -> RoutingStatus? {
+        guard let group = groups.current?.configuration, let own = group.position(ofPublicKey: ownKey) else {
+            return nil
+        }
+        return RoutingStatus(
+            rules: RouteRules(group: group, known: group.members.map { member in
+                if member.publicKey == ownKey { return .init(isReached: true, list: described()) }
+                return .init(
+                    isReached: peersByKey.value(member.publicKey) != nil, list: peersByKey.list(member.publicKey))
+            }), own: own)
+    }
     /// Tries to reach the others now, for example because one was found.
     func lookNow() { network.lookNow() }
     /// Says goodbye. Waits for at most two seconds.

@@ -21,25 +21,27 @@ struct GhostMediaMacApp: App {
 
     var body: some Scene {
         Window(Self.name, id: "main") {
-            OutputServerRootView(configuration: configuration, model: delegate.model, arrange: arrange)
+            OutputServerRootView(configuration: configuration, model: delegate.model, open: actions)
         }
         .windowResizability(.contentSize)
+
+        Window("Connections", id: "routes") { RoutingView(service: delegate.model.routing) }
+            .defaultSize(width: 760, height: 560)
 
         Window("Arrange Monitors", id: "arrange") {
             ArrangementView(
                 service: delegate.input,
-                clientName: delegate.model.pairing?.pairedLabel ?? "Windows client")
+                clientName: delegate.model.pairing?.pairedLabel ?? "The other computer")
         }
         .windowResizability(.contentSize)
+
+        Window("Pair with a Computer", id: "pair") { PairingView(model: delegate.model) }
+            .windowResizability(.contentSize)
 
         MenuBarExtra {
             OutputServerMenu(
                 model: delegate.model,
-                arrange: arrange,
-                showDetails: {
-                    openWindow(id: "main")  // Or brings the open one forward.
-                    NSApplication.shared.activate(ignoringOtherApps: true)
-                },
+                open: actions,
                 quit: { NSApplication.shared.terminate(nil) }
             )
         } label: {
@@ -48,9 +50,15 @@ struct GhostMediaMacApp: App {
         }
     }
 
-    private func arrange() {
-        openWindow(id: "arrange")
-        NSApplication.shared.activate(ignoringOtherApps: true)
+    private var actions: WindowActions {
+        // Opens it, or brings the open one forward.
+        func show(_ id: String) {
+            openWindow(id: id)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        return WindowActions(
+            status: { show("main") }, connections: { show("routes") }, arrange: { show("arrange") },
+            pair: { show("pair") })
     }
 
     /// The ghost, faded while nothing is connected; a symbol when paused or failed. macOS shows
@@ -97,7 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The service belongs to the app, not to a window that can be closed.
         Task { await model.run() }
-        if Self.wasOpenedAtLogin { NSApplication.shared.windows.filter(\.canBecomeMain).forEach { $0.close() } }
+        if Self.wasOpenedAtLogin {
+            NSApplication.shared.windows.filter(\.canBecomeMain).forEach { $0.close() }
+        } else {
+            // It has no Dock icon, so macOS does not always bring its window forward.
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
     }
 
     /// True only while the launch event is being handled.

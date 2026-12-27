@@ -23,12 +23,13 @@ private final class Desk: @unchecked Sendable {
         clipboard.setPermitted(true)
     }
 
-    func start(hub: Desk, finds addresses: [MemberNetwork.Address]) throws {
+    func start(_ name: String, hub: Desk, finds addresses: [MemberNetwork.Address]) throws {
         server = try MemberServer(
             .init(
                 identity: identity, groups: groups, approved: { [hub.identity.spkiDigest: "Hub"] },
                 tcpPort: 0, udpPort: 0),
-            sink: SilentOutput(), devices: .init(list: { [] }, clipboard: clipboard), find: { addresses },
+            sink: SilentOutput(), devices: .init(list: { [] }, name: { name }, clipboard: clipboard),
+            find: { addresses },
             onEvent: { [unowned self] event in lock.withLock { log.append(event) } })
     }
     func address() throws -> MemberNetwork.Address { .init(host: "127.0.0.1", port: try server.port()) }
@@ -73,8 +74,8 @@ private func eventually(_ seconds: Double = 8, _ condition: () -> Bool) -> Bool 
         }
         return arrives(hub, mac) && arrives(mac, hub)
     }
-    try hub.start(hub: hub, finds: [])
-    try mac.start(hub: hub, finds: [hub.address()])
+    try hub.start("The hub", hub: hub, finds: [])
+    try mac.start("The Mac", hub: hub, finds: [hub.address()])
     #expect(isShared("first"))
     #expect(mac.server.peers.map(\.label) == ["The hub"] && hub.server.peers.map(\.label) == ["The Mac"])
 
@@ -87,7 +88,8 @@ private func eventually(_ seconds: Double = 8, _ condition: () -> Bool) -> Bool 
         desk.clipboard.setPermitted(true)
         #expect(isShared("after a switch"))
     }
-    #expect(mac.events == [.joined(label: "The hub"), .needs([.clipboard])], "one session all along")
+    // The switches change the device lists, but not the session.
+    #expect(mac.events.filter { $0 != .changed } == [.joined(label: "The hub"), .needs([.clipboard])], "one session all along")
 
     mac.server.stop()
     #expect(eventually { hub.events.last == .left(label: "The Mac", why: "goodbye") })

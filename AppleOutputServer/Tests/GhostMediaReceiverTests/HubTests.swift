@@ -19,7 +19,12 @@ private final class Home: @unchecked Sendable {
     let street: Street
     private let lock = NSLock()
     private var approved: [Data: String] = [:]
-    private var server: MemberServer?
+    let melody = MelodySource()
+    private var ownName: String?
+    private var state = MemberDevice.State.ready
+    func rename(_ name: String) { lock.withLock { ownName = name } }
+    func stopSpeakers() { lock.withLock { state = .stopped } }
+    private(set) var server: MemberServer?
 
     init(_ street: Street) throws {
         self.street = street
@@ -33,7 +38,10 @@ private final class Home: @unchecked Sendable {
     var labels: Set<String> { Set(configuration?.members.map(\.label) ?? []) }
     var isHub: Bool { configuration?.hub?.publicKey == key }
     var waiting: Int { lock.withLock { approved.count } }
-    func approve(_ other: Home, _ label: String) { lock.withLock { approved[other.identity.spkiDigest] = label } }
+    func approve(_ other: Home, _ label: String) {
+        lock.withLock { approved[other.identity.spkiDigest] = label }
+        other.lock.withLock { other.ownName = other.ownName ?? label }
+    }
 
     func start() throws {
         let made = try MemberServer(
@@ -41,7 +49,14 @@ private final class Home: @unchecked Sendable {
                 identity: identity, groups: groups, approved: { [unowned self] in lock.withLock { approved } },
                 onAdmitted: { [unowned self] digest in lock.withLock { approved[digest] = nil } },
                 tcpPort: 0, udpPort: 0),
-            sink: SilentOutput(), devices: .init(list: { [] }), find: { [street] in street.addresses },
+            sink: SilentSpeakers(), devices: .init(
+                list: { [unowned self] in
+                    [
+                        MemberDevice(id: 11, kind: .sound, part: .provides, state: .ready, label: "Virtual speakers"),
+                        MemberDevice(id: 12, kind: .sound, part: .uses, state: lock.withLock { state }, label: "Speakers"),
+                    ]
+                }, name: { [unowned self] in lock.withLock { ownName ?? "Home" } }, sound: melody),
+            find: { [street] in street.addresses },
             onEvent: { _ in })
         server = made
         street.add(try made.port())
@@ -104,7 +119,7 @@ private func eventually(_ seconds: Double = 12, _ condition: () -> Bool) -> Bool
     #expect(eventually { pc.isHub && mac.configuration?.hub?.publicKey == pc.key })
     #expect(mac.configuration?.term == 2 && mac.configuration?.members.contains { $0.role == .backup } == false)
     #expect(throws: GroupEditError.notTheHub) { try mac.groups.edit(by: mac.identity) { $0.remove(pc.key) } }
-    try pc.groups.edit(by: pc.identity) { $0.rename(mac.key, to: "Old hub") }
+    mac.rename("Old hub")
     try third.start()
     #expect(eventually { homes.allSatisfy { $0.labels == ["Old hub", "PC", "Third"] } }, "\(homes.map(\.labels))")
 
@@ -116,4 +131,60 @@ private func eventually(_ seconds: Double = 12, _ condition: () -> Bool) -> Bool
     Thread.sleep(forTimeInterval: 1)
     #expect(pc.labels == ["Old hub", "PC"])
     homes.forEach { $0.stop() }
+}
+
+@Test func soundGoesWhereARouteTakesItAndNowhereElse() throws {
+    let street = Street()
+    let (mac, pc) = (try Home(street), try Home(street))
+    try mac.groups.create(by: mac.identity, label: "Mac")
+    mac.approve(pc, "PC")
+    pc.approve(mac, "Mac")
+    try mac.start()
+    try pc.start()
+    #expect(eventually { pc.labels == ["Mac", "PC"] && mac.server!.peers.count == 1 })
+    Thread.sleep(forTimeInterval: 0.5)
+    #expect(!mac.melody.isPlaying && !pc.melody.isPlaying, "nothing plays without a route")
+
+    let there = GroupDraft.Route(kind: .sound, from: mac.key, to: pc.key, fromDevice: 11, toDevice: 12)
+    let back = GroupDraft.Route(kind: .sound, from: pc.key, to: mac.key, fromDevice: 11, toDevice: 12)
+    try mac.groups.edit(by: mac.identity) { $0.add(there); $0.add(back) }
+    func heard(_ home: Home) -> ReceiverMetrics { home.server!.peers[0].metrics }
+    #expect(eventually { [mac, pc].allSatisfy { heard($0).audioPackets > 200 } }, "\(heard(pc)) \(heard(mac))")
+    #expect([mac, pc].allSatisfy { heard($0).missingPackets == 0 && heard($0).droppedDatagrams == 0 })
+
+    try mac.groups.edit(by: mac.identity) { $0.remove(there) }
+    #expect(eventually { pc.server!.peers[0].playing.isEmpty && !mac.melody.isPlaying })
+    #expect(pc.melody.isPlaying && !mac.server!.peers[0].playing.isEmpty, "the other way goes on")
+    [mac, pc].forEach { $0.stop() }
+    #expect(eventually { !pc.melody.isPlaying })
+}
+
+@Test func theMelodyIsQuietAndDoesNotClick() {
+    let samples = (0..<200).flatMap { packet -> [Int] in
+        let data = MelodySource.packet(at: packet * 240)
+        return stride(from: 0, to: data.count, by: 4).map { Int(Int16(bitPattern: UInt16(data[$0]) | UInt16(data[$0 + 1]) << 8)) }
+    }
+    let steps = zip(samples, samples.dropFirst()).map { abs($0 - $1) }
+    #expect(samples.max()! > 1_000 && samples.max()! < 2_000 && steps.max()! < 200)
+}
+
+@Test func theHubKnowsTheDevicesAndTheNamesOfTheOthers() throws {
+    let street = Street()
+    let (mac, pc) = (try Home(street), try Home(street))
+    try mac.groups.create(by: mac.identity, label: "Mac")
+    mac.approve(pc, "PC")
+    pc.approve(mac, "Mac")
+    mac.rename("Mac")
+    pc.rename("Studio PC")
+    try mac.start()
+    try pc.start()
+    // The name given at pairing is only a placeholder, and everybody hears of the real one.
+    #expect(eventually { mac.labels == ["Mac", "Studio PC"] && pc.labels == mac.labels })
+    #expect(eventually { mac.server!.peer(pc.key)?.devices?.devices.map(\.id) == [11, 12] })
+    #expect(eventually { pc.server!.peer(mac.key)?.devices?.name == "Mac" })
+    pc.rename("Office PC")
+    pc.stopSpeakers()
+    #expect(eventually { mac.server!.peer(pc.key)?.devices?.devices.last?.state == .stopped })
+    #expect(eventually { pc.labels == ["Mac", "Office PC"] && mac.server!.peer(pc.key)?.label == "Office PC" })
+    [mac, pc].forEach { $0.stop() }
 }

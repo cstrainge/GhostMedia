@@ -152,7 +152,7 @@ private final class Probe: MemberHandler {
                 MemberDevice(id: first + $0, kind: .sound, part: isHub ? .provides : .uses, state: .ready, label: "Made up \($0)")
             }
             var answer = MemberMessage.result(.deviceList)
-            try answer.setDevices(from: .init(devices: all, input: .missing, clipboard: .missing), after: request.after)
+            try answer.setDevices(from: .init(name: "Mac", devices: all, input: .missing, clipboard: .missing), after: request.after)
             try channel.answer(answer)
         case .streamOpen:
             note("asked for \(request.streamKind!) \(request.fromDevice) to \(request.toDevice)")

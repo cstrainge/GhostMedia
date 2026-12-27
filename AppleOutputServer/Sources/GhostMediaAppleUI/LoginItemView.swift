@@ -10,7 +10,7 @@ struct LoginItemView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Start at login", isOn: Binding(
+            Toggle("Start when I log in", isOn: Binding(
                 get: { status == .enabled || status == .requiresApproval }, set: setEnabled
             ))
             if status == .requiresApproval {

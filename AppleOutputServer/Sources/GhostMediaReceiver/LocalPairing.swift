@@ -63,8 +63,10 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
 
     public func status() async throws -> PairingStatus {
         let client = try clients.current()
+        // The group knows what the computer calls itself.
+        let name = try client.flatMap { try groups().current?.configuration.member(withSPKIDigest: $0.spkiDigest)?.label }
         return try PairingStatus(
-            localPeerID: identity().peerID, pairedLabel: client?.label,
+            localPeerID: identity().peerID, pairedLabel: name ?? client?.label,
             pairedPeerID: client.map { try ProtocolCore.peerID(forSPKIDigest: $0.spkiDigest) }
         )
     }
@@ -78,7 +80,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
         try groups().forget()  // It joins the group of the computer that is approved now.
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         try clients.approve(
-            spkiDigest: digest(from: peerID), label: name.isEmpty ? "Windows client" : name
+            spkiDigest: digest(from: peerID), label: name.isEmpty ? "the other computer" : name
         )
         try save(stopped: [])  // The routes decide, until the user stops something here.
     }
@@ -112,14 +114,16 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
     }
 
     public func setStopped(_ device: StoppableDevice, _ isStopped: Bool) async throws {
-        if isStopped { permit(device, false) } else { try await askMacOS(for: device) }
+        if isStopped { permit(device, false) }
         try lock.withLock {
             var all = try stoppedWhileLocked()
             if isStopped { all.insert(device) } else { all.remove(device) }
             try write(all)
         }
         if !isStopped { permit(device, true) }
-        if device == .clipboard, !isStopped { clipboard?.requestReading() }
+        // It counts as used again even if macOS does not allow it yet: the others see that state,
+        // and it works as soon as macOS does.
+        if !isStopped { try await askMacOS(for: device) }
     }
 
     private func askMacOS(for device: StoppableDevice) async throws {
@@ -130,7 +134,7 @@ public final class LocalPairing: PairingService, @unchecked Sendable {
             guard await AVCaptureDevice.requestAccess(for: .video) else { throw PairingInputError.cameraBlocked }
         case .control:
             guard input?.requestAccess() ?? true else { throw PairingInputError.controlBlocked }
-        case .clipboard: break
+        case .clipboard: clipboard?.requestReading()
         }
     }
 
