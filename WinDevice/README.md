@@ -148,8 +148,10 @@ keyboard.
 
 - While the Mac may control this PC, `GhostMedia.exe` runs a second time as a small helper.
   It releases held keys and buttons if the app crashes.
-- The Mac cannot control windows that run as administrator, nor the lock screen or
-  permission prompts.
+- The Mac cannot control windows that run as administrator, nor permission prompts.
+- The installer adds a service, `GhostMediaLockScreen`, that is meant to let the Mac unlock
+  this PC. While the PC is locked, it passes the app's input to the lock screen. It does
+  nothing while the PC is unlocked. This has not been tried on a real lock screen yet.
 - The clipboard carries text and images. Files are not shared, nor anything that an app marks
   as private. An app fetches the contents only when it pastes.
 - The log never contains keys that were pressed or what was copied.

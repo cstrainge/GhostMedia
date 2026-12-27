@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Force "$stage\driver", "$stage\licenses" | Out-Nul
 Copy-Item "$build\WinDevice\app\Release\GhostMedia.exe", "$build\WinDevice\app\Release\libcrypto-3-x64.dll",
     "$build\WinDevice\app\Release\libssl-3-x64.dll",
     "$build\WinDevice\installer\Release\GhostMediaSetup.exe", "$build\WinDevice\camera\Release\GhostMediaCamera.dll",
+    "$build\WinDevice\lockscreen\Release\GhostMediaLockScreen.exe",
     "$root\assets\icon\ghostmedia.ico" $stage
 
 # The C++ runtime that Visual Studio lets programs carry with them.

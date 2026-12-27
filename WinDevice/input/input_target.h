@@ -28,6 +28,8 @@ struct InputTargetTuning {
     std::chrono::milliseconds local_window{500};
     // Keys stop repeating when the source has been quiet for this long.
     std::chrono::milliseconds repeat_silence{350};
+    // Locking and unlocking hide the pointer from this program for a moment.
+    std::chrono::milliseconds hidden_screen{800};
 };
 
 // This computer, as the target needs it. Each call must be quick.
@@ -52,7 +54,7 @@ public:
     virtual bool allowed() const = 0;
     // This computer controls the other one, or has just asked to and wins.
     virtual bool busy() const = 0;
-    // None while the computer is locked or shows a screen that apps may not use.
+    // None while the computer shows a screen that this program cannot reach.
     virtual std::optional<Pointer> pointer() const = 0;
     virtual const std::vector<gm_monitor> &monitors() const = 0;
     virtual KeyRepeat key_repeat() const = 0;
@@ -121,6 +123,7 @@ private:
         Time began{};
         Time last_received{};
         Time last_alive{};
+        std::optional<Time> hidden; // Since when the screen is out of reach.
         bool may_go_home = false;
         std::vector<uint32_t> buttons;
         std::vector<KeyUsage> keys;

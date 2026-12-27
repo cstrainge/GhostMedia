@@ -5,6 +5,7 @@
 
 #include "injector.h"
 #include "input_target.h"
+#include "lock_screen.h"
 #include "monitors.h"
 
 #include <windows.h>
@@ -126,13 +127,20 @@ struct MouseCapture::Impl {
     // This PC for the InputTarget. Everything it injects carries kInjectedTag.
     class Host final : public InputTargetHost {
     public:
-        explicit Host(const Impl &of) : impl(of) {}
+        explicit Host(Impl &of) : impl(of) {}
         bool allowed() const override { return impl.config.may_be_controlled && impl.config.may_be_controlled(); }
         bool busy() const override { return impl.source.busy(); }
         std::optional<Pointer> pointer() const override {
+            if (impl.is_away) {
+                return std::nullopt;
+            }
+            if (impl.is_locked) { // Nothing holds the pointer there, even if it is not shown.
+                const auto at = impl.lock_screen.pointer();
+                return at ? std::optional(Pointer{at->x, at->y, false}) : std::nullopt;
+            }
             CURSORINFO cursor{};
             cursor.cbSize = sizeof(cursor);
-            if (impl.is_locked || !GetCursorInfo(&cursor)) {
+            if (!impl.sees_desktop() || !GetCursorInfo(&cursor)) {
                 return std::nullopt;
             }
             return Pointer{cursor.ptScreenPos.x, cursor.ptScreenPos.y, pointer_held(cursor)};
@@ -152,15 +160,37 @@ struct MouseCapture::Impl {
             SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0u, &setting.characters, 0u);
             return setting;
         }
-        void place(int32_t x, int32_t y) override { SetCursorPos(x, y); }
-        void move(int32_t x, int32_t y) override { inject_movement(x, y); }
-        void wheel(int32_t vertical, int32_t horizontal) override { inject_wheel(vertical, horizontal); }
+        void place(int32_t x, int32_t y) override {
+            if (!impl.is_locked) {
+                SetCursorPos(x, y);
+            } else {
+                impl.lock_screen.send(LockScreenRequest::place, x, y);
+            }
+        }
+        void move(int32_t x, int32_t y) override {
+            if (!impl.is_locked) {
+                inject_movement(x, y);
+            } else {
+                impl.lock_screen.send(LockScreenRequest::move, x, y);
+            }
+        }
+        void wheel(int32_t vertical, int32_t horizontal) override {
+            if (!impl.is_locked) {
+                inject_wheel(vertical, horizontal);
+            } else {
+                impl.lock_screen.send(LockScreenRequest::wheel, vertical, horizontal);
+            }
+        }
         // The guard learns of a press before it happens, and of a release after it.
         void button(uint32_t button, bool down) override {
             if (down && impl.config.guard != nullptr) {
                 impl.config.guard->button(button, true);
             }
-            inject_button(button, down);
+            if (!impl.is_locked) {
+                inject_button(button, down);
+            } else {
+                impl.lock_screen.send(LockScreenRequest::button, static_cast<int32_t>(button), 0, down);
+            }
             if (!down && impl.config.guard != nullptr) {
                 impl.config.guard->button(button, false);
             }
@@ -169,7 +199,9 @@ struct MouseCapture::Impl {
             if (down && impl.config.guard != nullptr) {
                 impl.config.guard->key(key, true);
             }
-            const bool known = inject_key(key, down);
+            const bool known = !impl.is_locked ? inject_key(key, down)
+                                               : impl.lock_screen.send(LockScreenRequest::key, static_cast<int32_t>(key.page),
+                                                                       static_cast<int32_t>(key.usage), down);
             if ((!down || !known) && impl.config.guard != nullptr) {
                 impl.config.guard->key(key, false);
             }
@@ -177,7 +209,7 @@ struct MouseCapture::Impl {
         }
 
     private:
-        const Impl &impl;
+        Impl &impl;
     };
     using Work = std::variant<Connected, gm_input_message, gm_desk_message, gm_desk_place, InputSource::End>;
 
@@ -344,7 +376,7 @@ struct MouseCapture::Impl {
         if (controlled != owner.controlled_.exchange(controlled)) {
             SetTimer(window, kTimer, controlled ? kControlledTimerMs : kTimerMs, nullptr);
             if (controlled) {
-                say("the other computer controls this PC");
+                say(is_locked ? "the other computer controls this PC, which is locked" : "the other computer controls this PC");
                 held_before.reset();
                 hook_keyboard(); // Someone who types here takes control back.
             } else {
@@ -400,6 +432,18 @@ struct MouseCapture::Impl {
     }
 
     bool ours(uintptr_t tag) const { return config.only_tag == 0u ? tag != kInjectedTag : tag == config.only_tag; }
+    // False during Ctrl+Alt+Delete and permission prompts, which are on a desktop of their own.
+    bool sees_desktop() {
+        if (is_hidden) {
+            const HDESK shown = OpenInputDesktop(0u, FALSE, DESKTOP_READOBJECTS);
+            is_hidden = shown == nullptr;
+            if (shown != nullptr) {
+                CloseDesktop(shown);
+            }
+        }
+        return !is_hidden;
+    }
+
     bool may_share() const { return !config.may_share || config.may_share(); }
 
     void raw_input(HRAWINPUT handle) {
@@ -572,8 +616,8 @@ struct MouseCapture::Impl {
 
     static void CALLBACK desktop_switched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
         if (current != nullptr) {
+            current->is_hidden = true; // Until it is found not to be. The target waits a moment.
             current->guarded([] {
-                current->target.end(GM_INPUT_LEAVE_LOCKED);
                 current->source.release(InputSource::End::locked, now());
                 current->source.forget_keys(); // Their release may have gone to the other desktop.
             });
@@ -599,13 +643,19 @@ struct MouseCapture::Impl {
                 return 0;
             case WM_WTSSESSION_CHANGE:
                 if (first == WTS_SESSION_LOCK || first == WTS_CONSOLE_DISCONNECT || first == WTS_REMOTE_DISCONNECT) {
-                    current->is_locked = true;
-                    current->guarded([] {
-                        current->target.end(GM_INPUT_LEAVE_LOCKED);
+                    const bool locks = first == WTS_SESSION_LOCK; // The other computer may unlock it.
+                    (locks ? current->is_locked : current->is_away) = true;
+                    current->guarded([locks] {
+                        if (!locks) {
+                            current->target.end(GM_INPUT_LEAVE_LOCKED);
+                        }
                         current->source.release(InputSource::End::locked, now());
                     });
-                } else if (first == WTS_SESSION_UNLOCK || first == WTS_CONSOLE_CONNECT || first == WTS_REMOTE_CONNECT) {
+                } else if (first == WTS_SESSION_UNLOCK) {
                     current->is_locked = false;
+                    current->lock_screen.detach();
+                } else if (first == WTS_CONSOLE_CONNECT || first == WTS_REMOTE_CONNECT) {
+                    current->is_away = false;
                 }
                 return 0;
             case WM_DISPLAYCHANGE:
@@ -636,10 +686,13 @@ struct MouseCapture::Impl {
                            }
                        },
                        config.tuning};
+    LockScreen lock_screen; // Before the target, which may still release keys there.
     Host host;
     InputTarget target;
     bool is_connected = false;
     bool is_locked = false;
+    bool is_away = false;   // Another user has the screen.
+    bool is_hidden = false; // Perhaps; see sees_desktop.
     HWND window = nullptr;
     HHOOK hook = nullptr;
     HHOOK keyboard_hook = nullptr; // Only during control, and until the keys pressed then are up.

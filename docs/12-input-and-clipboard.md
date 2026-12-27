@@ -314,7 +314,8 @@ Control ends, and the target releases every key and button that it was holding, 
   permission prompt;
 - the target shows a screen that its app cannot send input to. A locked target that can still
   take input keeps control and accepts it, so that its user can type the password there from
-  the source. On Windows an ordinary app cannot reach the lock screen, so it still refuses;
+  the source. On Windows a small service, running as the system, passes input to the lock
+  screen, and only while the PC is locked. Without that service a locked PC refuses;
 - someone presses a key on the target's own keyboard, or moves its mouse further than a
   bumped desk would (tune);
 - the source's system starts protecting a password field from being intercepted. The
@@ -444,7 +445,8 @@ connection.
   smoothly, by about the expected amount as judged by eye. Whether any movement was lost
   has not been measured; that needs the game to count what it receives.
 - **Windows target:** an ordinary app cannot type into administrators' windows, the lock
-  screen or permission prompts. This stays a documented limit.
+  screen or permission prompts. The service in `WinDevice/lockscreen` is there for the lock
+  screen; it has not been tried on a real one yet. The other two stay a documented limit.
 - **macOS target:** tested on 2026-12-22 on macOS 27.0.1 with `GhostMediaPointerProbe`.
   - A window received every count in full, with the pointer free and while it was
     switched off and locked in place: 200 moves at 125 per second, 500 at 1000 per second, and 50 at

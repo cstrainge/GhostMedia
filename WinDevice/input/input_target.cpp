@@ -139,9 +139,18 @@ void InputTarget::tick(Time now) {
     }
     if (now - control_->last_received >= tuning_.timeout) {
         release(0u);
-    } else if (!host_.allowed()) {
+        return;
+    }
+    if (!host_.allowed()) {
         end(GM_INPUT_LEAVE_PERMISSION);
-    } else if (!host_.pointer()) {
+        return;
+    }
+    if (host_.pointer()) {
+        control_->hidden.reset();
+    } else if (!control_->hidden) {
+        control_->hidden = now;
+    }
+    if (control_->hidden && now - *control_->hidden >= tuning_.hidden_screen) {
         end(GM_INPUT_LEAVE_LOCKED);
     } else {
         repeat_key(now);

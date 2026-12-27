@@ -55,6 +55,14 @@
         <fw:FirewallException Id="AppUdp" Name="GhostMedia (UDP)" Program="[#App]" Protocol="udp" Scope="localSubnet" Profile="all" />
       </Component>
       <Component><File Id="Setup" Source="$(Stage)\GhostMediaSetup.exe" /></Component>
+      <Component>
+        <File Id="LockScreen" Source="$(Stage)\GhostMediaLockScreen.exe" KeyPath="yes" />
+        <!-- Everything else works without it, so it never stops the installation. -->
+        <ServiceInstall Id="LockScreenService" Name="GhostMediaLockScreen" DisplayName="GhostMedia lock screen control"
+                        Description="Lets a paired computer unlock this PC with its own mouse and keyboard. It acts only while the PC is locked."
+                        Type="ownProcess" Start="auto" ErrorControl="ignore" Account="LocalSystem" Vital="no" />
+        <ServiceControl Id="LockScreenControl" Name="GhostMediaLockScreen" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
       <Component><File Source="$(Stage)\libcrypto-3-x64.dll" /></Component>
       <Component><File Source="$(Stage)\libssl-3-x64.dll" /></Component>
       <Component><File Source="$(Stage)\msvcp140.dll" /></Component>

@@ -253,7 +253,22 @@ void test_everything_is_released() {
     ends("silence", 0u, [](Fixture &f) { f.wait(1'000ms, false); });
     ends("a new connection", 0u, [](Fixture &f) { f.target.restart(); });
     ends("permission", GM_INPUT_LEAVE_PERMISSION, [](Fixture &f) { f.screen.permitted = false; f.target.tick(f.now); });
-    ends("locking", GM_INPUT_LEAVE_LOCKED, [](Fixture &f) { f.screen.locked = true; f.target.tick(f.now); });
+    ends("locking", GM_INPUT_LEAVE_LOCKED, [](Fixture &f) {
+        f.screen.locked = true;
+        f.target.tick(f.now);
+        f.now += 700ms;
+        f.target.tick(f.now);
+        check(f.target.controlled(), "a screen that is out of reach for a moment does not end control");
+        f.screen.locked = false;
+        f.target.tick(f.now);
+        f.screen.locked = true;
+        f.give(GM_INPUT_ALIVE);
+        f.now += 700ms;
+        f.target.tick(f.now);
+        check(f.target.controlled(), "the wait starts again after it was reached");
+        f.now += 200ms;
+        f.target.tick(f.now);
+    });
     ends("a key here", GM_INPUT_LEAVE_LOCAL_INPUT, [](Fixture &f) { f.target.local_press(); });
     ends("the mouse here", GM_INPUT_LEAVE_LOCAL_INPUT, [](Fixture &f) { f.target.local_movement(30, 0, f.now); f.target.local_movement(0, -30, f.now); });
     ends("quitting", GM_INPUT_LEAVE_ENDING, [](Fixture &f) { f.target.end(GM_INPUT_LEAVE_ENDING); });

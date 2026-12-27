@@ -1,6 +1,7 @@
 add_subdirectory(program_info)
 add_subdirectory(driver)
 add_subdirectory(input)
+add_subdirectory(lockscreen)
 add_subdirectory(streaming)
 add_subdirectory(member)
 add_subdirectory(clipboard)

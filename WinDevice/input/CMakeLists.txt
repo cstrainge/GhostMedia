@@ -1,9 +1,9 @@
 # input_source decides when the mouse goes to the other computer and when it comes home. It
 # uses no Windows interface, so that every case can be tested. mouse_capture connects it to
 # the real mouse and keyboard, and input_target decides the same for being controlled. key_map names the keys. desk knows where each edge leads.
-add_library(GhostMediaWinInput STATIC desk.cpp injector.cpp input_source.cpp input_target.cpp key_map.cpp monitors.cpp mouse_capture.cpp release_guard.cpp)
+add_library(GhostMediaWinInput STATIC desk.cpp injector.cpp input_source.cpp input_target.cpp key_map.cpp lock_screen.cpp monitors.cpp mouse_capture.cpp release_guard.cpp)
 target_include_directories(GhostMediaWinInput PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(GhostMediaWinInput PUBLIC GhostMedia::Core PRIVATE user32 wtsapi32)
+target_link_libraries(GhostMediaWinInput PUBLIC GhostMedia::Core PRIVATE advapi32 user32 wtsapi32)
 target_compile_features(GhostMediaWinInput PUBLIC cxx_std_20)
 if(MSVC)
     target_compile_options(GhostMediaWinInput PRIVATE /W4 /permissive-)
@@ -23,6 +23,13 @@ if(GM_BUILD_TESTS)
         target_compile_options(GhostMediaWinInputTargetTests PRIVATE /W4 /permissive-)
     endif()
     add_test(NAME win_input_target COMMAND GhostMediaWinInputTargetTests)
+
+    add_executable(GhostMediaWinLockScreenTests tests/lock_screen_tests.cpp)
+    target_link_libraries(GhostMediaWinLockScreenTests PRIVATE GhostMediaWinInput)
+    if(MSVC)
+        target_compile_options(GhostMediaWinLockScreenTests PRIVATE /W4 /permissive-)
+    endif()
+    add_test(NAME win_lock_screen COMMAND GhostMediaWinLockScreenTests)
 
     add_executable(GhostMediaWinDeskTests tests/desk_tests.cpp)
     target_link_libraries(GhostMediaWinDeskTests PRIVATE GhostMediaWinInput user32)
