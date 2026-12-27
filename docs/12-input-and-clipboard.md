@@ -309,8 +309,12 @@ Control ends, and the target releases every key and button that it was holding, 
 
 - either side sends `leave`, or the input connection or the session ends;
 - nothing arrives for 1 second, which each side times for itself;
-- the permission is withdrawn, or either computer locks, sleeps, switches user or shows a
-  screen that apps may not watch, such as Ctrl+Alt+Delete or a permission prompt;
+- the permission is withdrawn, or either computer sleeps or switches user;
+- the source locks, or shows a screen that apps may not watch, such as Ctrl+Alt+Delete or a
+  permission prompt;
+- the target shows a screen that its app cannot send input to. A locked target that can still
+  take input keeps control and accepts it, so that its user can type the password there from
+  the source. On Windows an ordinary app cannot reach the lock screen, so it still refuses;
 - someone presses a key on the target's own keyboard, or moves its mouse further than a
   bumped desk would (tune);
 - the source's system starts protecting a password field from being intercepted. The
@@ -474,8 +478,7 @@ each platform, so a driver can replace the ordinary method without a protocol ch
 
 - **Windows target:** a virtual HID keyboard and mouse should reach administrators' windows
   and permission prompts, which an ordinary app cannot. It is the main candidate, for
-  step 5 below. Whether to allow it on the lock screen is a separate decision, because
-  section 7 ends control when a computer locks.
+  step 5 below. It should also reach the lock screen, which section 7 allows.
 - **macOS target:** a virtual HID device needs an entitlement that Apple has to grant, so it
   is not part of version 1. Games that read the mouse as a device are expected to need it;
   those that read ordinary mouse events are not.

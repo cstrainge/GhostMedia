@@ -115,7 +115,8 @@ says so, and there is no second list of what is allowed.
   to stop its camera, its screen and being controlled at once, and the indicators that show
   when they are in use. These can only take away, and they need no visit to the hub.
 - **The lock screen is a second barrier.** A route never gets anyone past it, and GhostMedia
-  never locks a computer or holds its lock off. Control ends when a computer locks. If the
+  never locks a computer or holds its lock off. A routed keyboard may type the password on the
+  lock screen where the system lets it (see 12, section 7). If the
   group ever gets a rule about locking, it belongs to the hub.
 - The operating system's own permissions, such as Accessibility on macOS, are still given on
   that computer. The routing screen shows which ones are missing.
@@ -271,7 +272,7 @@ old roles would have to be built twice.
 The owner's Windows PC is the hub. Open are:
 
 1. Is there a backup hub from the start?
-2. How is a headless computer unlocked from another one, if control ends at its lock screen?
+2. How is a headless computer unlocked from another one, where an app cannot reach its lock screen?
    The user still has to give its password. This needs the service in section 6.
 
 ## 11. The configuration's bytes
